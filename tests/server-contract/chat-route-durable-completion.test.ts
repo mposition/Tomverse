@@ -232,11 +232,25 @@ mock.module(mod("lib/chatResponseAttemptPersistence.ts"), {
       if (lostAck) throw lostAck;
       return written;
     },
-    terminalChatResponseAttempt: async (input: { status: string; finalContent: string; expectedRevision: number }) => {
+    terminalChatResponseAttempt: async (input: {
+      status: string;
+      finalContent: string;
+      expectedRevision: number;
+      finishReason?: string | null;
+      failureCode?: string | null;
+    }) => {
       assert.ok(row);
       if (isTerminal(row.status)) throw new CasError("terminal");
       if (row.checkpointRevision !== input.expectedRevision) throw new CasError("revision_conflict");
-      row = { ...row, status: input.status, partialContent: input.finalContent, checkpointRevision: row.checkpointRevision + 1, terminalAt: new Date() };
+      row = {
+        ...row,
+        status: input.status,
+        partialContent: input.finalContent,
+        checkpointRevision: row.checkpointRevision + 1,
+        finishReason: input.finishReason ?? null,
+        failureCode: input.failureCode ?? null,
+        terminalAt: new Date(),
+      };
       terminals.push({ status: input.status, writer: "owner" });
       return row;
     },
@@ -468,6 +482,18 @@ mock.module(mod("lib/providerMonitoring.ts"), {
     },
     recordProviderSuccess: async () => undefined,
     recordModelSuccess: async () => undefined,
+  },
+});
+/** Runs in place of the dispatch bookkeeping when set: the step before any provider call. */
+let interruptDispatch: (() => never) | null = null;
+const realDispatch = require(resolve(ROOT, "lib/routingDispatchInstrumentation.ts")) as {
+  beginInstrumentedDispatch: (input: unknown) => Promise<unknown>;
+};
+mock.module(mod("lib/routingDispatchInstrumentation.ts"), {
+  namedExports: {
+    ...realDispatch,
+    beginInstrumentedDispatch: async (input: unknown) =>
+      interruptDispatch ? interruptDispatch() : realDispatch.beginInstrumentedDispatch(input),
   },
 });
 globalThis.fetch = (async () => new Response(null, { status: 204 })) as typeof fetch;
@@ -1000,3 +1026,49 @@ for (const shape of durableShapes) {
     assert.equal(world.discarded, 0);
   });
 }
+
+// Review r-20261206-082810-312beb: a Stop before any provider call ends the
+// saved attempt as cancelled, matching its reservation and routing attempt.
+test("a Stop before any provider call ends the durable attempt cancelled", async () => {
+  row = null;
+  terminals.length = 0;
+  world.messages = [];
+  ledger.settlements = [];
+  ledger.releases = [];
+  health.providerFailures = [];
+  health.modelFailures = [];
+  const browser = new AbortController();
+  interruptDispatch = () => {
+    browser.abort();
+    throw Object.assign(new Error("The request was aborted."), { name: "ResponseAborted" });
+  };
+  try {
+    const { POST } = await loadRoute();
+    await POST(
+      new Request("http://127.0.0.1:3100/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          messages: [{ role: "user", content: "긴 답을 써 줘", id: SOURCE_MESSAGE_ID }],
+          modelId: MODEL_ID,
+          conversationId: CONVERSATION_ID,
+          assistantMessageId: ASSISTANT_MESSAGE_ID,
+          sourceUserMessageId: SOURCE_MESSAGE_ID,
+        }),
+        signal: browser.signal,
+      })
+    ).catch(() => undefined);
+    await until("the settlement", () => ledger.settlements.length > 0);
+  } finally {
+    interruptDispatch = null;
+  }
+  assert.deepEqual(ledger.settlements.map((s) => s.outcome), ["cancelled"]);
+  assert.deepEqual(terminals.map((t) => t.status), ["cancelled"]);
+  // Written by the mock's closure, which TypeScript's narrowing cannot see.
+  const ended = row as Row | null;
+  assert.equal(ended?.finishReason, "cancelled");
+  assert.equal(ended?.failureCode, null);
+  assert.deepEqual(world.messages, []);
+  assert.deepEqual(health.providerFailures, []);
+  assert.deepEqual(health.modelFailures, []);
+});

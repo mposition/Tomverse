@@ -146,6 +146,7 @@ import {
     SUBJECT_CONCURRENCY_EXCEEDED,
     resolveAdmissionTtlSeconds,
     resolveChatConcurrencyPlan,
+    leaseHeartbeatIntervalMs,
     resolveLeaseTtlSeconds,
     type ChatConcurrencyPlan,
     type ChatConcurrencyScope,
@@ -4640,6 +4641,19 @@ export const settleChatUsage = async (
          */
         attempts?: readonly AttemptUsage[];
         /**
+         * Settle only a reservation that is still expired at this instant,
+         * re-read under the reservation lock.
+         *
+         * The expiry sweep selects expired rows without the lock, and a
+         * running turn's stream heartbeat renews `expiresAt` under that same
+         * lock (`extendChatReservationExpiry`). A renewal landing between the
+         * sweep's select and its settlement would otherwise still be refunded
+         * as abandoned while the turn keeps streaming. A row renewed past this
+         * instant is left `reserved`, and the call returns `applied: false`
+         * with `status: "reserved"`.
+         */
+        onlyIfExpiredAt?: Date;
+        /**
          * Decides what this reservation owes, after the lock is held.
          *
          * The expiry reconciliation needs it. It settles an expired
@@ -4806,7 +4820,10 @@ export const settleChatUsage = async (
         if (!durable) {
             throw new Error("Durable chat credit reservation was not found.");
         }
-        if (durable.status !== "reserved") {
+        const renewedPastSweep =
+            options?.onlyIfExpiredAt !== undefined &&
+            durable.expiresAt.getTime() > options.onlyIfExpiredAt.getTime();
+        if (durable.status !== "reserved" || renewedPastSweep) {
             return {
                 applied: false,
                 status: durable.status,
@@ -5715,6 +5732,8 @@ export const settleChatUsage = async (
 // the job still running, so reconcileExpiredChatCreditReservations' 15-minute
 // sweep doesn't forcibly refund/close a reservation whose job is still
 // legitimately in progress. No-ops if the reservation already settled.
+// Only ever moves the expiry later: a heartbeat sized for a short turn must not
+// pull in a reservation that was granted a longer TTL.
 export const extendChatReservationExpiry = async (
     reservationId: string,
     additionalSeconds: number
@@ -5723,15 +5742,20 @@ export const extendChatReservationExpiry = async (
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`chat-credit-reservation:${reservationId}`}))`;
         const durable = await tx.chatCreditReservation.findUnique({
             where: { id: reservationId },
-            select: { status: true },
+            select: { status: true, expiresAt: true },
         });
         if (!durable || durable.status !== "reserved") return;
+        const expiresAt = new Date(Date.now() + additionalSeconds * 1000);
+        if (expiresAt <= durable.expiresAt) return;
         await tx.chatCreditReservation.update({
             where: { id: reservationId },
-            data: { expiresAt: new Date(Date.now() + additionalSeconds * 1000) },
+            data: { expiresAt },
         });
     });
 };
+
+/** How far each stream heartbeat pushes an open Chat reservation's expiry. */
+export const CHAT_RESERVATION_HEARTBEAT_SECONDS = 300;
 
 /**
  * Takes an attempt's own provider-budget hold, and records whose it is.
@@ -6215,6 +6239,8 @@ export const reconcileExpiredChatCreditReservations = async (
     });
     let refunded = 0;
     let alreadyFinalized = 0;
+    /** Selected as expired, then renewed by a live turn's heartbeat before the lock. */
+    let stillRunning = 0;
     let failed = 0;
     /** Expired reservations settled at a real cost instead of being refunded. */
     let settledFromHandoff = 0;
@@ -6249,6 +6275,9 @@ export const reconcileExpiredChatCreditReservations = async (
                 {
                     reconciled: true,
                     reason: "reservation_expired",
+                    // Re-checked under the lock: a stream heartbeat may have
+                    // renewed this row after the select above.
+                    onlyIfExpiredAt: now,
                     resolveTurnUsage: async (tx) => {
                               // An expired external API reservation was admitted
                               // and then lost its process: the provider may have
@@ -6305,6 +6334,7 @@ export const reconcileExpiredChatCreditReservations = async (
             );
             if (result.applied && (handoff || researchHandoff)) settledFromHandoff += 1;
             else if (result.applied && result.status === "refunded") refunded += 1;
+            else if (!result.applied && result.status === "reserved") stillRunning += 1;
             else alreadyFinalized += 1;
         } catch (error) {
             failed += 1;
@@ -6320,6 +6350,7 @@ export const reconcileExpiredChatCreditReservations = async (
         examined: rows.length,
         refunded,
         alreadyFinalized,
+        stillRunning,
         failed,
         // Its own count, never folded into `refunded`: these are the opposite
         // of a refund, and a pass that recovered real charges must not read as
@@ -6349,9 +6380,36 @@ export const releaseChatAccess = async (
  * The lease TTL is deliberately short so a crashed process frees its slot
  * quickly; a healthy long response stays admitted by renewing, not by having
  * been given a bigger constant up front.
+ *
+ * With `reservationId`, the turn's credit reservation is renewed alongside the
+ * slot. Its expiry (CHAT_RESERVATION_TTL_SECONDS, 300 s by default) is shorter
+ * than a turn may legitimately run -- the first-token deadline alone is nine
+ * minutes, and production saw a Fable turn stream its first token after six.
+ * Without the renewal the expiry sweep refunded such a turn as abandoned while
+ * it was still answering, and its own settlement then found the reservation
+ * closed: the answer was free and its provider cost was never booked. A
+ * process that dies stops renewing, so the sweep still reaches its reservation
+ * within one TTL.
  */
-export const heartbeatChatAccess = async (leaseId: string) =>
-    touchChatRequestLease(leaseId, resolveLeaseTtlSeconds());
+/**
+ * How often a Chat stream heartbeats. It renews the lease and the credit
+ * reservation together, so it has to beat often enough for both: a lease TTL
+ * set up to 1800 s would otherwise space beats past the reservation's own
+ * 300 s renewal, and the expiry sweep would refund a turn still streaming.
+ */
+export const chatHeartbeatIntervalMs = () =>
+    Math.min(
+        leaseHeartbeatIntervalMs(resolveLeaseTtlSeconds()),
+        leaseHeartbeatIntervalMs(CHAT_RESERVATION_HEARTBEAT_SECONDS)
+    );
+
+export const heartbeatChatAccess = async (leaseId: string, reservationId?: string | null) => {
+    const alive = await touchChatRequestLease(leaseId, resolveLeaseTtlSeconds());
+    if (alive && reservationId) {
+        await extendChatReservationExpiry(reservationId, CHAT_RESERVATION_HEARTBEAT_SECONDS);
+    }
+    return alive;
+};
 
 export {
     reconcileExpiredChatRequestLeases,
