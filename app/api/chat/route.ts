@@ -331,10 +331,9 @@ import {
     isChatAccessError,
     linkChatReservationProviderRequest,
     readChatJsonBody,
+    chatHeartbeatIntervalMs,
     heartbeatChatAccess,
-    leaseHeartbeatIntervalMs,
     releaseChatAccess,
-    resolveLeaseTtlSeconds,
     settleChatUsage,
     releaseAttemptProviderBudget,
     reserveAttemptProviderBudget,
@@ -8052,7 +8051,7 @@ async function handleChatPost(
                     );
                 });
             },
-            leaseHeartbeatIntervalMs(resolveLeaseTtlSeconds())
+            chatHeartbeatIntervalMs()
         );
         // Node keeps the process alive for pending timers; this one must never
         // be the reason a worker stays up after its request is done.
@@ -10828,14 +10827,18 @@ async function handleChatPost(
                     assistantMessageId: durableAttempt.assistantMessageId,
                     ownerId: durableAttempt.ownerId,
                     expectedRevision: checkpoint.revision,
-                    status: "failed",
+                    // An early Stop ends the saved attempt as cancelled too,
+                    // matching its reservation and routing attempt.
+                    status: clientGaveUp ? "cancelled" : "failed",
                     finalContent: checkpoint.partialContent,
                     actualModelId: dispatchModelIdForLog ?? null,
                     provider: dispatchProviderForLog ?? null,
-                    finishReason: "error",
-                    failureCode: providerCall
-                        ? "provider_unavailable"
-                        : "request_refused",
+                    finishReason: clientGaveUp ? "cancelled" : "error",
+                    failureCode: clientGaveUp
+                        ? null
+                        : providerCall
+                          ? "provider_unavailable"
+                          : "request_refused",
                 });
             } catch (attemptError) {
                 logRequestError(

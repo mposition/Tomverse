@@ -146,6 +146,7 @@ import {
     SUBJECT_CONCURRENCY_EXCEEDED,
     resolveAdmissionTtlSeconds,
     resolveChatConcurrencyPlan,
+    leaseHeartbeatIntervalMs,
     resolveLeaseTtlSeconds,
     type ChatConcurrencyPlan,
     type ChatConcurrencyScope,
@@ -6390,6 +6391,18 @@ export const releaseChatAccess = async (
  * process that dies stops renewing, so the sweep still reaches its reservation
  * within one TTL.
  */
+/**
+ * How often a Chat stream heartbeats. It renews the lease and the credit
+ * reservation together, so it has to beat often enough for both: a lease TTL
+ * set up to 1800 s would otherwise space beats past the reservation's own
+ * 300 s renewal, and the expiry sweep would refund a turn still streaming.
+ */
+export const chatHeartbeatIntervalMs = () =>
+    Math.min(
+        leaseHeartbeatIntervalMs(resolveLeaseTtlSeconds()),
+        leaseHeartbeatIntervalMs(CHAT_RESERVATION_HEARTBEAT_SECONDS)
+    );
+
 export const heartbeatChatAccess = async (leaseId: string, reservationId?: string | null) => {
     const alive = await touchChatRequestLease(leaseId, resolveLeaseTtlSeconds());
     if (alive && reservationId) {

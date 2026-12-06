@@ -6,6 +6,8 @@ import {
   acquireChatAccess,
   extendChatReservationExpiry,
   getChatCostGuardrails,
+  CHAT_RESERVATION_HEARTBEAT_SECONDS,
+  chatHeartbeatIntervalMs,
   heartbeatChatAccess,
   preflightChatComparisonAccess,
   publicChatErrorDetails,
@@ -398,6 +400,18 @@ test("a stream heartbeat renews its open reservation so the expiry sweep leaves 
   assert.equal(settled.status, "settled");
   assert.equal(settled.settledCredits, 5);
   await releaseChatAccess(acquired.leaseId);
+});
+
+test("a long lease TTL does not space stream heartbeats past the reservation renewal", () => {
+  const previous = process.env.CHAT_LEASE_TTL_SECONDS;
+  process.env.CHAT_LEASE_TTL_SECONDS = "1800";
+  try {
+    // Several beats fit in one renewal window, so a missed beat is survivable.
+    assert.ok(chatHeartbeatIntervalMs() * 2 <= CHAT_RESERVATION_HEARTBEAT_SECONDS * 1000);
+  } finally {
+    if (previous === undefined) delete process.env.CHAT_LEASE_TTL_SECONDS;
+    else process.env.CHAT_LEASE_TTL_SECONDS = previous;
+  }
 });
 
 test("the expiry sweep re-reads the expiry under the settlement lock", async () => {
