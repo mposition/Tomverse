@@ -28,7 +28,7 @@ for (const theme of ["light", "dark"] as const) {
     const notice = page.getByTestId("marketing-consent-slot").getByTestId("chat-consent-notice");
     await expect(notice).toBeVisible();
     // #4451: the phone sentence states the consent condition; desktop keeps its longer copy.
-    await expect(notice).toContainText(isMobile ? "동의하면 사용 통계를 수집합니다" : "기능 사용·유입 경로 통계를 수집해", { useInnerText: true });
+    await expect(notice).toContainText(isMobile ? "동의하면 사용·유입 경로 통계를 수집합니다" : "기능 사용·유입 경로 통계를 수집해", { useInnerText: true });
     const github = page.locator('[data-testid="plugin-card"][data-provider="github"] h3');
     await github.evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
     expect(await github.evaluate(element => {
