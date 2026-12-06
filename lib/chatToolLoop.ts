@@ -1,9 +1,55 @@
 import "server-only";
 
 import type { ModelMessage, ToolSet } from "ai";
+import { NATIVE_ATTACHMENT_ESTIMATED_TOKENS } from "@/lib/chatAttachmentTokens";
 import { estimatePromptTokens, estimateTokenBreakdown, toReservedInputTokens } from "@/lib/chatTokenEstimate";
 import type { ProjectToolSource } from "@/lib/projectChatTools";
 import type { WebSearchCitation } from "@/lib/webSearchCitations";
+
+const isBinary = (value: unknown) =>
+    value instanceof Uint8Array ||
+    value instanceof ArrayBuffer ||
+    // Buffer#toJSON runs before a replacer sees the value.
+    (typeof value === "object" && value !== null &&
+        (value as { type?: unknown }).type === "Buffer" && Array.isArray((value as { data?: unknown }).data));
+
+/**
+ * The prompt a tool-loop step re-sends, as text for the estimator, and the
+ * attachments it carries.
+ *
+ * An image or file part is not text. `JSON.stringify` writes a Uint8Array as
+ * an object of index keys, about ten characters a byte, so one photo earlier in
+ * a conversation read as millions of tokens and every turn with a chat tool was
+ * refused with `model_input_budget` before any call (production, 2026-11-30 to
+ * 2026-12-06). The bytes are left out here, and each attachment part counts as
+ * the flat per-file allowance the reservation holds for it
+ * (`estimateNativeAttachmentTokens`), so the guard still sees attachments.
+ */
+export function stepPromptText(messages: readonly unknown[]): { text: string; attachments: number } {
+    let attachments = 0;
+    const text = JSON.stringify(messages, (_key, value: unknown) => {
+        if (typeof value === "object" && value !== null && !Array.isArray(value)) {
+            const part = value as { type?: unknown; data?: unknown; image?: unknown };
+            if ((part.type === "file" || part.type === "image") && (part.data !== undefined || part.image !== undefined)) {
+                attachments += 1;
+                return { ...part, data: undefined, image: undefined };
+            }
+        }
+        if (isBinary(value)) {
+            attachments += 1;
+            return "";
+        }
+        return value;
+    });
+    return { text: text ?? "", attachments };
+}
+
+/** What a step's prompt is reserved at: its text through the estimator, plus each attachment's flat allowance. */
+export function estimateStepInputTokens(messages: readonly unknown[], instructions: string): number {
+    const { text, attachments } = stepPromptText(messages);
+    return toReservedInputTokens(estimateTokenBreakdown(text + instructions)) +
+        attachments * NATIVE_ATTACHMENT_ESTIMATED_TOKENS;
+}
 
 /**
  * The budget guard of an application tool loop, shared by the chat read tools.
@@ -114,7 +160,7 @@ export function composeChatToolLoop(input: {
             if (steps.length >= stepCap) throw new ChatToolLoopError("model_step_limit");
             const nextInput =
                 Math.max(cumulativeInput, steps.reduce((sum, step) => sum + (step.usage.inputTokens || 0), 0)) +
-                toReservedInputTokens(estimateTokenBreakdown(JSON.stringify(messages) + instructions)) +
+                estimateStepInputTokens(messages, instructions) +
                 definitionTokens;
             if (nextInput > inputCeiling) throw new ChatToolLoopError("model_input_budget");
             // A step whose output the provider did not report is taken to have

@@ -1,6 +1,7 @@
 import "server-only";
 import { jsonSchema, tool, type ToolSet, type ModelMessage } from "ai";
-import { estimatePromptTokens, estimateTokenBreakdown, toReservedInputTokens } from "@/lib/chatTokenEstimate";
+import { estimatePromptTokens } from "@/lib/chatTokenEstimate";
+import { estimateStepInputTokens, stepPromptText } from "@/lib/chatToolLoop";
 import { getArtifactToolSupport, type ArtifactToolModel } from "@/lib/generatedArtifactToolPolicy";
 import { MCP_LIMITS, MCP_UNTRUSTED_NOTICE, McpConnectorError } from "@/lib/mcpConnectorPolicy";
 import { invokeMcpTool } from "@/lib/mcpConnectorExecution";
@@ -72,11 +73,12 @@ export async function buildMcpChatTools(input: {
     prepareStep: ({ messages, steps }: { messages: ModelMessage[]; steps: Array<{ usage: { inputTokens?: number; outputTokens?: number } }> }) => {
       input.signal.throwIfAborted(); controller.signal.throwIfAborted();
       if (steps.length >= MCP_CHAT_MAX_STEPS) throw new McpConnectorError("model_step_limit");
-      if (Buffer.byteLength(JSON.stringify(messages)) > 256_000) throw new McpConnectorError("model_input_limit");
+      // Attachment bytes are not prompt text (lib/chatToolLoop.ts stepPromptText).
+      if (Buffer.byteLength(stepPromptText(messages).text) > 256_000) throw new McpConnectorError("model_input_limit");
       // Counted as sent only once the call passes both limits below: a call
       // refused here is never sent (review r-20261118-122423-d82874).
       const nextInput = Math.max(cumulativeInput, steps.reduce((sum, step) => sum + (step.usage.inputTokens || 0), 0)) +
-        toReservedInputTokens(estimateTokenBreakdown(JSON.stringify(messages) + instructions)) + definitionTokens;
+        estimateStepInputTokens(messages, instructions) + definitionTokens;
       if (nextInput > inputCeiling) throw new McpConnectorError("model_input_budget");
       // A step whose output the provider did not report is taken to have spent
       // the budget: counting it as zero would reopen the whole output cap on

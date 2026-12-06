@@ -1,7 +1,8 @@
 import "server-only";
 
 import { jsonSchema, tool, type ModelMessage, type ToolSet } from "ai";
-import { estimatePromptTokens, estimateTokenBreakdown, toReservedInputTokens } from "@/lib/chatTokenEstimate";
+import { estimatePromptTokens } from "@/lib/chatTokenEstimate";
+import { estimateStepInputTokens } from "@/lib/chatToolLoop";
 import { getArtifactToolSupport, type ArtifactToolModel } from "@/lib/generatedArtifactToolPolicy";
 import {
     decodeProjectRef,
@@ -212,7 +213,7 @@ export function buildProjectChatTools(input: {
             input.signal.throwIfAborted();
             if (steps.length >= stepCap) throw new ProjectToolError("model_step_limit");
             const nextInput = Math.max(cumulativeInput, steps.reduce((sum, step) => sum + (step.usage.inputTokens || 0), 0)) +
-                toReservedInputTokens(estimateTokenBreakdown(JSON.stringify(messages) + instructions)) + definitionTokens;
+                estimateStepInputTokens(messages, instructions) + definitionTokens;
             if (nextInput > inputCeiling) throw new ProjectToolError("model_input_budget");
             const used = steps.some((step) => !Number.isSafeInteger(step.usage.outputTokens))
                 ? outputCeiling
