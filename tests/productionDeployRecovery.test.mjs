@@ -191,7 +191,7 @@ test("the deploy message names a failed start so a person presses the button onc
       { serviceId: "voice", serviceName: "Voice Recovery", ok: false },
     ],
   });
-  assert.match(text, /could not be started for Voice Recovery/);
+  assert.match(text, /no deployment was started for Voice Recovery/);
   assert.match(text, /Started: Tomverse/);
 });
 
@@ -199,7 +199,7 @@ test("the deploy message never claims a start that was not recorded", () => {
   const decision = decide();
   const classified = classifyCommitRuns(releaseRuns);
   // No outcomes at all (the loop stopped early): both count as not started.
-  assert.match(buildRecoveryMessage({ decision, sha: SHA, classified, results: [] }), /could not be started for Tomverse, Voice Recovery/);
+  assert.match(buildRecoveryMessage({ decision, sha: SHA, classified, results: [] }), /no deployment was started for Tomverse, Voice Recovery/);
   // Both deployed by someone else in the meantime.
   const allLeft = buildRecoveryMessage({
     decision,
@@ -302,7 +302,8 @@ test("when main moves mid-recovery the message says what was already started", (
     classified: classifyCommitRuns(releaseRuns),
     results: [{ serviceId: "web", serviceName: "Tomverse", ok: true }],
   });
-  assert.match(text, /main moved to a newer commit/);
+  assert.match(text, /main moved past/);
+  assert.doesNotMatch(text, /press Deploy Latest Commit/i);
   assert.match(text, /Deployment already started for: Tomverse/);
 });
 
@@ -342,4 +343,31 @@ test("when main moves mid-recovery, a service whose start already failed is stil
   const moved = script.slice(script.indexOf('reason: "main_moved_during_recovery"') - 400, script.indexOf('reason: "main_moved_during_recovery"') + 200);
   assert.match(moved, /failedEarlier/);
   assert.match(moved, /services\.slice\(index\)/);
+});
+
+test("a deploy request with an unknown outcome says to look before pressing anything", () => {
+  const decision = decide();
+  const text = buildRecoveryMessage({
+    decision,
+    sha: SHA,
+    classified: classifyCommitRuns(releaseRuns),
+    results: [
+      { serviceId: "web", serviceName: "Tomverse", ok: false, unknown: true },
+      { serviceId: "voice", serviceName: "Voice Recovery", ok: true },
+    ],
+  });
+  assert.match(text, /outcome is unknown/);
+  assert.match(text, /Outcome unknown for: Tomverse/);
+  assert.match(text, /look at the service's deployment list before pressing anything/);
+  assert.doesNotMatch(text, /no deployment was started for Tomverse/);
+  assert.match(text, /Started: Voice Recovery/);
+});
+
+test("only a failed deploy request is an unknown outcome, and the run stops before the deadline", () => {
+  const script = readFileSync(new URL("../scripts/production-deploy-recovery.mjs", import.meta.url), "utf8");
+  assert.match(script, /unknown: stage === "starting a deployment"/);
+  const loop = script.slice(script.indexOf("for (const [index, service] of services.entries())"));
+  assert.ok(loop.indexOf("> deadline") < loop.indexOf("await readServiceDeployments("));
+  assert.match(script, /AbortSignal\.timeout\(REQUEST_TIMEOUT_MS\)/);
+  assert.equal(script.match(/AbortSignal\.timeout\(REQUEST_TIMEOUT_MS\)/g).length, 3);
 });

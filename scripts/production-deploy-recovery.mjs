@@ -154,9 +154,18 @@ const readServiceDeployments = async (scope, service) => {
   }));
 };
 
+// Throws once fewer than `needMs` remain, so a slow API cannot run the
+// process into the step limit before the closing message is sent.
+const ensureTime = (needMs, what) => {
+  if (Date.now() + needMs > deadline) throw new Error(`no time left before the deadline for ${what}`);
+};
+
 const readAllDeployments = async (scope) => {
   const all = [];
-  for (const service of scope.services) all.push(...(await readServiceDeployments(scope, service)));
+  for (const service of scope.services) {
+    ensureTime(REQUEST_TIMEOUT_MS + 60_000, "reading deployments");
+    all.push(...(await readServiceDeployments(scope, service)));
+  }
   return all;
 };
 
@@ -239,6 +248,12 @@ try {
   if (decision.action === "deploy") {
     const services = decision.services;
     for (const [index, service] of services.entries()) {
+      // Three bounded requests per service plus the closing message.
+      if (Date.now() + 3 * REQUEST_TIMEOUT_MS + 60_000 > deadline) {
+        console.log("No time left before the deadline; no further deployment started.");
+        for (const rest of services.slice(index)) results.push({ ...rest, ok: false });
+        break;
+      }
       let stage = "reading its deployments";
       try {
         // The service's own list first, then main, then the request at once,
@@ -256,7 +271,7 @@ try {
         if ((await mainHead()) !== sha) {
           // Name every service still needing a person: the ones not reached
           // and any whose start already failed.
-          const failedEarlier = results.filter((r) => r.ok !== true && r.leftAlone !== true);
+          const failedEarlier = results.filter((r) => r.ok !== true && r.leftAlone !== true && r.unknown !== true);
           decision = {
             ...decision,
             action: "report",
@@ -279,7 +294,10 @@ try {
         results.push({ ...service, ok: true });
       } catch (error) {
         console.log(`${service.serviceName}: failed while ${stage}: ${errorText(error)}`);
-        results.push({ ...service, ok: false });
+        // A failed deploy request (timeout, unreadable answer, missing id) may
+        // still have started a deployment: its outcome is unknown, and the
+        // message says to look before pressing anything.
+        results.push({ ...service, ok: false, unknown: stage === "starting a deployment" });
       }
     }
   } else if (decision.reason === "deployments_unreadable" && scopeError) {

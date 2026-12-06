@@ -192,19 +192,21 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
     const startedNames = decision.services.filter((s) => outcome(s)?.ok === true).map((s) => s.serviceName);
     const leftAlone = decision.services.filter((s) => outcome(s)?.leftAlone === true).map((s) => s.serviceName);
     const notStarted = decision.services
-      .filter((s) => outcome(s)?.ok !== true && outcome(s)?.leftAlone !== true)
+      .filter((s) => outcome(s)?.ok !== true && outcome(s)?.leftAlone !== true && outcome(s)?.unknown !== true)
       .map((s) => s.serviceName);
     const head = `Production deployment of ${shortSha} was skipped only because of Dependabot runs`;
     if (notStarted.length > 0) {
       lines.push(
-        `:red_circle: ${head}, and a new deployment could not be started for ${notStarted.join(", ")}. Check those services and press Deploy Latest Commit once.`
+        `:red_circle: ${head}, and no deployment was started for ${notStarted.join(", ")}. Check those services and press Deploy Latest Commit once.`
       );
+    } else if (unknownNames(decision, results).length > 0) {
+      lines.push(`:red_circle: ${head}; a deployment request was sent but its outcome is unknown (see below).`);
     } else if (startedNames.length > 0) {
       lines.push(`:large_green_circle: ${head}; a new deployment was started for ${startedNames.join(", ")}.`);
     } else {
       lines.push(`:white_circle: ${head}; nothing was started, because each service has been deployed since.`);
     }
-    if (notStarted.length > 0 && startedNames.length > 0) lines.push(`Started: ${startedNames.join(", ")}`);
+    if (startedNames.length > 0 && lines[0].startsWith(":red_circle:")) lines.push(`Started: ${startedNames.join(", ")}`);
     if (leftAlone.length > 0) lines.push(`Left alone (deployed since by someone else): ${leftAlone.join(", ")}`);
   } else {
     const why = {
@@ -223,6 +225,12 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
         `:red_circle: Production deploy recovery stopped on an error while checking ${shortSha}: ${decision.detail || "unknown"}. ${
           decision.services.length > 0 ? `Not handled: ${names}. ` : ""
         }Look at the Tomverse service and press Deploy Latest Commit if its row is SKIPPED and the commit's own runs passed.`
+      );
+    } else if (decision.reason === "main_moved_during_recovery") {
+      // Deploy Latest Commit would now deploy the newer commit, whose runs
+      // this job never checked, so the message does not tell anyone to press it.
+      lines.push(
+        `:large_orange_circle: main moved past ${shortSha} while its deployments were being restarted, so the rest were not started: ${names}. The newer commit's own runs and its own recovery run decide its deployment. Check that it deploys to these services; do not redeploy ${shortSha} over it.`
       );
     } else if (decision.reason === "dependabot_still_pending") {
       lines.push(
@@ -245,6 +253,12 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
   }
   const started = results.filter((result) => result.ok).map((result) => result.serviceName);
   if (decision.action !== "deploy" && started.length > 0) lines.push(`Deployment already started for: ${started.join(", ")}`);
+  const unknown = unknownNames(decision, results);
+  if (unknown.length > 0) {
+    lines.push(
+      `Outcome unknown for: ${unknown.join(", ")}. The request may have started a deployment: look at the service's deployment list before pressing anything, and press Deploy Latest Commit only if no new deployment of ${shortSha} is there.`
+    );
+  }
   const waiting = (decision.waiting || []).map((service) => service.serviceName);
   if (waiting.length > 0) {
     lines.push(`Still WAITING on Railway, not touched: ${waiting.join(", ")}. Press Deploy Latest Commit there if a row turns SKIPPED.`);
@@ -257,6 +271,8 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
 };
 
 export const SLACK_TEXT_LIMIT = 3_000;
+
+const unknownNames = (decision, results) => results.filter((result) => result.unknown === true).map((result) => result.serviceName);
 
 const shortList = (items, max = 5) =>
   items.length <= max ? items.join("; ") : `${items.slice(0, max).join("; ")}; and ${items.length - max} more`;
