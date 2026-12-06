@@ -38,6 +38,15 @@ test("the hub's first line does not promise the assistant to a visitor who canno
   assert.match(hub, /\{canAsk \? ui\.heroSubtitle : ui\.heroSubtitleGuest\}/);
 });
 
+test("common task step and time line keeps readable contrast", () => {
+  // zinc-500 small text on the zinc-50 / zinc-900 card was too faint to read.
+  const hub = readFileSync(new URL("../components/help/HelpCentreHub.tsx", import.meta.url), "utf8");
+  const line = hub.split("\n").find((entry) => entry.includes("ui.stepsAndMinutes"));
+  assert.ok(line, "common task card shows steps and minutes");
+  assert.doesNotMatch(line, /text-zinc-[45]00(?!\S)/);
+  assert.match(line, /text-zinc-700 dark:text-zinc-300/);
+});
+
 test("every locale has every guide with the catalogue's step count", () => {
   assert.deepEqual(Object.keys(HELP_COPY).sort(), [...languages].sort());
   for (const language of languages) {
