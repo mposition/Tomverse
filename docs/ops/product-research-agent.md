@@ -368,6 +368,19 @@ walker는 page origin과 `PRODUCT_RESEARCH_SCOUT_INGEST_URL`의 origin이 같을
 같은 이슈에 열린 제안이 있거나 14일 안에 제안이 있었으면 다시 묻지 않고, 물을 이슈가 없거나 48시간 안의 성공 관측이
 없으면 호출하지 않습니다. 끄려면 변수를 지웁니다.
 
+## 전날 실패 정산 검토 (매일 00:00 브리즈번)
+
+별도 스위치가 없습니다. Scout 스위치(`PRODUCT_RESEARCH_SCOUT_ENABLED`)·secret·선택 모델이 켜져 있으면, 매시 walker 중
+14:00 UTC(00:00 브리즈번) 회차가 맨 먼저 `/api/internal/product-research/scout/settlement-failures`를 부릅니다(운영자 결정
+2026-12-06). 앱은 전날 브리즈번 하루의 Chat 예약 중 Refunded, outcome `failed`·`empty`, 또는 재정산된 것을 읽기만 하고
+(사용자가 멈춘 `cancelled`는 제외) 원인별로 묶습니다: source, outcome·status, 저장된 사유 코드, 마지막 실패 routing attempt의
+`failureLayer/errorClass`. 공급자 요청 없이 공급자 비용이 정산된 그룹이 맨 앞입니다. 모델에는 집계와 trace id만 가고
+사용자 id·이메일·대화 내용은 가지 않습니다.
+
+모델 호출은 하루 1회이고 Scout의 같은 하루 호출 상한에서 차감됩니다(실패가 없으면 호출하지 않습니다). 결과는 대상
+`settlement.failures`의 개선 제안으로 저장되고, 09:00 브리즈번의 일일 제품 에이전트가 다른 Scout 제안처럼 가져가 draft
+PR을 엽니다. 이 단계는 예약을 고치거나 환불하지 않습니다. 끄려면 Scout 스위치를 끕니다.
+
 ## Scout 첨부 요청·모델이 정한 요청 켜기 (정책 §14)
 
 모두 기본 꺼짐이고, 테스트 계정(위 "Scout 테스트 계정 켜기")이 켜져 있어야 의미가 있습니다. 테스트 계정 크레딧과 모델 호출을

@@ -31,6 +31,7 @@ import {
   SCOUT_DEPLOY_CHECK_GENERATION,
   SCOUT_GENERATIONS,
   scoutRunMode,
+  scoutSettlementHour,
   SCOUT_IMAGE_FOLLOW_UP_GENERATION,
   SCOUT_JOURNEY_GENERATION,
   SCOUT_LOCALES,
@@ -529,10 +530,33 @@ async function walkMemory() {
     if (result === "capped") capReached = true;
   }
 }
+async function walkSettlementFailures() {
+  if (outDir || capReached) return;
+  try {
+    const response = await fetch(`${ingestUrl}/settlement-failures`, {
+      method: "POST",
+      redirect: "error",
+      headers: { authorization: `Bearer ${ingestSecret}` },
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+    });
+    if (response.status === 404) return;
+    const answer = await response.json().catch(() => ({}));
+    outcomes.sent += 1;
+    const outcome = scoutSendOutcome(answer);
+    if (outcome === "judged") outcomes.stored += Number(answer.stored) || 0;
+    else outcomes[outcome] += 1;
+    if (outcome === "capped") capReached = true;
+  } catch (error) {
+    // Unknown outcome: the app may have stored it. Not repeated.
+    outcomes.failed += 1;
+    console.warn(JSON.stringify({ event: "product_research_scout_send_unknown", subject: "settlement-failures", error: errorCode(error) }));
+  }
+}
 const startedAt = Date.now();
 const steps = runMode === "deploy_check"
   ? [["pages", walkPages]]
   : [["memory", walkMemory], ["pages", walkPages], ["files", walkFiles], ["catalogue", walkCatalogue], ["issues", walkIssues]];
+if (!outDir && scoutSettlementHour()) steps.unshift(["settlement-failures", walkSettlementFailures]);
 for (const [name, step] of steps) {
   try {
     await step();
