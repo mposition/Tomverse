@@ -528,6 +528,9 @@ test("saved reviews live beside the display data, never grow it, and go with the
   assert.ok(view?.status === "done");
   assert.equal(view.result.findings.length, 30);
   assert.equal(view.result.findings[0]?.severity, "critical");
+  assert.equal(view.omitted, 70);
+  const restored = restoreIndependentReview(view);
+  assert.equal(restored?.status === "done" && restored.omitted, 70);
   assert.equal(saveTaskReview(file, taskId, { owner: taskReviewOwner("one"), root: "root", view }), true);
   assert.deepEqual(readCodeHistoryDisplay(file), { [taskId]: { title: "Kept" } });
   assert.equal(readTaskReview(file, taskId, "one", "root")?.status, "done");

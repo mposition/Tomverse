@@ -23,6 +23,7 @@ const en = {
   laterConsent: "Send the changes made since the review before the pull request for another review? It is charged as another review.",
   skip: "Don't retry",
   actionFailed: "Your choice could not be applied. Try again.",
+  omitted: "{count} less severe findings were not kept with this result.",
   saved: "Saved from this task's last run. It cannot be retried after Desktop restarts: continue the task to review new changes.",
   reasons: {
     workspace: "This workspace could not provide a safe Git comparison.",
@@ -65,6 +66,7 @@ const ko: typeof en = {
   laterConsent: "PR 전 검토 뒤에 바뀐 변경분을 다시 검토에 보낼까요? 검토 한 번만큼 크레딧이 차감됩니다.",
   skip: "재시도하지 않기",
   actionFailed: "선택을 적용하지 못했습니다. 다시 시도해 주세요.",
+  omitted: "심각도가 낮은 지적 {count}개는 이 결과에 남기지 않았습니다.",
   saved: "이 작업의 마지막 실행에서 저장한 결과입니다. Desktop을 다시 연 뒤에는 재시도할 수 없습니다. 새 변경은 작업을 이어 가면 검토합니다.",
   reasons: {
     workspace: "이 작업 공간에서 안전하게 Git 변경분을 확인할 수 없습니다.",

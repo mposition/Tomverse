@@ -85,7 +85,9 @@ export function saveIndependentReview(view: IndependentReviewView, clean: (text:
   const saved = view.status === "running" ? null
     : view.status === "skipped" ? { status: view.status, route: view.route }
     : view.status === "failed" ? { status: view.status, route: view.route, reason: view.reason, ...(view.reviewer ? { reviewer: text(view.reviewer, 200) } : {}) }
-    : { status: view.status, route: view.route, reviewer: text(view.reviewer, 200), result: {
+    : { status: view.status, route: view.route, reviewer: text(view.reviewer, 200),
+      ...(view.result.findings.length > MAX_SAVED_REVIEW_FINDINGS ? { omitted: Math.min(view.result.findings.length - MAX_SAVED_REVIEW_FINDINGS, 100_000) } : {}),
+      result: {
       modelId: text(view.result.modelId, 200), modelName: text(view.result.modelName, 200), status: view.result.status,
       ...(view.result.summary ? { summary: text(view.result.summary, 4_000) } : {}),
       findings: view.result.findings.toSorted((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity))

@@ -29,6 +29,7 @@ export function IndependentReviewPanel({ view, taskId, language }: { view: Indep
         {item.suggestion && <p>{item.suggestion}</p>}
       </li>)}
     </ul>}
+    {view.status === "done" && view.omitted && <small>{copy.omitted.replace("{count}", String(view.omitted))}</small>}
     {view.status !== "running" && view.saved && <small>{copy.saved}</small>}
     {view.status === "failed" && !view.saved && <div>
       {view.canRetry && <button type="button" className="soft" disabled={busy} onClick={() => void decide("retry")}>{copy.retry}</button>}

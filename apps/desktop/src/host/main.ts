@@ -1019,10 +1019,14 @@ const independentReviews = createIndependentReviews({
 });
 
 function finishIndependentReview(task: Task | null, input?: IndependentReviewCandidate, owner = chatSession.signal, source = projectRoot) {
-  if (task?.id && task.status === "completed" && input && owner === chatSession.signal && !owner.aborted && !closing && !signingOut) {
-    // A saved task keeps the final view with its display data; one not saved locally keeps it for this session only.
-    independentReviews.finish(task.id, task.root, input, owner, task.savedLocally === false ? undefined : codeHistoryDisplayFile(source) ?? undefined);
-  }
+  if (!task?.id || task.status !== "completed" || owner !== chatSession.signal || owner.aborted || closing || signingOut) return;
+  // A saved task keeps the final view beside its display data; one not saved locally keeps it for this session only.
+  const place = task.savedLocally === false ? undefined : codeHistoryDisplayFile(source) ?? undefined;
+  if (input) return independentReviews.finish(task.id, task.root, input, owner, place);
+  // A run that ended without a review: an earlier run's review no longer describes the task's changes, so it is not shown as this one's.
+  independentReviews.forget(task.id);
+  if (place) try { deleteTaskReview(place, task.id); } catch { /* Read back only for the same account and folder anyway. */ }
+  savedReviewRead = null;
 }
 
 /** The final review an earlier session saved for the task, read-only, for the same account and folder only. */
