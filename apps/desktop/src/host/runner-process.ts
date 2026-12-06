@@ -48,7 +48,6 @@ import { startNativeMcpServer } from "./native-mcp-server";
 import { evaluate as evaluatePermission } from "../../../tomverse-cli/src/permissions.js";
 import { inspectLocalGit, readGitInFolder, readLocalGitView } from "./git-worktree";
 import { readOnlyShellPlan, runReadOnlyShell, shellReadNote } from "./provider-cli-shell-read";
-import { allowAllShellRuns } from "./provider-cli-allow-all-shell";
 import { localActionForShell, localGuidance, ordinaryFileRequest, projectFileResult, scriptGuidance, splitLocalProposal, searchProject, type LocalAction } from "./provider-cli-project";
 import { managedScriptPlan, runProjectScript, trustedScriptPlan } from "./project-scripts";
 import { TASK_PROPOSAL_GUIDANCE } from "./provider-cli-task";
@@ -707,8 +706,6 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   };
   const ask = async (request: ApprovalRequest, signal: AbortSignal) => (await askDecision(request, signal)).action === "once";
   const rememberedReads = new Set<string>();
-  // Requests allowed once in this task, by tool and exact input (Allow all only).
-  const allowedOnce = new Set<string>();
   const claude = command.provider === "anthropic" || command.provider === "zai";
   const readWorkspace = () => new Workspace(command.project.path, [
     ...protectedRoots(command.protectedRoot), tomverseHome(permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {}),
@@ -887,8 +884,12 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         ? "The command holds a granted variable's value; use the variable's name instead." : refusal();
       if (refused) return answer({ status: "refused", reason: refused }, plan.display);
       if (++hostCommands > HOST_COMMAND_LIMIT) return answer({ status: "refused", reason: "This turn reached its limit of commands run outside the sandbox." }, plan.display);
-      const decision = await askDecision({ ...describeApproval(view, new ApprovalMemory(), clean), canRemember: false, atPcOnly: true, outsideSandbox: true }, signal);
-      if (decision.action !== "once" || signal.aborted) return answer({ status: "declined" }, plan.display);
+      // Allow all runs it without the card (owner decision 2026-12-06); the boundaries and project rules above still refuse.
+      if (!canInspect("script")) {
+        const decision = await askDecision({ ...describeApproval(view, new ApprovalMemory(), clean), canRemember: false, atPcOnly: true, outsideSandbox: true }, signal);
+        if (decision.action !== "once" || signal.aborted) return answer({ status: "declined" }, plan.display);
+      }
+      if (signal.aborted) return answer({ status: "declined" }, plan.display);
       assertProjectRoot(command.project);
       const refusedNow = refusal();
       if (refusedNow) return answer({ status: "refused", reason: refusedNow }, plan.display);
@@ -1160,13 +1161,11 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
               if (canInspect() && canInspect("file")) return { denied: true as const, byHost: true, note: shellReadNote(results) };
             } catch { /* A changed project or permission falls back to the card. */ }
           }
+          // Allow all (owner decision 2026-12-06): like Codex's full access and Claude Code's bypass mode, every request runs
+          // without the card. A request naming a credential file or holding a granted value was refused above, and an ACP
+          // request its classifier refused stays refused (provider-cli-acp.ts); a project with a restrictive rule still asks.
+          if (canInspect("script")) return true;
           if (!claude) return ask(request, signal);
-          // Allow all: a shell command that stays in the project and does nothing hard to undo runs without the card
-          // (provider-cli-allow-all-shell.ts). Every restrictive project rule still applies, as for a trusted script.
-          if (canInspect("script") && allowAllShellRuns(approval, command.project.path)) return true;
-          // Allow all: the person already allowed this exact request once in this task; asking again for it is noise.
-          const sameRequest = JSON.stringify([approval.tool, approval.input]);
-          if (canInspect() && allowedOnce.has(sameRequest)) return true;
           const input = approval.tool === "Read" ? claudeReadInput.strict().safeParse(approval.input) : undefined;
           const readKey = () => input?.success && clean(input.data.file_path) === input.data.file_path && permissionSetting?.mode !== "read_only"
             ? bindClaudeRead(readWorkspace(), command.project, input.data.file_path) : undefined;
@@ -1179,7 +1178,6 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             if (rememberedReads.size < 64) rememberedReads.add(initial);
             return true;
           }
-          if (decision.action === "once" && allowedOnce.size < 64) allowedOnce.add(sameRequest);
           return decision.action === "once" ? true : decision.note ? { denied: true as const, note: decision.note } : false;
         },
       }).then(result => {

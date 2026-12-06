@@ -255,9 +255,9 @@ export function withLoopbackNoProxy(env: Record<string, string>): Record<string,
  * Claude Code in `--restricted` mode ignores the user, project and local settings files (a repository cannot bring its own
  * allow rules or hooks), and the tool list is the hard limit of what the run can reach. The approvals it asks for come back
  * over the stream protocol (`--permission-prompt-tool stdio`; without it Claude Code denies them without asking). Skills are off.
- * Allow all pre-approves the file tools only: a command is never approved without the person, because the shell cannot be
- * confined the way Codex's sandbox is. Claude Code itself still runs a few commands it classes as read-only (such as `echo`)
- * without asking; the credential deny rules apply to those too.
+ * Allow all approves every request without the card (owner decision 2026-12-06, as Codex's full access and Claude Code's
+ * bypass mode do), except a request naming a credential file, which is refused, and a project with a restrictive rule, which
+ * still asks (runner-process.ts). The credential deny rules apply to the commands Claude Code runs without asking too.
  */
 export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: string; platform?: NodeJS.Platform; model?: string; diffOnly?: boolean; mcp?: CliMcpServer; mcpConfigFile?: string }): string[] {
   const { grants } = input.plan;

@@ -964,7 +964,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await chooseCodeModel(page, { model: "provider-cli:anthropic:claude-fable-fixture" });
       await picker.click();
       await expect(page.getByTestId("permission-item-auto_review")).toContainText("This CLI asks you to review each approval");
-      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Commands that change files or use the network need approval");
+      await expect(page.getByTestId("permission-item-allow_all")).toContainText("Allow all runs commands, network access and file changes without asking");
       await picker.click();
       await send("Continue this recovered task");
       await expect.poll(async () => (await state()).task?.entries.some((e) => e.role === "user" && e.text === "Continue this recovered task")).toBe(true);
@@ -1204,7 +1204,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await expect(page.locator(".saved-attachments .code-reference-thumb")).toBeVisible();
     assert.equal((await state()).task?.id, original.id);
 
-    // Claude Code commands still need a decision in Allow all. The card above the composer has its own WebContents.
+    // Claude Code in Allow all runs a command without the card (owner decision 2026-12-06), as Codex's full access does.
     await setPermission("allow_all");
     // Claude Code lists the catalogue's Anthropic model by its Tomverse name, with the CLI that runs it, not the CLI itself.
     await codeModelControl(page).click();
@@ -1213,6 +1213,14 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await expect(codeModelPicker(page).locator('[data-model-id="provider-cli:anthropic:local:claude-fable-5-2[1m]"]')).toContainText("Fable 5.2");
     await page.keyboard.press("Escape");
     await chooseCli("Claude Fixture Opus");
+    await send("Run the build");
+    await expect(page.getByText("ran it", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("code-approval-slot")).toBeHidden();
+    run = await seen();
+    assert.equal(run.response?.response.response.behavior, "allow");
+    await expect.poll(async () => (await state()).busy).toBe(false);
+    // Ask: the command comes to the card above the composer, which has its own WebContents.
+    await setPermission("ask");
     const cardSlot = page.getByTestId("code-approval-slot");
     async function openCard() {
       const card = () => app!.windows().find((window) => !window.isClosed() && window.url().endsWith("/approval"));
@@ -1225,7 +1233,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       try { await card.getByRole("button", { name: label, exact: true }).click(); }
       catch (error) { if (!card.isClosed()) throw error; }
     }
-    await send("Run the build");
+    await send("Run the build again");
     await expect(cardSlot).toBeVisible();
     assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1, "the approval does not open another native window");
     assert.equal(await page.evaluate(() => typeof window.approvalHost), "undefined", "the main renderer cannot answer approvals");
@@ -1258,11 +1266,10 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     const allowed = run.args[run.args.indexOf("--allowedTools") + 1]?.split(",") ?? [];
     assert.ok(allowed.includes("Edit") && !allowed.includes("Bash") && !allowed.includes("PowerShell"));
     await expect.poll(async () => (await state()).busy).toBe(false);
-    await setPermission("ask");
-    await send("Run the build again");
+    await send("Run the build once more");
     await answerCard("Allow once");
-    await expect(page.getByText("ran it", { exact: true })).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator("code", { hasText: "docs/new.md" })).toBeAttached();
+    await expect(page.getByText("ran it", { exact: true }).last()).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator("code", { hasText: "docs/new.md" }).last()).toBeAttached();
     assert.equal((await seen()).response?.response.response.behavior, "allow");
 
     await expect.poll(async () => (await state()).busy).toBe(false);
