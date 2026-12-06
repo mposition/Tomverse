@@ -10501,6 +10501,7 @@ async function handleChatPost(
                     // user-ledger fields are left alone -- only the provider
                     // ledger is told that the count is unknown rather than
                     // zero.
+                    const refusedUsage = refusalSettlementUsage(toolLoopRefusal(error));
                     let researchFailureUsage: NonNullable<
                         Parameters<typeof settleSafely>[1]
                     > = {};
@@ -10561,10 +10562,10 @@ async function handleChatPost(
                             // an estimate, recorded as one.
                             usageFromProvider: spent.measured,
                         };
-                    } else if (refusalSettlementUsage(toolLoopRefusal(error))) {
+                    } else if (refusedUsage) {
                         // A flat-budget tool loop refused its next call before
                         // sending it: the finished calls are the provider cost.
-                        researchFailureUsage = refusalSettlementUsage(toolLoopRefusal(error))!;
+                        researchFailureUsage = refusedUsage;
                     }
                     await settleSafely(
                         "failed",

@@ -120,3 +120,23 @@ test("only marked errors are refusals, directly or as a cause", () => {
     const marked = refusedBeforeSend(new Error("x"), []);
     assert.deepEqual(toolLoopRefusal(new Error("wrapped", { cause: marked })), { calls: [] });
 });
+
+test("binary outside a file or image part is still left out and counted", () => {
+    for (const data of [photo, Buffer.from(photo), photo.buffer, new DataView(photo.buffer)]) {
+        const { text, attachments } = stepPromptText([{ role: "tool", content: [{ type: "tool-result", output: { blob: data } }] }]);
+        assert.equal(attachments, 1);
+        assert.ok(text.length < 200, `text stayed ${text.length} characters`);
+    }
+});
+
+test("a refusal is filed as ours in the attempt record, not as a provider failure", async () => {
+    const { classifyStreamFailure } = await import(mod("lib/routingStreamFailure.ts"));
+    const refused = refusedBeforeSend(new ChatToolLoopError("model_input_budget"), []);
+    const before = classifyStreamFailure({ error: refused, phase: "read", visibleTokenEmitted: false, downstreamOpen: true });
+    assert.equal(before.failureLayer, "billing");
+    assert.equal(before.errorClass, "request_failed");
+    assert.equal(before.observedOutcome, "failed_pre_token");
+    const after = classifyStreamFailure({ error: refused, phase: "read", visibleTokenEmitted: true, downstreamOpen: true });
+    assert.equal(after.observedOutcome, "failed_post_token");
+    assert.equal(classifyStreamFailure({ error: new Error("boom"), phase: "read", visibleTokenEmitted: false, downstreamOpen: true }).failureLayer, "provider");
+});
