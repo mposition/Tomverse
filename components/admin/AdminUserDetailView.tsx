@@ -13,6 +13,7 @@ import { formatBillingMinor, normalizeBillingCurrency } from "@/lib/billingMarke
 import { adminIntlLocale } from "@/lib/adminLocale";
 import { adminUsersMessages } from "@/lib/adminMessages/users";
 import { AdminNotesBox } from "@/components/admin/AdminNotesBox";
+import { AdminGoodwillCreditsTile } from "@/components/admin/AdminGoodwillCreditsTile";
 import { useAdminLocale, useAdminMessages } from "@/components/admin/AdminLocaleProvider";
 import {
   AdminUserSecurityControls,
@@ -914,6 +915,14 @@ export function AdminUserDetailView({ userId, tab, currentUserId, planLimits, ac
               </AdminWriteButton>
             </div>
           </AdminTile>
+
+          <AdminGoodwillCreditsTile
+            userId={user.id}
+            writable={access.billing}
+            timeZone={user.usage.timeZone}
+            onGranted={() => void loadUserDetail(user.id)}
+            returnTo={tabHref(tab)}
+          />
 
           <AdminTile title={m.detail.reservations.title} description={m.detail.reservations.description}>
             {user.chatCreditReservations.length === 0 ? (

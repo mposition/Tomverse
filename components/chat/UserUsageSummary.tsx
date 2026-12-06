@@ -276,6 +276,13 @@ export function UserUsageSummary({
           <span className="mt-0.5 block text-[11px] text-zinc-400">
             {expiryLabel ? `${lang === "ko" ? "만료" : "Expires"} ${expiryLabel}` : (lang === "ko" ? "구매 내역 없음" : "No purchases")}
           </span>
+          {usage.balances.goodwillRemainingCredits ? (
+            <span data-testid="usage-goodwill-credits" className="mt-0.5 block text-[11px] text-emerald-700 dark:text-emerald-300">
+              {lang === "ko"
+                ? `보상 크레딧 ${usage.balances.goodwillRemainingCredits.toLocaleString(lang)} 포함`
+                : `Includes ${usage.balances.goodwillRemainingCredits.toLocaleString(lang)} bonus credits`}
+            </span>
+          ) : null}
         </div>
       </div>
       {warningLevel > 0 && (

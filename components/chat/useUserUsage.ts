@@ -56,6 +56,8 @@ export type UserUsageResponse = {
     purchasedRemainingCredits: number;
     purchasedFundedCostMicroUsd: number;
     purchasedEarliestExpiry: string | null;
+    /** Included in purchasedRemainingCredits: credits an administrator granted. */
+    goodwillRemainingCredits?: number;
   };
   creditDebt: {
     credits: number;

@@ -1371,6 +1371,23 @@ run(
   ],
   "Running the administrator refund decision transaction and its outbox"
 );
+// Also its own process: it replaces next-auth. Goodwill credit grants
+// (docs/policy/goodwill-credit-grants.md §9): one key writes one lot even when
+// the request arrives twice at once, refusals leave nothing, and goodwill lots
+// are spent after purchased ones.
+run(
+  [
+    "--conditions=react-server",
+    "--experimental-test-module-mocks",
+    "--no-warnings=ExperimentalWarning",
+    "--import",
+    "tsx",
+    "--test",
+    "--test-concurrency=1",
+    "tests/integration/goodwill-credit-grants.db.test.ts",
+  ],
+  "Running the administrator goodwill credit grant route"
+);
 // Also its own process: it replaces next-auth. The competitor registry's Admin
 // routes (S3f-R3): a person's add, approve, reject and retire through the
 // marketing mutation wrapper, whose audit row the registry's write guard

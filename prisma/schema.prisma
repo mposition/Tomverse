@@ -2290,12 +2290,15 @@ model CreditLedgerEntry {
   balanceAfterFundedCostMicroUsd BigInt          @default(0)
   reservationId                  String?
   metadata                       Json?
+  /// Client-made key of an administrator goodwill grant; a retry replays the first grant.
+  idempotencyKey                 String?         @unique
   createdAt                      DateTime        @default(now())
 
   @@index([userId, createdAt])
   @@index([creditLotId, createdAt])
   @@index([purchaseId, createdAt])
   @@index([reservationId])
+  @@index([userId, type, createdAt])
 }
 
 model CreditDebtEntry {

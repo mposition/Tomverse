@@ -2382,6 +2382,13 @@ export function AuthButton({
                                                             ? `${globalLang === "ko" ? "만료" : "Expires"} ${new Date(accountUsage.balances.purchasedEarliestExpiry).toLocaleDateString(globalLang)}`
                                                             : globalLang === "ko" ? "구매 내역 없음" : "No purchases"}
                                                     </p>
+                                                    {accountUsage.balances.goodwillRemainingCredits ? (
+                                                        <p data-testid="account-goodwill-credits" className="mt-1 text-xs text-status-success-700 dark:text-status-success-300">
+                                                            {globalLang === "ko"
+                                                                ? `보상 크레딧 ${accountUsage.balances.goodwillRemainingCredits.toLocaleString(globalLang)} 포함`
+                                                                : `Includes ${accountUsage.balances.goodwillRemainingCredits.toLocaleString(globalLang)} bonus credits`}
+                                                        </p>
+                                                    ) : null}
                                                 </div>
                                             </section>
                                         )}
