@@ -885,7 +885,9 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       if (refused) return answer({ status: "refused", reason: refused }, plan.display);
       if (++hostCommands > HOST_COMMAND_LIMIT) return answer({ status: "refused", reason: "This turn reached its limit of commands run outside the sandbox." }, plan.display);
       // Allow all runs it without the card (owner decision 2026-12-06); the boundaries and project rules above still refuse.
-      if (!canInspect("script")) {
+      // Once the person granted a variable this turn, the command that gets its value is shown first: the variable card named
+      // only the variable and the reason, and a command could pass the value back in a form the redaction does not catch.
+      if (!canInspect("script") || Object.keys(grantedEnv).length > 0) {
         const decision = await askDecision({ ...describeApproval(view, new ApprovalMemory(), clean), canRemember: false, atPcOnly: true, outsideSandbox: true }, signal);
         if (decision.action !== "once" || signal.aborted) return answer({ status: "declined" }, plan.display);
       }
