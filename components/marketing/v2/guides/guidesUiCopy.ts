@@ -41,6 +41,8 @@ export type GuideUiCopy = {
   };
   /** Phrases kept from the notice, as written in each example answer (exact substrings). */
   facts: {
+    /** Tag beside each model name: the two answers are written examples, not live model output. */
+    example: string;
     legend: Four<string>;
     gpt: Four<string>;
     claude: Four<string>;
@@ -69,6 +71,7 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
       items: [["모임 날짜", "11월 7일 오후 2시"], ["준비물", "읽은 책 한 권과 메모"], ["회신 기한", "11월 3일까지"], ["장소", "미정"]],
     },
     facts: {
+      example: "가상 예시",
       legend: ["11월 7일 오후 2시", "책 한 권과 메모", "11월 3일 회신", "장소 미정"],
       gpt: ["11월 7일 오후 2시", "읽은 책 한 권과 메모", "11월 3일까지 회신", "장소는 추후 안내"],
       claude: ["11월 7일 오후 2시", "읽은 책 한 권과 메모", "11월 3일까지 참석 여부를 알립니다", "장소는 아직 안내되지 않았습니다"],
@@ -95,6 +98,7 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
       items: [["Meeting date", "7 November at 2 pm"], ["What to bring", "One book and notes"], ["Reply deadline", "By 3 November"], ["Venue", "Not yet announced"]],
     },
     facts: {
+      example: "Editorial example",
       legend: ["7 November at 2 pm", "One book and notes", "3 November reply", "Venue not yet announced"],
       gpt: ["7 November at 2 pm", "one book you have read and your notes", "by 3 November", "venue announced later"],
       claude: ["7 November at 2 pm", "a book you have read, along with notes", "by 3 November", "the venue is not yet announced"],
@@ -121,6 +125,7 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
       items: [["活动日期", "11月7日下午2点"], ["准备物品", "一本读过的书和笔记"], ["回复期限", "11月3日前"], ["地点", "未定"]],
     },
     facts: {
+      example: "编辑示例",
       legend: ["11月7日下午2点", "一本书与笔记", "11月3日回复", "地点未定"],
       gpt: ["11月7日下午2点", "一本读过的书和笔记", "11月3日前确认参加", "地点稍后通知"],
       claude: ["11月7日下午2点", "一本读过的书与笔记", "11月3日前回复是否参加", "地点尚未公布"],
@@ -147,6 +152,7 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
       items: [["活動日期", "11月7日下午2點"], ["準備物品", "一本讀過的書與筆記"], ["回覆期限", "11月3日前"], ["地點", "未定"]],
     },
     facts: {
+      example: "編輯示例",
       legend: ["11月7日下午2點", "一本書與筆記", "11月3日回覆", "地點未定"],
       gpt: ["11月7日下午2點", "一本讀過的書與筆記", "11月3日前確認參加", "地點稍後通知"],
       claude: ["11月7日下午2點", "一本讀過的書與筆記", "11月3日前回覆是否參加", "地點尚未公布"],
@@ -173,6 +179,7 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
       items: [["Date de la réunion", "7 novembre à 14 h"], ["À apporter", "Un livre lu et vos notes"], ["Délai de réponse", "Avant le 3 novembre"], ["Lieu", "Indéterminé"]],
     },
     facts: {
+      example: "Exemple rédactionnel",
       legend: ["7 novembre à 14 h", "Un livre et des notes", "Réponse avant le 3 novembre", "Lieu indéterminé"],
       gpt: ["7 novembre à 14 h", "un livre lu et vos notes", "avant le 3 novembre", "lieu communiqué plus tard"],
       claude: ["7 novembre à 14 h", "un livre lu et des notes", "avant le 3 novembre", "le lieu n’est pas encore annoncé"],
@@ -199,6 +206,7 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
       items: [["Termin", "7. November um 14 Uhr"], ["Mitbringen", "Ein gelesenes Buch und Notizen"], ["Antwortfrist", "Bis 3. November"], ["Ort", "Offen"]],
     },
     facts: {
+      example: "Redaktionelles Beispiel",
       legend: ["7. November um 14 Uhr", "Ein Buch und Notizen", "Antwort bis 3. November", "Ort offen"],
       gpt: ["7. November um 14 Uhr", "ein gelesenes Buch und Notizen", "bis 3. November", "Ort folgt später"],
       claude: ["7. November um 14 Uhr", "Ein gelesenes Buch und Notizen", "Bis 3. November", "der Ort steht noch nicht fest"],
@@ -225,6 +233,7 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
       items: [["Fecha de la reunión", "7 de noviembre a las 14:00"], ["Qué llevar", "Un libro leído y tus notas"], ["Plazo de respuesta", "Antes del 3 de noviembre"], ["Lugar", "Pendiente"]],
     },
     facts: {
+      example: "Ejemplo editorial",
       legend: ["7 de noviembre a las 14:00", "Un libro y notas", "Respuesta antes del 3 de noviembre", "Lugar pendiente"],
       gpt: ["7 de noviembre a las 14:00", "un libro leído y tus notas", "antes del 3 de noviembre", "lugar por anunciar"],
       claude: ["7 de noviembre a las 14:00", "un libro leído y notas", "antes del 3 de noviembre", "el lugar aún no se anuncia"],
@@ -251,6 +260,7 @@ export const guidesUiCopy: Record<Language, GuideUiCopy> = {
       items: [["Data do encontro", "7 de novembro às 14h"], ["O que levar", "Um livro lido e anotações"], ["Prazo de resposta", "Até 3 de novembro"], ["Local", "Indefinido"]],
     },
     facts: {
+      example: "Exemplo editorial",
       legend: ["7 de novembro às 14h", "Um livro e anotações", "Resposta até 3 de novembro", "Local indefinido"],
       gpt: ["7 de novembro às 14h", "um livro lido e anotações", "até 3 de novembro", "local a informar"],
       claude: ["7 de novembro às 14h", "um livro lido e anotações", "até 3 de novembro", "o local ainda não foi informado"],
