@@ -96,9 +96,25 @@ test("a failing lane of our own is never overridden", () => {
   assert.equal(decision.reason, "own_lane_failed");
 });
 
-test("nothing is decided while any run is still going", () => {
+test("a run still going at the time limit is reported, never deployed past", () => {
+  // The loop only ends with a pending run at its time limit, and nothing
+  // re-checks afterwards, so a person has to hear about it.
   const classified = classifyCommitRuns([...releaseRuns, run("CodeQL 2", { status: "in_progress", conclusion: null })]);
-  assert.equal(decide({ classified }).action, "hold");
+  const decision = decide({ classified });
+  assert.equal(decision.action, "report");
+  assert.equal(decision.reason, "runs_still_pending");
+  const text = buildRecoveryMessage({ decision, sha: SHA, classified });
+  assert.match(text, /CodeQL 2/);
+  assert.match(text, /nothing re-checks/);
+});
+
+test("a later deployment of another commit (a rollback by hand) is not overridden", () => {
+  const rolledBack = [
+    ...deployments,
+    { serviceId: "web", serviceName: "Tomverse", status: "SUCCESS", createdAt: "2026-12-06T06:20:00Z", commitHash: OTHER },
+  ];
+  const decision = decide({ deployments: rolledBack });
+  assert.deepEqual(decision.services.map((s) => s.serviceName), ["Voice Recovery"]);
 });
 
 test("no Dependabot failure means Wait for CI was not affected", () => {

@@ -97,11 +97,12 @@ export const shouldKeepWaiting = (classified, { elapsedMs, settleMs }) => {
 };
 
 /**
- * Services whose deployment of `sha` was skipped and never replaced.
+ * Services whose newest deployment of any commit is `sha`'s SKIPPED row.
  *
- * A deployment of the same commit created after the SKIPPED row (a person
- * pressing Deploy Latest Commit, or an earlier run of this workflow) means
- * the service is already handled, whatever that deployment's status.
+ * Any deployment created after that row -- the same commit pressed by hand,
+ * an earlier run of this workflow, or a different commit a person chose (a
+ * rollback) -- means someone has decided what the service runs, and that is
+ * not overridden here.
  */
 export const skippedServices = (deployments = [], sha) => servicesWhoseLatestIs(deployments, sha, "SKIPPED");
 
@@ -119,7 +120,6 @@ export const waitingServices = (deployments = [], sha) => servicesWhoseLatestIs(
 const servicesWhoseLatestIs = (deployments, sha, status) => {
   const byService = new Map();
   for (const deployment of deployments) {
-    if (deployment?.commitHash !== sha) continue;
     const list = byService.get(deployment.serviceId) || [];
     list.push(deployment);
     byService.set(deployment.serviceId, list);
@@ -127,7 +127,7 @@ const servicesWhoseLatestIs = (deployments, sha, status) => {
   const result = [];
   for (const [serviceId, list] of byService) {
     const latest = [...list].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
-    if (latest?.status === status) result.push({ serviceId, serviceName: latest.serviceName || serviceId });
+    if (latest?.commitHash === sha && latest?.status === status) result.push({ serviceId, serviceName: latest.serviceName || serviceId });
   }
   return result.sort((a, b) => a.serviceName.localeCompare(b.serviceName));
 };
@@ -135,17 +135,19 @@ const servicesWhoseLatestIs = (deployments, sha, status) => {
 /**
  * The one decision. Returns `{ action, reason, services }` where action is
  *   "none"     -- nothing was skipped because of Dependabot, or it is handled;
- *   "hold"     -- a lane of the commit's own failed or never finished: the
- *                 skip is the gate working, so leave it;
- *   "report"   -- recoverable, but the switch is off or no token is set: tell
- *                 a person which button to press;
+ *   "hold"     -- a lane of the commit's own failed: the skip is the gate
+ *                 working, so leave it (that lane alerts on its own);
+ *   "report"   -- recoverable but not here (switch off, no token, a run still
+ *                 going at the time limit, a row still WAITING): tell a
+ *                 person what to check and which button to press;
  *   "deploy"   -- start a deployment of `sha` for `services`.
  */
 export const decideRecovery = ({ classified, mainHeadSha, sha, deployments, enabled, hasToken }) => {
   if (classified.failedDependabot.length === 0) return { action: "none", reason: "no_dependabot_failure", services: [] };
   if (classified.failedOther.length > 0) return { action: "hold", reason: "own_lane_failed", services: [] };
   if (classified.pendingOther.length > 0 || classified.pendingDependabot.length > 0) {
-    return { action: "hold", reason: "runs_still_pending", services: [] };
+    // Only reached at the time limit; nothing re-checks later, so say so.
+    return { action: "report", reason: "runs_still_pending", services: [] };
   }
   if (mainHeadSha !== sha) return { action: "none", reason: "main_moved_on", services: [] };
   if (deployments === null) {
@@ -185,11 +187,18 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
       deployment_waiting: "Railway still shows the deployment as WAITING, so it was left for a person to check",
       main_moved_during_recovery: "main moved to a newer commit while deployments were being started",
     }[decision.reason] || decision.reason;
-    lines.push(
-      decision.services.length > 0 && decision.reason !== "deployment_waiting"
-        ? `:large_orange_circle: Production deployment of ${shortSha} was skipped only because of Dependabot runs (every other run on the commit passed). Not redeployed automatically: ${why}. Press Deploy Latest Commit on: ${names}.`
-        : `:large_orange_circle: A Dependabot run failed on ${shortSha} and every other run on the commit passed, so Railway has most likely skipped the Tomverse web deployment (Wait for CI counts Dependabot's runs). Not checked or redeployed automatically: ${why}. Check the Tomverse service and press Deploy Latest Commit if its row is SKIPPED.`
-    );
+    if (decision.reason === "runs_still_pending") {
+      const pending = [...classified.pendingOther, ...classified.pendingDependabot].join("; ");
+      lines.push(
+        `:large_orange_circle: A Dependabot run failed on ${shortSha}, so Railway has most likely skipped the Tomverse web deployment, but other runs on the commit had not finished within this job's time limit and nothing re-checks them: ${pending}. Once they pass, press Deploy Latest Commit on the Tomverse service if its row is SKIPPED.`
+      );
+    } else {
+      lines.push(
+        decision.services.length > 0 && decision.reason !== "deployment_waiting"
+          ? `:large_orange_circle: Production deployment of ${shortSha} was skipped only because of Dependabot runs (every other run on the commit passed). Not redeployed automatically: ${why}. Press Deploy Latest Commit on: ${names}.`
+          : `:large_orange_circle: A Dependabot run failed on ${shortSha} and every other run on the commit passed, so Railway has most likely skipped the Tomverse web deployment (Wait for CI counts Dependabot's runs). Not checked or redeployed automatically: ${why}. Check the Tomverse service and press Deploy Latest Commit if its row is SKIPPED.`
+      );
+    }
   }
   const started = results.filter((result) => result.ok).map((result) => result.serviceName);
   if (decision.action !== "deploy" && started.length > 0) lines.push(`Deployment already started for: ${started.join(", ")}`);
