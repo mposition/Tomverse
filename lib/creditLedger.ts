@@ -3,7 +3,14 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { offsetCreditDebt } from "@/lib/creditDebt";
-import { GOODWILL_LOT_SOURCE, orderLotsForConsumption } from "@/lib/goodwillCreditGrantCore";
+
+// Same value and order as lib/goodwillCreditGrantCore.ts, which this file does
+// not import: the Prompt Refiner runtime source closure is a fixed list.
+const GOODWILL_LOT_SOURCE = "goodwill";
+const orderLotsForConsumption = <T extends { source: string }>(lots: T[]): T[] => [
+  ...lots.filter((lot) => lot.source !== GOODWILL_LOT_SOURCE),
+  ...lots.filter((lot) => lot.source === GOODWILL_LOT_SOURCE),
+];
 
 export type AddOnCreditReservationEntry = {
   lotId: string;

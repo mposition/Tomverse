@@ -479,7 +479,7 @@ BILLING-04의 goodwill 지급 경로는 2026-12-06 운영자 결정으로 구현
 
 goodwill 지급은 Stripe 환불도 구매 취소도 아닌 **세 번째 것**이며, 대응 결제가
 없으므로 멱등성을 빌려올 수 없습니다. 원장 항목의 멱등 키를 크레딧 계정 잠금 안에서
-조회하는 순서(§7)가 계약입니다.
+조회하는 순서(`docs/policy/goodwill-credit-grants.md §7`)가 계약입니다.
 
 # Credit entitlement vs operational guardrail
 

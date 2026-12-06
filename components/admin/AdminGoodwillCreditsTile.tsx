@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { AdminApiFailureNotice } from "@/components/admin/AdminApiFailureNotice";
 import { AdminTile } from "@/components/admin/ui/AdminTile";
 import { AdminWriteButton } from "@/components/admin/ui/AdminWriteButton";
 import { useAdminLocale, useAdminMessages } from "@/components/admin/AdminLocaleProvider";
@@ -59,15 +60,16 @@ export function AdminGoodwillCreditsTile({
   writable,
   timeZone,
   onGranted,
-  onFailure,
+  returnTo,
 }: {
   userId: string;
   writable: boolean;
   timeZone: string;
   onGranted: () => void;
-  /** The detail view's failure notice, which explains re-authentication and approvals. */
-  onFailure: (failure: AdminApiFailure) => void;
+  /** Where the re-authentication link returns to, when it is not this page's path. */
+  returnTo?: string;
 }) {
+  const [shownFailure, setShownFailure] = useState<AdminApiFailure | null>(null);
   const m = useAdminMessages(adminUsersMessages).detail.goodwill;
   const { locale } = useAdminLocale();
   const intl = adminIntlLocale(locale);
@@ -169,9 +171,10 @@ export function AdminGoodwillCreditsTile({
           locale,
         });
         dispatchAppToast(failure.message, failure.tone);
-        onFailure(failure);
+        setShownFailure(failure);
         return;
       }
+      setShownFailure(null);
       if (data.grants) setGrants(data.grants);
       setCredits("");
       setIncidentKey("");
@@ -278,6 +281,8 @@ export function AdminGoodwillCreditsTile({
           {busy && !duplicateOf ? m.granting : m.grant}
         </AdminWriteButton>
       </div>
+
+      {shownFailure ? <AdminApiFailureNotice failure={shownFailure} returnTo={returnTo} /> : null}
 
       {duplicateOf ? (
         <div

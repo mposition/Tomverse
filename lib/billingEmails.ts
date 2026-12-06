@@ -1,10 +1,6 @@
 import "server-only";
 
 import { EMAIL_FONT_STACK } from "@/lib/emailTypography";
-import {
-  isGoodwillReasonCode,
-  type GoodwillReasonCode,
-} from "@/lib/goodwillCreditGrantCore";
 
 type EmailLanguage = "en" | "ko" | "zh" | "fr" | "de" | "es" | "pt";
 
@@ -1043,7 +1039,9 @@ export function buildAdminPlanChangedEmail(input: {
   return { subject, text, html };
 }
 
-type GoodwillReasonLabels = Record<GoodwillReasonCode, string>;
+// Keyed by the reason codes of lib/goodwillCreditGrantCore.ts, which this file
+// does not import: the Prompt Refiner runtime source closure is a fixed list.
+type GoodwillReasonLabels = Record<string, string> & { other: string };
 
 const goodwillCreditsCopy: Record<
   EmailLanguage,
@@ -1207,6 +1205,25 @@ const goodwillCreditsCopy: Record<
   },
 };
 
+const goodwillCopyFor = (language: EmailLanguage) => {
+  switch (language) {
+    case "ko":
+      return goodwillCreditsCopy.ko;
+    case "zh":
+      return goodwillCreditsCopy.zh;
+    case "fr":
+      return goodwillCreditsCopy.fr;
+    case "de":
+      return goodwillCreditsCopy.de;
+    case "es":
+      return goodwillCreditsCopy.es;
+    case "pt":
+      return goodwillCreditsCopy.pt;
+    default:
+      return goodwillCreditsCopy.en;
+  }
+};
+
 /**
  * The notice that an administrator granted goodwill credits
  * (docs/policy/goodwill-credit-grants.md). The user sees the translated label
@@ -1219,13 +1236,13 @@ export function buildGoodwillCreditsGrantedEmail(input: {
   language?: string | null;
 }) {
   const language = normalizeLanguage(input.language);
-  const copy = goodwillCreditsCopy[language];
-  const credits = new Intl.NumberFormat(localeForLanguage[language]).format(
+  const copy = goodwillCopyFor(language);
+  const credits = new Intl.NumberFormat(language).format(
     Math.max(0, Math.trunc(input.credits || 0))
   );
-  const reason = isGoodwillReasonCode(input.reasonCode)
-    ? copy.reasons[input.reasonCode]
-    : copy.reasons.other;
+  const reason =
+    Object.entries(copy.reasons).find(([code]) => code === input.reasonCode)?.[1] ??
+    copy.reasons.other;
   const expiresAt = formatDate(input.expiresAt, language);
   const subject = copy.subject(credits);
   const text = [

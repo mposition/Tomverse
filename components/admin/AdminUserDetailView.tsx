@@ -921,7 +921,7 @@ export function AdminUserDetailView({ userId, tab, currentUserId, planLimits, ac
             writable={access.billing}
             timeZone={user.usage.timeZone}
             onGranted={() => void loadUserDetail(user.id)}
-            onFailure={setApiFailure}
+            returnTo={tabHref(tab)}
           />
 
           <AdminTile title={m.detail.reservations.title} description={m.detail.reservations.description}>
