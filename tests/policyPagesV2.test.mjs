@@ -197,6 +197,10 @@ test("the English security card splits providers, lock and share links into labe
   assert.match(source("components/marketing/v2/policy/policy-page.css"), /\.sf-topics \{/);
 });
 
+test("desktop safety pillar cards size to their own content instead of the tallest card", () => {
+  assert.match(css, /\.sf-pillars \{[^}]*grid-template-columns: repeat\(3,[^}]*align-items: start;/);
+});
+
 test("the safety page tells where a share link's expiry date is shown, and the shared page shows it", () => {
   assert.match(policyPageContent.en.safety.share.note, /expiry date/);
   // The period itself is a deployment setting, so the copy names no number of days.
