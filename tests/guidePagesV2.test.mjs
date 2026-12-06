@@ -227,6 +227,15 @@ test("English file demo reports the venue as not yet announced, as the notice sa
   assert.ok(!JSON.stringify(guidesUiCopy.en).includes("ndecided"));
 });
 
+test("each example answer card is tagged as an editorial example beside the model name", () => {
+  for (const locale of SEO_LOCALES) {
+    assert.ok(guidesUiCopy[locale].facts.example.trim(), `${locale}: missing example tag`);
+  }
+  assert.equal(guidesUiCopy.en.facts.example, "Editorial example");
+  const visuals = read("components/marketing/v2/guides/GuideVisuals.tsx");
+  assert.match(visuals, /\{model\.name\}\s*<span className="tag" data-testid="guide-example-tag">\{facts\.example\}<\/span>\s*<\/header>/);
+});
+
 test("guide tab names match the footer's guide list", () => {
   const chrome = read("components/marketing/MarketingChrome.tsx");
   for (const locale of SEO_LOCALES) {
