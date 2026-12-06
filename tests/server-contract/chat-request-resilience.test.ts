@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { ChatLocalFailure } from "../../lib/chatFailureLayer.ts";
+import { traceEvidenceRecordability } from "../../lib/errorReportContract.ts";
 import {
   PAST_ATTACHMENT_OMITTED_KIND,
   PAST_ATTACHMENT_UNDELIVERABLE_TEXT,
@@ -449,6 +450,44 @@ test("a connection lost after the reservation exists releases it and is still a 
   assertNoProviderBlamed("database error after reservation");
 });
 
+/**
+ * Sends a request and returns the `chat_turn_timing` outcomes it logged.
+ * An early Stop must read as cancelled there too, not as a failed turn.
+ */
+const sendCapturingTurnTiming = async (signal: AbortSignal) => {
+  const outcomes: unknown[] = [];
+  const info = console.info;
+  console.info = (...args: unknown[]) => {
+    try {
+      const line = JSON.parse(String(args[0])) as { event?: string; outcome?: unknown };
+      if (line.event === "chat_turn_timing") outcomes.push(line.outcome);
+    } catch {
+      // Not a JSON line.
+    }
+    info(...args);
+  };
+  try {
+    const sent = await send(
+      { messages: [{ role: "user", content: "hello" }], modelId: "gpt-5-4-mini" },
+      {},
+      signal
+    );
+    return { ...sent, outcomes };
+  } finally {
+    console.info = info;
+  }
+};
+
+const assertQuietCancellation = (
+  sent: Awaited<ReturnType<typeof sendCapturingTurnTiming>>
+) => {
+  assert.equal(sent.response.status, 499);
+  assert.equal(sent.payload.code, "CHAT_REQUEST_CANCELLED");
+  // No TraceErrorEvidence row or Sentry event for a user's own Stop.
+  assert.equal(traceEvidenceRecordability("CHAT_REQUEST_CANCELLED", 499).record, false);
+  assert.deepEqual(sent.outcomes, ["cancelled"]);
+};
+
 test("a browser that leaves before any provider call is a cancellation, not an application failure", async () => {
   world = freshWorld();
   world.acquire = "grant";
@@ -458,17 +497,14 @@ test("a browser that leaves before any provider call is a cancellation, not an a
   world.beforeDispatchError = () => browser.abort();
   world.dispatchError = Object.assign(new Error("The request was aborted."), { name: "ResponseAborted" });
 
-  await send(
-    { messages: [{ role: "user", content: "hello" }], modelId: "gpt-5-4-mini" },
-    {},
-    browser.signal
-  );
+  const sent = await sendCapturingTurnTiming(browser.signal);
 
   // Refunded in full either way; recorded as what it was.
   assert.deepEqual(world.settled, [{ outcome: "cancelled" }]);
   assert.equal(world.releasedLeases, 1, "the concurrency slot is released");
   assert.equal(world.streamTextCalls, 0);
   assertNoProviderBlamed("browser left before dispatch");
+  assertQuietCancellation(sent);
 });
 
 test("a browser that leaves while the turn is prepared, with nothing thrown, is a cancellation", async () => {
@@ -479,16 +515,13 @@ test("a browser that leaves while the turn is prepared, with nothing thrown, is 
   // provider boundary itself has to notice, before any provider call.
   world.duringDispatch = () => browser.abort();
 
-  await send(
-    { messages: [{ role: "user", content: "hello" }], modelId: "gpt-5-4-mini" },
-    {},
-    browser.signal
-  );
+  const sent = await sendCapturingTurnTiming(browser.signal);
 
   assert.deepEqual(world.settled, [{ outcome: "cancelled" }]);
   assert.equal(world.releasedLeases, 1, "the concurrency slot is released");
   assert.equal(world.streamTextCalls, 0);
   assertNoProviderBlamed("browser left during preparation");
+  assertQuietCancellation(sent);
 });
 
 test("a retryable database error wrapped as a local failure is a 503 too", async () => {

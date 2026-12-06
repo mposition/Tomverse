@@ -7304,17 +7304,18 @@ async function handleChatPost(
                           ? { toolChoice: "none" as const }
                           : {}
                 : null;
-        // Checked again at the call itself: the continuation read and tool
-        // setup above await, and a browser that left during them must reach
-        // the failure path as a cancellation before any provider call, not
-        // after `beginProviderCall` has marked the turn as dispatched.
+        await recordDispatchStarted(dispatchRecord);
+        // Checked again at the call itself, after the last await before it:
+        // the continuation read and the dispatch write above both wait, and a
+        // browser that left during them must reach the failure path as a
+        // cancellation before any provider call, not after `beginProviderCall`
+        // has marked the turn as dispatched.
         if (req.signal.aborted) {
             throw req.signal.reason ?? new DOMException(
                 "request aborted before provider dispatch",
                 "AbortError"
             );
         }
-        await recordDispatchStarted(dispatchRecord);
         if (hasContinuation) void recordContinuationSeedOutcome(finalContinuation.outcome);
         latency.provider();
         if (continuation.receipt && continuationSeed) continuation.receipt.status = "unknown";
@@ -10891,7 +10892,10 @@ async function handleChatPost(
         }
         if ((dispatchRecord || usageReservation) && !turnTimingLogged) {
             turnTimingLogged = true;
-            latency.finish("failed_before_stream", dispatchModelIdForLog ?? null, dispatchProviderForLog ?? null);
+            // An early Stop is a cancelled turn, not a failed one, in the
+            // latency samples as everywhere else.
+            const beforeStreamOutcome = clientGaveUp ? "cancelled" : "failed_before_stream";
+            latency.finish(beforeStreamOutcome, dispatchModelIdForLog ?? null, dispatchProviderForLog ?? null);
             logChatTurnTiming({
                 search: searchObservation?.summary(null),
                 presearchPreparationArm,
@@ -10899,7 +10903,7 @@ async function handleChatPost(
                 modelId: dispatchModelIdForLog ?? null,
                 provider: dispatchProviderForLog ?? null,
                 mode: latency.dimensions.mode,
-                outcome: "failed_before_stream",
+                outcome: beforeStreamOutcome,
                 requestReceivedAt,
                 firstVisibleChunkAt: null,
                 endedAt: Date.now(),
@@ -11331,6 +11335,25 @@ async function handleChatPost(
                 dispatchModelIdForLog,
                 { failureLayer: clientGaveUp ? "none" : "application", phase: "request" }
             );
+            if (clientGaveUp) {
+                // Nobody is reading this; it exists so the trace does not
+                // claim an application fault. A 499 code outside the
+                // recordable set writes no TraceErrorEvidence or Sentry event.
+                return withoutRejectionLine(tracedJsonError(
+                    "The request was cancelled.",
+                    "CHAT_REQUEST_CANCELLED",
+                    499,
+                    traceId,
+                    undefined,
+                    {
+                        phase: "request",
+                        failureLayer: null,
+                        provider: dispatchProviderForLog,
+                        modelId: dispatchModelIdForLog,
+                        retryable: false,
+                    }
+                ));
+            }
             return withoutRejectionLine(tracedJsonError(
                 "The request could not be processed.",
                 "CHAT_APPLICATION_ERROR",
