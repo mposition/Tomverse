@@ -191,7 +191,35 @@ test("the deploy message names a failed start so a person presses the button onc
       { serviceId: "voice", serviceName: "Voice Recovery", ok: false },
     ],
   });
-  assert.match(text, /starting a new one failed for Voice Recovery/);
+  assert.match(text, /could not be started for Voice Recovery/);
+  assert.match(text, /Started: Tomverse/);
+});
+
+test("the deploy message never claims a start that was not recorded", () => {
+  const decision = decide();
+  const classified = classifyCommitRuns(releaseRuns);
+  // No outcomes at all (the loop stopped early): both count as not started.
+  assert.match(buildRecoveryMessage({ decision, sha: SHA, classified, results: [] }), /could not be started for Tomverse, Voice Recovery/);
+  // Both deployed by someone else in the meantime.
+  const allLeft = buildRecoveryMessage({
+    decision,
+    sha: SHA,
+    classified,
+    results: decision.services.map((s) => ({ ...s, ok: false, leftAlone: true })),
+  });
+  assert.match(allLeft, /nothing was started/);
+  assert.doesNotMatch(allLeft, /was started for/);
+  // All started.
+  const allOk = buildRecoveryMessage({ decision, sha: SHA, classified, results: decision.services.map((s) => ({ ...s, ok: true })) });
+  assert.match(allOk, /a new deployment was started for Tomverse, Voice Recovery/);
+});
+
+test("every check before a deploy request sits inside the per-service error handling", () => {
+  const script = readFileSync(new URL("../scripts/production-deploy-recovery.mjs", import.meta.url), "utf8");
+  const loop = script.slice(script.indexOf("for (const [index, service] of services.entries())"));
+  const tryAt = loop.indexOf("try {");
+  assert.ok(tryAt >= 0 && tryAt < loop.indexOf("await mainHead()"));
+  assert.ok(tryAt < loop.indexOf("await readDeployments()"));
 });
 
 test("another run of this workflow on the same commit is not waited for", () => {
@@ -232,7 +260,7 @@ test("when main moves mid-recovery the message says what was already started", (
 
 test("main is read again before every deployment request", () => {
   const script = readFileSync(new URL("../scripts/production-deploy-recovery.mjs", import.meta.url), "utf8");
-  const loop = script.slice(script.indexOf("for (const [index, service] of decision.services.entries())"));
+  const loop = script.slice(script.indexOf("for (const [index, service] of services.entries())"));
   assert.ok(loop.indexOf("await mainHead()") > 0);
   assert.ok(loop.indexOf("await mainHead()") < loop.indexOf("serviceInstanceDeployV2("));
   // ...and the service's deployment list, so a deployment a person started

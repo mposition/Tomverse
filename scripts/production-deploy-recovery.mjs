@@ -193,23 +193,31 @@ try {
     // outcome is unknown may still have started one, and a second request
     // would start another. The message names any service that failed so a
     // person can check and press the button once.
-    for (const [index, service] of decision.services.entries()) {
-      // main is read again right before every request: a newer commit that
-      // landed meanwhile must not be overwritten by this older one, nor leave
-      // the services split between the two.
-      if ((await mainHead()) !== sha) {
-        decision = { action: "report", reason: "main_moved_during_recovery", services: decision.services.slice(index) };
-        console.log("main moved to a newer commit; no further deployment started.");
-        break;
-      }
-      // And the service's own list, for the same reason: a person may have
-      // deployed it (this commit or a rollback) since the decision was read.
-      const fresh = await readDeployments();
-      if (fresh.deployments === null || !skippedServices(fresh.deployments, sha).some((s) => s.serviceId === service.serviceId)) {
-        console.log(`${service.serviceName} is no longer this commit's SKIPPED row as its newest deployment; left alone.`);
-        continue;
-      }
+    // Every service gets exactly one recorded outcome, so the message can never
+    // claim a start that did not happen.
+    const services = decision.services;
+    for (const [index, service] of services.entries()) {
+      let stage = "checking main";
       try {
+        // main is read again right before every request: a newer commit that
+        // landed meanwhile must not be overwritten by this older one, nor
+        // leave the services split between the two.
+        if ((await mainHead()) !== sha) {
+          decision = { action: "report", reason: "main_moved_during_recovery", services: services.slice(index) };
+          console.log("main moved to a newer commit; no further deployment started.");
+          break;
+        }
+        // And the service's own list, for the same reason: a person may have
+        // deployed it (this commit or a rollback) since the decision was read.
+        stage = "reading its deployments";
+        const fresh = await readDeployments();
+        if (fresh.deployments === null) throw new Error("deployment list unreadable");
+        if (!skippedServices(fresh.deployments, sha).some((s) => s.serviceId === service.serviceId)) {
+          console.log(`${service.serviceName} has a newer deployment than this commit's SKIPPED row; left alone.`);
+          results.push({ ...service, ok: false, leftAlone: true });
+          continue;
+        }
+        stage = "starting a deployment";
         const data = await railway(
           "mutation($serviceId: String!, $environmentId: String!, $commitSha: String) { serviceInstanceDeployV2(serviceId: $serviceId, environmentId: $environmentId, commitSha: $commitSha) }",
           { serviceId: service.serviceId, environmentId: scope.environmentId, commitSha: sha }
@@ -217,7 +225,7 @@ try {
         console.log(`Started deployment ${data.serviceInstanceDeployV2} for ${service.serviceName}.`);
         results.push({ ...service, ok: true });
       } catch (error) {
-        console.log(`Starting a deployment for ${service.serviceName} failed: ${error instanceof Error ? error.message : error}`);
+        console.log(`${service.serviceName}: failed while ${stage}: ${error instanceof Error ? error.message : error}`);
         results.push({ ...service, ok: false });
       }
     }

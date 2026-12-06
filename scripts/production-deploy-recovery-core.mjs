@@ -178,12 +178,26 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
   const cause = `Failed Dependabot runs: ${classified.failedDependabot.join("; ") || "(none)"}`;
   const lines = [];
   if (decision.action === "deploy") {
-    const failedStarts = results.filter((result) => !result.ok);
-    lines.push(
-      failedStarts.length === 0
-        ? `:large_green_circle: Production deployment of ${shortSha} was skipped only because of Dependabot runs; a new deployment was started for ${names}.`
-        : `:red_circle: Production deployment of ${shortSha} was skipped only because of Dependabot runs, and starting a new one failed for ${failedStarts.map((r) => r.serviceName).join(", ")}. Press Deploy Latest Commit on those services.`
-    );
+    // Read from the recorded outcomes only, never from decision.services: a
+    // service with no recorded outcome counts as not started.
+    const outcome = (service) => results.find((result) => result.serviceId === service.serviceId);
+    const startedNames = decision.services.filter((s) => outcome(s)?.ok === true).map((s) => s.serviceName);
+    const leftAlone = decision.services.filter((s) => outcome(s)?.leftAlone === true).map((s) => s.serviceName);
+    const notStarted = decision.services
+      .filter((s) => outcome(s)?.ok !== true && outcome(s)?.leftAlone !== true)
+      .map((s) => s.serviceName);
+    const head = `Production deployment of ${shortSha} was skipped only because of Dependabot runs`;
+    if (notStarted.length > 0) {
+      lines.push(
+        `:red_circle: ${head}, and a new deployment could not be started for ${notStarted.join(", ")}. Check those services and press Deploy Latest Commit once.`
+      );
+    } else if (startedNames.length > 0) {
+      lines.push(`:large_green_circle: ${head}; a new deployment was started for ${startedNames.join(", ")}.`);
+    } else {
+      lines.push(`:white_circle: ${head}; nothing was started, because each service has been deployed since.`);
+    }
+    if (notStarted.length > 0 && startedNames.length > 0) lines.push(`Started: ${startedNames.join(", ")}`);
+    if (leftAlone.length > 0) lines.push(`Left alone (deployed since by someone else): ${leftAlone.join(", ")}`);
   } else {
     const why = {
       switch_off: `${RECOVERY_SWITCH_NAME} is not true`,
