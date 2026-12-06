@@ -527,9 +527,6 @@ const MAX_BRANCH_MESSAGE = 64 * 1024;
  */
 async function branchPlan(ctx: GitContext, input: GitBranchInput, baseRef: string) {
   if ((await ctx.run(["show-ref", "--verify", "--quiet", "refs/heads/" + input.name])).code === 0) return fail("branch-exists");
-  const status = await ctx.run(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=all"]);
-  if (status.code !== 0) return fail("unavailable");
-  if (status.stdout.length) return fail("uncommitted");
   // A merge driver configured for the repository is a program: the replay would run it.
   const drivers = await ctx.run(["config", "--get-regexp", "^merge\\..+\\.driver$"]);
   if (drivers.code !== 1 || !await ctx.checkConfig()) return fail("config-blocked");
@@ -572,7 +569,8 @@ async function branchPlan(ctx: GitContext, input: GitBranchInput, baseRef: strin
  * An agent's branch for a pull request (agentGitAction "branch"): a CLI whose sandbox keeps the Git data read-only cannot build it.
  * The base is fetched from the remote's one push address, the card shows the base commit and the commits replayed, and after the
  * approval the plan is read again: a different base or commit list refuses it. The branch is created and checked out in one step,
- * only if it does not exist; the working tree has no tracked change, so nothing of the person's is touched. Nothing is pushed.
+ * only if it does not exist. As with git switch, uncommitted changes of the person's that the switch can keep stay in the working tree
+ * as they are, and a change the new branch would overwrite stops the switch before anything changes (uncommitted). Nothing is pushed.
  */
 export async function rebuildBranch(ctx: GitContext, input: GitBranchInput, approvals: GitApprovals): Promise<GitBranchResult | GitFailure> {
   if (ctx.managed) return fail("managed-worktree");
@@ -602,7 +600,8 @@ export async function rebuildBranch(ctx: GitContext, input: GitBranchInput, appr
     // One step: Git creates the branch only if it does not exist and the checkout succeeds, so a failure leaves no branch behind.
     // An ignored file of the person's (a local config, data) that the base tracks stops the checkout instead of being replaced.
     const switched = await ctx.run(["switch", "--no-guess", "--no-track", "--no-overwrite-ignore", "-c", input.name, second.head], { timeoutMs: 60_000 });
-    if (switched.code !== 0) return fail(/already exists/i.test(switched.stderr) ? "branch-exists" : "unavailable");
+    if (switched.code !== 0) return fail(/already exists/i.test(switched.stderr) ? "branch-exists"
+      : /would be overwritten|local changes|untracked working tree files/i.test(switched.stderr) ? "uncommitted" : "unavailable");
     return { status: "ok", branch: input.name, base: input.base, sha: second.head, replayed: second.replayed, skipped: second.skipped };
   } finally {
     await ctx.run(["update-ref", "--stdin"], { input: "delete " + baseRef + "\n" });

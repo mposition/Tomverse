@@ -12,7 +12,7 @@ import type { DesktopMcpAction, DesktopMcpReply } from "../../../../lib/desktopC
 import type { CliFixtureInput } from "./cli-fixture-input";
 import type { TerminalReadReply } from "../../../tomverse-cli/src/terminal-read";
 import type { ReviewDiff, ReviewFile, ReviewHunk, ReviewModelResult, ReviewScope } from "../review-contract";
-import type { AgentGitAction, AgentGitResult } from "../git-actions-contract";
+import type { AgentGitAction, AgentGitResult, AgentReviewRequest } from "../git-actions-contract";
 import type { PickedPicture } from "./browser-pick-store";
 import type { PermissionModeId } from "../permission-contract";
 import type { SshDelegation } from "../delegation-contract";
@@ -126,7 +126,7 @@ export type WorkerEvent =
   | { type: "browser-agent"; runId: string; requestId: string; request: BrowserAgentRequest }
   | { type: "computer-agent"; runId: string; requestId: string; request: ComputerAgentRequest }
   | { type: "terminal-read"; runId: string; requestId: string; terminal?: number; lines: number }
-  | { type: "git-action"; runId: string; requestId: string; action: AgentGitAction }
+  | { type: "git-action"; runId: string; requestId: string; action: AgentGitAction; review?: AgentReviewRequest }
   | { type: "approval"; runId: string; request: ApprovalRequest }
   | { type: "follow-up-queued"; runId: string; requestId: string; queued: boolean }
   | { type: "queue-result"; runId: string; requestId: string; ok: boolean }

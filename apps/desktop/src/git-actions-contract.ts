@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { pullLink, type PullEvidence } from "./github-pr-contract";
+import type { IndependentReviewCandidate, IndependentReviewReason } from "./independent-review-contract";
 
 /** A branch name the Git panel may create or publish to. Git itself checks the name again in the main process. */
 export const gitBranchName = z.string().min(1).max(200).regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/).refine((name) =>
@@ -71,7 +72,8 @@ export type GitErrorCode =
   | "staged-elsewhere" | "unknown-path" | "identity" | "commit-failed" | "detached" | "no-commits" | "no-remote" | "remote-unsupported"
   | "default-branch" | "config-blocked" | "nothing-to-publish" | "gh-missing" | "gh-signed-out" | "pr-needs-github" | "pr-same-branch" | "pr-conflicts"
   | "denied" | "changed" | "push-rejected" | "push-failed" | "disabled" | "not-linked" | "no-failed-check" | "log-unavailable"
-  | "draft-failed" | "draft-empty" | "model-unavailable" | "uncommitted" | "pick-conflicts" | "already-in-base" | "unknown-commit" | "git-too-old";
+  | "draft-failed" | "draft-empty" | "model-unavailable" | "uncommitted" | "pick-conflicts" | "already-in-base" | "unknown-commit" | "git-too-old"
+  | "review-findings";
 
 export type GitFileStatus = { path: string; index: string; worktree: string };
 export type GitStatusResult =
@@ -83,7 +85,9 @@ export type GitStatusResult =
   };
 export type GhStatusResult = { state: "ready" } | { state: "missing" } | { state: "signed-out" };
 export type GitFailure = { status: "error"; code: GitErrorCode };
-export type PullRequestOutcome = { state: "created" | "exists"; url: string; missingLabels?: string[] } | { state: "failed" } | { state: "unknown" };
+/** draft and labels: the pull request as GitHub has it right after the action, read back; absent when that read failed. */
+export type PullRequestOutcome = { state: "created" | "exists"; url: string; missingLabels?: string[]; draft?: boolean; labels?: string[] }
+  | { state: "failed" } | { state: "unknown" };
 export type GitPublishResult = {
   status: "ok"; remote: string; branch: string; sha: string; pullRequest?: PullRequestOutcome;
 };
@@ -123,11 +127,29 @@ export type GitResultMap = {
   "pr-view": PrViewResult;
   "pr-check-log": PrCheckLogResult;
 };
+/**
+ * What the independent review said about the task's changes before a pull request was proposed. The review runs before the card, so
+ * its findings can still be fixed. `findings`: the push was held back so the agent can fix them; `clean` and `skipped` let the card open.
+ */
+export type AgentReviewNote =
+  | { status: "findings"; reviewer: string; summary?: string; next: string;
+    findings: Array<{ severity: string; file: string; line: number | null; description: string; suggestion: string | null }> }
+  | { status: "clean"; reviewer: string }
+  | { status: "skipped"; reason: IndependentReviewReason };
+/** The task's changes as the runtime read them when the agent proposed a pull request: the main process reviews them before it opens the card. */
+/** again: the proposal after findings already held this run's push once; it is reviewed but not held, and needs a card unless clean. */
+export type AgentReviewRequest = { taskId: string; root: string; candidate: IndependentReviewCandidate; again?: true };
+/**
+ * How an agent's publish may be approved after the review before it: cardOnly needs the person's card even under Allow all; head, when
+ * set, is the reviewed commit, and Allow all approves only a push of exactly that commit.
+ */
+export type AgentGitGate = { cardOnly: boolean; head?: string };
+
 export type AgentGitResult =
   | { status: "committed"; sha: string }
-  | { status: "published"; remote: string; branch: string; sha: string; pullRequest?: PullRequestOutcome }
+  | { status: "published"; remote: string; branch: string; sha: string; pullRequest?: PullRequestOutcome; review?: AgentReviewNote }
   | { status: "branched"; branch: string; base: string; sha: string; replayed: number; skipped: number }
-  | { status: "denied" | "disabled" | "error"; code?: GitErrorCode };
+  | { status: "denied" | "disabled" | "error"; code?: GitErrorCode; review?: AgentReviewNote };
 
 /** What the approval window shows. It is built by the main process from the repository, never from renderer text. */
 export type GitApprovalView = {
