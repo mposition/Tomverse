@@ -26,6 +26,8 @@ let cookieReads = 0;
 const rateBuckets: string[] = [];
 let savedAnswer: unknown = null;
 const answerReads: Array<Record<string, unknown>> = [];
+const decisionLinks: Array<Record<string, unknown>> = [];
+let linkCount = 1;
 
 async function loadRoute() {
   if (!mocksInstalled) {
@@ -40,6 +42,9 @@ async function loadRoute() {
     mock.module(mod("lib/auth.ts"), { namedExports: { authOptions: {} } });
     mock.module(mod("lib/prisma.ts"), { namedExports: { prisma: {
       user: { findUnique: async () => ({ id: "native-owner", accountStatus: "active" }) },
+      imageRoutingDecision: {
+        updateMany: async (input: Record<string, unknown>) => { decisionLinks.push(input); return { count: linkCount }; },
+      },
     } } });
     mock.module(mod("lib/mobileAuthRoute.ts"), { namedExports: {
       mobileAuthRefusal: (code: string) => Response.json({ code }, { status: 401 }),
@@ -112,6 +117,8 @@ const reset = () => {
   rateBuckets.length = 0;
   savedAnswer = null;
   answerReads.length = 0;
+  decisionLinks.length = 0;
+  linkCount = 1;
 };
 
 const get = async (query: string) => {
@@ -238,4 +245,43 @@ test("a refused panel reads its saved answer without starting or reserving anyth
   sessionOverride = null;
   assert.equal((await get(`?assistantMessageId=${body.assistantMessageId}`)).status, 401);
   assert.equal(answerReads.length, 0);
+});
+
+const decisionId = "abcdefghij0123456789";
+
+const capturedWarnings = async (run: () => Promise<unknown>) => {
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (line: unknown) => { warnings.push(String(line)); };
+  try { await run(); } finally { console.warn = original; }
+  return warnings.map((line) => JSON.parse(line) as Record<string, unknown>);
+};
+
+test("a routed turn links its decision to the group, and a link that matches nothing is logged", async () => {
+  reset();
+  assert.deepEqual(await capturedWarnings(() => post({ ...body, routingDecisionId: decisionId })), []);
+  assert.deepEqual(decisionLinks, [{
+    where: { id: decisionId, userId: "user-1", outcome: "image", groupId: null },
+    data: { groupId: "group-1" },
+  }]);
+
+  reset();
+  linkCount = 0;
+  assert.deepEqual(await capturedWarnings(() => post({ ...body, routingDecisionId: decisionId })),
+    [{ event: "image_routing_decision_link_missed", decisionId }]);
+});
+
+test("a refused routed turn logs why its decision stays unlinked, content-free", async () => {
+  reset();
+  refusal = { status: 413, code: "IMAGE_EDIT_SOURCE_TOO_LARGE" };
+  const warnings = await capturedWarnings(async () => {
+    assert.equal((await post({ ...body, edit: true, routingDecisionId: decisionId })).status, 413);
+  });
+  assert.deepEqual(warnings, [{ event: "image_routing_decision_turn_failed", decisionId, reason: "IMAGE_EDIT_SOURCE_TOO_LARGE" }]);
+  assert.equal(decisionLinks.length, 0);
+
+  // Without a routed decision there is nothing to explain.
+  reset();
+  refusal = { status: 403, code: "PLAN_FEATURE_NOT_INCLUDED" };
+  assert.deepEqual(await capturedWarnings(() => post(body)), []);
 });
