@@ -4,6 +4,20 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { offsetCreditDebt } from "@/lib/creditDebt";
 
+// The value of GOODWILL_LOT_SOURCE in lib/goodwillCreditGrantCore.ts, which this
+// file does not import: the Prompt Refiner runtime source closure is a fixed list.
+const GOODWILL_LOT_SOURCE = "goodwill";
+/**
+ * The order credit lots are spent in. Owner decision 2026-12-06: plan credits
+ * first (the chat allocator spends them before any lot), then purchased
+ * credits, then goodwill credits. Within each group the query's order stands --
+ * earliest expiry, then oldest, then id.
+ */
+const orderLotsForConsumption = <T extends { source: string }>(lots: T[]): T[] => [
+  ...lots.filter((lot) => lot.source !== GOODWILL_LOT_SOURCE),
+  ...lots.filter((lot) => lot.source === GOODWILL_LOT_SOURCE),
+];
+
 export type AddOnCreditReservationEntry = {
   lotId: string;
   purchaseId: string | null;
@@ -53,10 +67,15 @@ export const getPurchasedCreditSummary = async (userId: string, now = new Date()
       remainingFundedCostMicroUsd: true,
       expiresAt: true,
       nonExpiring: true,
+      source: true,
     },
   });
   return {
     remainingCredits: lots.reduce((sum, lot) => sum + lot.remainingCredits, 0),
+    /** The part of remainingCredits an administrator granted rather than the user bought. */
+    goodwillRemainingCredits: lots
+      .filter((lot) => lot.source === GOODWILL_LOT_SOURCE)
+      .reduce((sum, lot) => sum + lot.remainingCredits, 0),
     remainingFundedCostMicroUsd: lots.reduce(
       (sum, lot) => sum + asSafeNumber(lot.remainingFundedCostMicroUsd),
       0
@@ -93,14 +112,15 @@ export const reserveAddOnCredits = async (
         { remainingFundedCostMicroUsd: { gt: 0 } },
       ],
     },
-    orderBy: [{ expiresAt: "asc" }, { createdAt: "asc" }],
+    orderBy: [{ expiresAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     select: {
       id: true,
       purchaseId: true,
+      source: true,
       remainingCredits: true,
       remainingFundedCostMicroUsd: true,
     },
-  });
+  }).then(orderLotsForConsumption);
   const availableCredits = lots.reduce(
     (sum, lot) => sum + lot.remainingCredits,
     0

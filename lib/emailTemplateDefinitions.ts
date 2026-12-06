@@ -13,6 +13,7 @@ import {
   buildAdminPlanChangedEmail,
   buildBillingWelcomeEmail,
   buildFoundingTesterPassEmail,
+  buildGoodwillCreditsGrantedEmail,
   buildPlanChangeEmail,
 } from "@/lib/billingEmails";
 import {
@@ -160,6 +161,12 @@ export type AdminPlanChangedPayload = {
   periodEnd: string | null;
   reason: string | null;
 };
+/** A goodwill grant. `expiresAt` is resolved by the caller, so a retry renders the same bytes. */
+export type GoodwillCreditsGrantedPayload = {
+  credits: number;
+  reasonCode: string;
+  expiresAt: string | null;
+};
 export type LoginCodePayload = { code: string; verifyUrl: string };
 /**
  * The whole report, as the structure both renderers read.
@@ -194,6 +201,7 @@ export const FOUNDING_TESTER_PASS_REMINDER_TEMPLATE =
   "founding_tester_pass_reminder";
 export const FOUNDING_TESTER_PASS_ENDED_TEMPLATE = "founding_tester_pass_ended";
 export const ADMIN_PLAN_CHANGED_TEMPLATE = "admin_plan_changed";
+export const GOODWILL_CREDITS_GRANTED_TEMPLATE = "goodwill_credits_granted";
 /** Two keys for the same reason as the pass notices above: one hash per message. */
 export const PLAN_CHANGE_UPGRADED_TEMPLATE = "plan_change_upgraded";
 export const PLAN_CHANGE_DOWNGRADE_SCHEDULED_TEMPLATE =
@@ -530,6 +538,16 @@ const definitions: AnyDefinition[] = [
       periodEnd: null,
       reason: null,
     },
+  },
+  {
+    key: GOODWILL_CREDITS_GRANTED_TEMPLATE,
+    senderRole: "billing",
+    classification: "transactional",
+    purpose: null,
+    requiresUnsubscribe: false,
+    render: (payload: GoodwillCreditsGrantedPayload, language) =>
+      buildGoodwillCreditsGrantedEmail({ ...payload, language }),
+    placeholderPayload: { credits: 0, reasonCode: "other", expiresAt: null },
   },
   {
     key: SCHEDULED_TASK_RUN_ANSWERED_TEMPLATE,
