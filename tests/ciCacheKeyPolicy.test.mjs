@@ -911,8 +911,9 @@ test("every widely readable workflow in this repository holds a read-only cache 
   // 28 from 2026-11-03, when the marketing SEO agent runner (workflow_dispatch,
   // cache-mode: read) arrived; 26 from 2026-11-05, when the two feedback auto-fix
   // workflows were deleted; 27 from 2026-11-19, when the Tomverse CLI release
-  // check (workflow_dispatch, cache-mode: read) arrived.
-  assert.equal(checked, 27);
+  // check (workflow_dispatch, cache-mode: read) arrived; 28 from 2026-12-06,
+  // when production deploy recovery (push to main, cache-mode: read) arrived.
+  assert.equal(checked, 28);
 });
 
 test("an explicit write stops being allowed the moment a wider trigger is added", () => {

@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import {
+  buildRecoveryMessage,
+  classifyCommitRuns,
+  decideRecovery,
+  isDependabotRun,
+  isSwitchOn,
+  shouldKeepWaiting,
+  skippedServices,
+} from "../scripts/production-deploy-recovery-core.mjs";
+
+const SHA = "fe76858b34784bd551510b43f1b2c384541a4de6";
+const OTHER = "af2c1f49e622ee527eaca79c6ad3ba11a97b6e70";
+
+const run = (name, overrides = {}) => ({
+  id: name,
+  name,
+  event: "push",
+  path: `.github/workflows/${name}.yml`,
+  status: "completed",
+  conclusion: "success",
+  ...overrides,
+});
+const dependabot = (name, overrides = {}) =>
+  run(name, { event: "dynamic", path: "dynamic/dependabot/dependabot-updates", ...overrides });
+
+// The 2026-12-06 #4549 shape: every push lane green, three security updates
+// failed with fix_unavailable / fix_incomplete.
+const releaseRuns = [
+  run("Credit Finance DB Integration"),
+  run("CodeQL Advanced"),
+  run("Back-merge main into develop"),
+  dependabot("npm_and_yarn in /. for glob", { conclusion: "failure" }),
+  dependabot("npm_and_yarn in /. for tar", { conclusion: "failure" }),
+  dependabot("npm_and_yarn in /tools/marketing-video for terser"),
+];
+
+const deployments = [
+  { serviceId: "web", serviceName: "Tomverse", status: "SKIPPED", createdAt: "2026-12-06T06:06:28Z", commitHash: SHA },
+  { serviceId: "voice", serviceName: "Voice Recovery", status: "SKIPPED", createdAt: "2026-12-06T06:06:28Z", commitHash: SHA },
+  { serviceId: "cron", serviceName: "Credit Reconciliation", status: "SUCCESS", createdAt: "2026-12-06T06:06:28Z", commitHash: SHA },
+  { serviceId: "web", serviceName: "Tomverse", status: "SUCCESS", createdAt: "2026-12-05T12:43:00Z", commitHash: OTHER },
+];
+
+const decide = (overrides = {}) =>
+  decideRecovery({
+    classified: classifyCommitRuns(releaseRuns),
+    mainHeadSha: SHA,
+    sha: SHA,
+    deployments,
+    enabled: true,
+    hasToken: true,
+    ...overrides,
+  });
+
+test("a Dependabot run is recognised by its dynamic event and path, not its name", () => {
+  assert.equal(isDependabotRun(dependabot("anything")), true);
+  assert.equal(isDependabotRun(run("npm_and_yarn in /. for glob")), false);
+  // Other dynamic workflows (CodeQL default setup, Copilot) are not Dependabot.
+  assert.equal(isDependabotRun(run("x", { event: "dynamic", path: "dynamic/github-code-scanning/codeql" })), false);
+});
+
+test("the commit's runs split into Dependabot and its own, pending and failed", () => {
+  const classified = classifyCommitRuns([
+    ...releaseRuns,
+    run("Admin Console E2E", { status: "in_progress", conclusion: null }),
+    run("self", { id: 42, status: "in_progress", conclusion: null }),
+  ], { selfRunId: "42" });
+  assert.deepEqual(classified.failedDependabot, ["npm_and_yarn in /. for glob", "npm_and_yarn in /. for tar"]);
+  assert.deepEqual(classified.failedOther, []);
+  assert.deepEqual(classified.pendingOther, ["Admin Console E2E"]);
+  assert.deepEqual(classified.pendingDependabot, []);
+});
+
+test("cancelled or timed-out lanes of our own count as failures", () => {
+  for (const conclusion of ["failure", "cancelled", "timed_out", "action_required", "startup_failure"]) {
+    const classified = classifyCommitRuns([...releaseRuns, run("E2E", { conclusion })]);
+    assert.deepEqual(classified.failedOther, ["E2E"], conclusion);
+  }
+  const skipped = classifyCommitRuns([...releaseRuns, run("E2E", { conclusion: "skipped" })]);
+  assert.deepEqual(skipped.failedOther, []);
+});
+
+test("the 2026-12-06 skip is recovered for exactly the skipped services", () => {
+  const decision = decide();
+  assert.equal(decision.action, "deploy");
+  assert.deepEqual(decision.services.map((s) => s.serviceName), ["Tomverse", "Voice Recovery"]);
+});
+
+test("a failing lane of our own is never overridden", () => {
+  const classified = classifyCommitRuns([...releaseRuns, run("Credit Finance DB Integration 2", { conclusion: "failure" })]);
+  const decision = decide({ classified });
+  assert.equal(decision.action, "hold");
+  assert.equal(decision.reason, "own_lane_failed");
+});
+
+test("nothing is decided while any run is still going", () => {
+  const classified = classifyCommitRuns([...releaseRuns, run("CodeQL 2", { status: "in_progress", conclusion: null })]);
+  assert.equal(decide({ classified }).action, "hold");
+});
+
+test("no Dependabot failure means Wait for CI was not affected", () => {
+  const classified = classifyCommitRuns([run("CodeQL Advanced"), dependabot("terser")]);
+  assert.equal(decide({ classified }).action, "none");
+});
+
+test("an older commit is not deployed once main has moved on", () => {
+  const decision = decide({ mainHeadSha: OTHER });
+  assert.equal(decision.action, "none");
+  assert.equal(decision.reason, "main_moved_on");
+});
+
+test("a service already redeployed by hand is left alone", () => {
+  const withManual = [
+    ...deployments,
+    { serviceId: "web", serviceName: "Tomverse", status: "BUILDING", createdAt: "2026-12-06T06:37:08Z", commitHash: SHA },
+  ];
+  const decision = decide({ deployments: withManual });
+  assert.deepEqual(decision.services.map((s) => s.serviceName), ["Voice Recovery"]);
+  assert.deepEqual(skippedServices(withManual.filter((d) => d.serviceId === "web"), SHA), []);
+});
+
+test("nothing skipped means nothing to do", () => {
+  const deployed = deployments.map((d) => ({ ...d, status: "SUCCESS" }));
+  assert.equal(decide({ deployments: deployed }).reason, "nothing_skipped");
+});
+
+test("off by default: the switch must be exactly true, and off only reports", () => {
+  for (const value of [undefined, "", "1", "yes", "false"]) assert.equal(isSwitchOn(value), false, String(value));
+  assert.equal(isSwitchOn(" TRUE "), true);
+  const decision = decide({ enabled: false });
+  assert.equal(decision.action, "report");
+  assert.equal(decision.reason, "switch_off");
+  assert.equal(decision.services.length, 2);
+});
+
+test("without a token it still reports, and says it could not check", () => {
+  const decision = decide({ hasToken: false, deployments: null });
+  assert.equal(decision.action, "report");
+  assert.equal(decision.reason, "no_token");
+  const text = buildRecoveryMessage({ decision, sha: SHA, classified: classifyCommitRuns(releaseRuns) });
+  assert.match(text, /most likely skipped/);
+  assert.match(text, /Deploy Latest Commit/);
+  assert.match(text, /for glob/);
+});
+
+test("an unreadable deployment list with a token reports rather than deploys", () => {
+  assert.deepEqual(decide({ deployments: null }), { action: "report", reason: "deployments_unreadable", services: [] });
+});
+
+test("polling stops early when Dependabot did not fail, and waits for our lanes when it did", () => {
+  const settleMs = 240_000;
+  const clean = classifyCommitRuns([run("CodeQL", { status: "in_progress", conclusion: null }), dependabot("terser")]);
+  assert.equal(shouldKeepWaiting(clean, { elapsedMs: 10_000, settleMs }), true, "too early to know");
+  assert.equal(shouldKeepWaiting(clean, { elapsedMs: 300_000, settleMs }), false, "clean commit: stop");
+  const pendingBot = classifyCommitRuns([dependabot("glob", { status: "in_progress", conclusion: null })]);
+  assert.equal(shouldKeepWaiting(pendingBot, { elapsedMs: 300_000, settleMs }), true);
+  const failedWaiting = classifyCommitRuns([...releaseRuns, run("E2E", { status: "queued", conclusion: null })]);
+  assert.equal(shouldKeepWaiting(failedWaiting, { elapsedMs: 300_000, settleMs }), true);
+  const ownFailed = classifyCommitRuns([...releaseRuns, run("E2E", { conclusion: "failure" }), run("x", { status: "queued", conclusion: null })]);
+  assert.equal(shouldKeepWaiting(ownFailed, { elapsedMs: 300_000, settleMs }), false);
+  assert.equal(shouldKeepWaiting(classifyCommitRuns(releaseRuns), { elapsedMs: 300_000, settleMs }), false);
+});
+
+test("the deploy message names a failed start so a person presses the button once", () => {
+  const decision = decide();
+  const text = buildRecoveryMessage({
+    decision,
+    sha: SHA,
+    classified: classifyCommitRuns(releaseRuns),
+    results: [
+      { serviceId: "web", serviceName: "Tomverse", ok: true },
+      { serviceId: "voice", serviceName: "Voice Recovery", ok: false },
+    ],
+  });
+  assert.match(text, /starting a new one failed for Voice Recovery/);
+});
+
+test("the workflow cannot skip the deployment it watches, and deploys only behind the switch", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/production-deploy-recovery.yml", import.meta.url), "utf8");
+  assert.match(workflow, /continue-on-error: true/);
+  assert.match(workflow, /branches: \[main\]/);
+  assert.match(workflow, /PRODUCTION_DEPLOY_RECOVERY_ENABLED: \$\{\{ vars\.PRODUCTION_DEPLOY_RECOVERY_ENABLED \}\}/);
+  assert.doesNotMatch(workflow, /run:\s*npm ci/);
+  const script = readFileSync(new URL("../scripts/production-deploy-recovery.mjs", import.meta.url), "utf8");
+  assert.doesNotMatch(script, /process\.exit\(1\)/);
+  // One serviceInstanceDeployV2 call site, inside the deploy branch.
+  assert.equal(script.match(/serviceInstanceDeployV2\(/g)?.length, 1);
+});
