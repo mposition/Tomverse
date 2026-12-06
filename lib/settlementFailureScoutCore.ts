@@ -12,7 +12,9 @@ import {
  * product agent then picks up like any other Scout suggestion. Read-only on
  * billing: nothing here settles, refunds or corrects a reservation.
  *
- * Only aggregates and trace ids reach the model: no user id, e-mail or
+ * Only aggregates reach the model and the stored suggestions: no trace id
+ * (ideas and PRs made from suggestions are public, docs/policy/
+ * trace-feedback-automation.md §8a), user id, e-mail or
  * conversation text.
  */
 
@@ -22,7 +24,6 @@ export const SETTLEMENT_FAILURE_SUBJECT = "settlement.failures";
 const BRISBANE_OFFSET_MS = 10 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SIGNALS_MAX = 4000;
-const SAMPLE_TRACES = 3;
 
 /** The Brisbane calendar day before `now`, as a UTC window. */
 export function previousBrisbaneDay(now = new Date()) {
@@ -57,6 +58,11 @@ export type SettlementFailureRow = {
     readonly usageSource: string | null;
     /** How the cost was priced (token_estimate, a reserved upper bound, ...). */
     readonly costSource: string | null;
+    /**
+     * The figure is the provider's: its usage or its own reported cost, or an
+     * estimate later replaced by the provider's actual (an adjustment).
+     */
+    readonly providerReported: boolean;
   }>;
   readonly reconciled: boolean;
   /** Routing attempts of the turn, in order. */
@@ -74,7 +80,6 @@ export type SettlementFailureGroup = {
   readonly signature: string;
   readonly count: number;
   readonly models: string[];
-  readonly traces: string[];
   readonly noProviderRequest: number;
   /** Turns whose routing attempts entered the dispatch boundary. */
   readonly dispatched: number;
@@ -108,7 +113,7 @@ const providerCost = (row: SettlementFailureRow) =>
   row.providerCosts.reduce((sum, c) => sum + c.costMicroUsd, 0);
 const estimatedCost = (row: SettlementFailureRow) =>
   row.providerCosts
-    .filter((c) => c.usageSource !== "provider_usage_metadata")
+    .filter((c) => !c.providerReported)
     .reduce((sum, c) => sum + c.costMicroUsd, 0);
 
 export function signatureOf(row: SettlementFailureRow) {
@@ -153,7 +158,6 @@ export function groupSettlementFailures(
       signature,
       count: group.rows.length,
       models: [...new Set(group.rows.map((r) => r.modelId))].sort(),
-      traces: group.rows.slice(0, SAMPLE_TRACES).map((r) => r.traceId),
       noProviderRequest: group.rows.filter((r) => !r.hasProviderRequest).length,
       dispatched: group.rows.filter((r) => r.attempts.some((a) => a.dispatched)).length,
       providerCostMicroUsd: group.rows.reduce((sum, r) => sum + providerCost(r), 0),
@@ -178,8 +182,6 @@ export const groupEvidence = (day: string, g: SettlementFailureGroup) =>
   [
     `[${g.tag}] ${day}`,
     `n=${g.count}`,
-    // Trace ids before the long fields, so the clip never takes the handle.
-    `traces=${g.traces.join(",")}`,
     g.signature,
     `models=${g.models.slice(0, MODELS_SHOWN).join(",")}${g.models.length > MODELS_SHOWN ? ` +${g.models.length - MODELS_SHOWN}` : ""}`,
     `no provider request id=${g.noProviderRequest}`,
@@ -211,7 +213,7 @@ const EVIDENCE_MAX = 1000;
  * has to be stated here, not inside the signals.
  */
 export const SETTLEMENT_SYSTEM_PROMPT = `You review Tomverse, an AI chat platform, as a senior engineer on its billing and routing code.
-You receive one Brisbane day's credit reservations that were refunded or settled in an error state (cancelled turns excluded), grouped by cause. The source field names the product (chat, voice, external API, review). Each [Sn] line in <signals> is one group: sample trace ids, source, settlement outcome and status, the stored reason code, the last failed routing attempt as failureLayer/errorClass, the models, how many turns had no provider request id, how many entered the dispatch boundary, and the provider cost booked across every attempt with the part booked without the provider's own usage figure and its usage/cost sources.
+You receive one Brisbane day's credit reservations that were refunded or settled in an error state (cancelled turns excluded), grouped by cause. The source field names the product (chat, voice, external API, review). Each [Sn] line in <signals> is one group: source, settlement outcome and status, the stored reason code, the last failed routing attempt as failureLayer/errorClass, the models, how many turns had no provider request id, how many entered the dispatch boundary, and the provider cost booked across every attempt with the part booked without the provider's own figure and its usage/cost sources. There are no trace ids: what you write becomes public ideas and pull requests, so never invent or quote identifiers.
 Cost booked without provider usage was priced from an estimate. Whether a call actually went out is shown by the dispatch count and the attempt layer (billing, process or application are Tomverse's side): judge from those, not from a missing request id alone.
 For each group that points at a product or code defect -- a guard refusing turns it should allow, an error filed under the wrong layer, provider budget charged for a call that never went out, a provider failure the product could route around -- return one improvement: the defect, the evidence from the line, a concrete code-level change, and how to verify it. Severity high when the provider budget was charged for calls that never went out or many turns failed the same way; medium otherwise. Area other unless another fits.
 Start each title with the [Sn] tag of the group it is about (several tags if one fix covers several groups). Skip groups that are expected behaviour, such as a provider outage the product already handled. Skip anything already listed in <existing>. An empty list is right only when every group is expected.
@@ -258,12 +260,15 @@ export function settlementFailureInput(
 }
 
 /**
- * A shown group in at most COMPACT_MAX characters: tag, count, first trace id
- * first, so the clip only ever shortens the cause, never the handle an engineer
- * looks it up by.
+ * A shown group in at most COMPACT_MAX characters: tag and count first, so the
+ * clip only ever shortens the cause, never the handle a reader matches it by.
  */
+/** A UUID (trace id) or a cuid (row id): never kept in a suggestion. */
+const IDENTIFIER = /\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|c[a-z0-9]{24})\b/gi;
+export const maskIdentifiers = (text: string) => text.replace(IDENTIFIER, "[id]");
+
 const compactEvidence = (day: string, g: SettlementFailureGroup) =>
-  `[${g.tag}] ${day} n=${g.count} trace=${g.traces[0] ?? "-"} · ${g.signature}`.slice(0, COMPACT_MAX);
+  `[${g.tag}] ${day} n=${g.count} · ${g.signature}`.slice(0, COMPACT_MAX);
 
 /**
  * The suggestions to keep. Every tag ([Sn], in the title or the evidence) must
@@ -273,8 +278,11 @@ const compactEvidence = (day: string, g: SettlementFailureGroup) =>
  *
  * The groups come first in the stored evidence and the model's text after. One
  * group keeps its full line; several keep a compact line each, and at most
- * SETTLEMENT_GROUPS_SHOWN_MAX of those always fit, so no named group's tag,
- * count or trace id is cut.
+ * SETTLEMENT_GROUPS_SHOWN_MAX of those always fit, so no named group's tag
+ * or count is cut.
+ *
+ * Identifiers the model wrote anyway (a UUID or a cuid) are masked: the text
+ * becomes public ideas and pull requests.
  *
  * The tag is that day's rank, so it is taken off the stored title and left out
  * of the duplicate check: the same defect under another tag tomorrow is still
@@ -301,8 +309,9 @@ export function verifiedSettlementIdeas(
     return [
       {
         ...s,
-        title: s.title.replace(LEADING_TAGS, "").trim(),
-        evidence: [context, s.evidence].join("\n").slice(0, EVIDENCE_MAX),
+        title: maskIdentifiers(s.title.replace(LEADING_TAGS, "").trim()),
+        evidence: maskIdentifiers([context, s.evidence].join("\n")).slice(0, EVIDENCE_MAX),
+        suggestion: maskIdentifiers(s.suggestion),
       },
     ];
   });

@@ -374,8 +374,7 @@ walker는 page origin과 `PRODUCT_RESEARCH_SCOUT_INGEST_URL`의 origin이 같을
 14:00 UTC(00:00 브리즈번) 회차가 그 시각의 배포 점검 뒤 마지막으로 `/api/internal/product-research/scout/settlement-failures`를 부릅니다(운영자 결정
 2026-12-06). 앱은 전날 브리즈번 하루에 정산되거나 재정산된(예약 시각이 아니라 끝난 시각 기준) 크레딧 예약(`ChatCreditReservation`: Chat·음성·외부 API·검토, source로 구분) 중 Refunded, outcome `failed`·`empty`, 또는 재정산된 것을 읽기만 하고
 (사용자가 멈춘 `cancelled`는 제외) 원인별로 묶습니다: source, outcome·status, 저장된 사유 코드, 마지막 실패 routing attempt의
-`failureLayer/errorClass`. 공급자 비용은 사용자 정산에 쓰인 시도만이 아니라 모든 시도의 비용 원장(`ChatAttemptUsage`와 조정분)으로 합산하고, 그중 공급자 사용량 없이 추정으로 매겨진 비용이 있는 그룹이 맨 앞이며, 하루에 우선순위 상위 5개 그룹만 모델에 보입니다(나머지는 개수만). 판정은 정산 검토 전용 시스템 프롬프트로 합니다. 모델에는 집계와 trace id만 가고
-사용자 id·이메일·대화 내용은 가지 않습니다.
+`failureLayer/errorClass`. 공급자 비용은 사용자 정산에 쓰인 시도만이 아니라 모든 시도의 비용 원장(`ChatAttemptUsage`와 조정분)으로 합산하고, 그중 공급자 사용량 없이 추정으로 매겨진 비용이 있는 그룹이 맨 앞이며, 하루에 우선순위 상위 5개 그룹만 모델에 보입니다(나머지는 개수만). 판정은 정산 검토 전용 시스템 프롬프트로 합니다. 모델과 저장되는 제안에는 집계만 갑니다. 제안은 공개되는 idea·PR이 되므로 trace id·사용자 id·이메일·대화 내용은 넣지 않고, 모델이 쓴 UUID·cuid도 가립니다(정책 trace-feedback-automation §8a). 공급자가 직접 알린 비용(`provider_response_cost`)과 나중에 실제값으로 조정된 비용은 추정으로 세지 않습니다.
 
 모델 호출은 브리즈번 날짜마다 1회이고 Scout의 같은 하루 호출 상한에서 차감됩니다(실패가 없으면 호출하지 않습니다). 결과는 대상
 `settlement.failures`의 개선 제안으로 저장되고, 09:00 브리즈번의 일일 제품 에이전트가 다른 Scout 제안처럼 가져가 draft

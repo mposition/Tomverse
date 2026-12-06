@@ -24,7 +24,7 @@ const row = (over = {}) => ({
   outcome: "empty",
   lastError: null,
   hasProviderRequest: false,
-  providerCosts: [{ costMicroUsd: 8_670_000, usageSource: "fallback_estimator", costSource: "reservation_settlement" }],
+  providerCosts: [{ costMicroUsd: 8_670_000, usageSource: "fallback_estimator", costSource: "reservation_settlement", providerReported: false }],
   reconciled: false,
   attempts: [{ outcome: "failed_pre_token", failureLayer: "provider", errorClass: "provider_unknown", dispatched: false }],
   ...over,
@@ -72,7 +72,7 @@ test("failures group by cause, estimate-settled provider cost first", () => {
   assert.equal(groups[1].estimatedCostMicroUsd, 0);
   assert.equal(groups[1].dispatched, 3);
   // Cost settled on the provider's own usage is not an estimate.
-  assert.equal(core.groupSettlementFailures([row({ providerCosts: [{ costMicroUsd: 500, usageSource: "provider_usage_metadata", costSource: "provider_usage" }] })])[0].estimatedCostMicroUsd, 0);
+  assert.equal(core.groupSettlementFailures([row({ providerCosts: [{ costMicroUsd: 500, usageSource: "provider_usage_metadata", costSource: "provider_usage", providerReported: true }] })])[0].estimatedCostMicroUsd, 0);
 });
 
 /*
@@ -83,8 +83,8 @@ test("failures group by cause, estimate-settled provider cost first", () => {
 test("provider cost is every attempt, with the part priced without provider usage apart", () => {
   const fallback = row({
     providerCosts: [
-      { costMicroUsd: 2_000_000, usageSource: "fallback_estimator", costSource: "reserved_upper_bound" },
-      { costMicroUsd: 300_000, usageSource: "provider_usage_metadata", costSource: "provider_usage" },
+      { costMicroUsd: 2_000_000, usageSource: "fallback_estimator", costSource: "reserved_upper_bound", providerReported: false },
+      { costMicroUsd: 300_000, usageSource: "provider_usage_metadata", costSource: "provider_usage", providerReported: true },
     ],
   });
   const [group] = core.groupSettlementFailures([fallback]);
@@ -101,7 +101,7 @@ test("the attempt rows and their adjustments are what the read uses", () => {
   assert.match(source, /Number\(a\.costMicroUsd\) \+\s*a\.adjustments\.reduce/);
 });
 
-test("the model sees codes and trace ids, never free text from the stored reason", () => {
+test("the model sees codes, never free text from the stored reason or a trace id", () => {
   const groups = core.groupSettlementFailures([row({ lastError: "reconcile_failed:user wrote my secret plan here" })]);
   const input = core.settlementFailureInput("2026-12-05", groups).submission;
   assert.equal(input.kind, "catalogue");
@@ -112,6 +112,8 @@ test("the model sees codes and trace ids, never free text from the stored reason
   assert.match(input.signals, /provider cost booked, all attempts=\$8\.67 \(without provider usage=\$8\.67;/);
   assert.match(input.signals, /dispatch boundary entered=0/);
   assert.doesNotMatch(input.signals, /without a provider call=/);
+  // Suggestions become public ideas and PRs (trace-feedback-automation.md §8a).
+  assert.doesNotMatch(input.signals, /t-[a-z0-9]{8}|traces?=/);
 });
 
 test("signals stay within the Scout's 4,000 characters", () => {
@@ -126,7 +128,7 @@ test("signals stay within the Scout's 4,000 characters", () => {
 });
 
 test("at most five groups are shown, the rest only counted, and the longest lines still fit", () => {
-  const long = { signature: "x".repeat(690), count: 1, models: [], traces: [], noProviderRequest: 0, dispatched: 0, providerCostMicroUsd: 0, estimatedCostMicroUsd: 0, costSources: [] };
+  const long = { signature: "x".repeat(690), count: 1, models: [], noProviderRequest: 0, dispatched: 0, providerCostMicroUsd: 0, estimatedCostMicroUsd: 0, costSources: [] };
   const groups = Array.from({ length: 8 }, (_, i) => ({ ...long, tag: `S${i + 1}` }));
   const { submission, shown } = core.settlementFailureInput("2026-12-05", groups);
   assert.equal(core.SETTLEMENT_GROUPS_SHOWN_MAX, 5);
@@ -166,28 +168,60 @@ test("a tag must name a group the model was shown", () => {
   assert.match(kept[0].evidence, /^\[S1\] 2026-12-05 · n=1/);
 });
 
-test("the group's cause and trace ids survive a full-length model evidence", () => {
-  const groups = core.groupSettlementFailures([row({ traceId: "trace-one" }), row({ outcome: "failed", traceId: "trace-two" })]);
+test("the group's cause survives a full-length model evidence", () => {
+  const groups = core.groupSettlementFailures([row(), row({ outcome: "failed" })]);
   const long = { ...suggestion("[S1] 긴 근거"), evidence: "가".repeat(1000) };
   const [tagged] = core.verifiedSettlementIdeas("2026-12-05", groups, [long], []);
   assert.ok(tagged.evidence.length <= 1000);
-  assert.match(tagged.evidence, /^\[S1\] 2026-12-05 · n=1 .*traces=trace-one/);
+  assert.match(tagged.evidence, /^\[S1\] 2026-12-05 · n=1 · source=chat · outcome=empty/);
   const [untagged] = core.verifiedSettlementIdeas("2026-12-05", groups, [{ ...long, title: "태그 없음" }], []);
-  assert.match(untagged.evidence, /trace=trace-one/);
-  assert.match(untagged.evidence, /trace=trace-two/);
+  assert.match(untagged.evidence, /^\[S1\] 2026-12-05 n=1 · source=chat · outcome=empty/);
+  assert.match(untagged.evidence, /\n\[S2\] 2026-12-05 n=1 · source=chat · outcome=failed/);
 });
 
-test("every one of five shown groups keeps its tag, count and trace id beside a full model evidence", () => {
-  const rows = Array.from({ length: 5 }, (_, i) => row({ traceId: `0000000${i}-aaaa-bbbb-cccc-dddddddddddd`, source: `source-${"x".repeat(200)}-${i}` }));
+test("every one of five shown groups keeps its tag and count beside a full model evidence", () => {
+  const rows = Array.from({ length: 5 }, (_, i) => row({ source: `source-${"x".repeat(200)}-${i}` }));
   const { shown } = core.settlementFailureInput("2026-12-05", core.groupSettlementFailures(rows));
   assert.equal(shown.length, 5);
   const long = { ...suggestion("[S1][S2][S3][S4][S5] 한 번에 고치기"), evidence: "가".repeat(1000) };
   for (const answer of [long, { ...long, title: "태그 없음" }]) {
     const [kept] = core.verifiedSettlementIdeas("2026-12-05", shown, [answer], []);
     assert.ok(kept.evidence.length <= 1000);
-    for (const group of shown) assert.ok(kept.evidence.includes(`[${group.tag}] 2026-12-05 n=1 trace=${group.traces[0]}`), group.tag);
+    for (const group of shown) assert.ok(kept.evidence.includes(`[${group.tag}] 2026-12-05 n=1 · source=source-x`), group.tag);
   }
   assert.equal(core.verifiedSettlementIdeas("2026-12-05", shown, [long], [])[0].title, "한 번에 고치기");
+});
+
+test("identifiers the model wrote anyway are masked before storage", () => {
+  const groups = core.groupSettlementFailures([row()]);
+  const [kept] = core.verifiedSettlementIdeas(
+    "2026-12-05",
+    groups,
+    [{ title: "[S1] 8c2a2343-e5a7-45b1-9254-bd46197ae069 추적", area: "other", severity: "high", evidence: "예약 cmxb66zuk043i02ntwfydnf9u 참고", suggestion: "trace 04283bb5-0000-4000-8000-000000000000 재현" }],
+    [],
+  );
+  for (const field of [kept.title, kept.evidence, kept.suggestion]) {
+    assert.doesNotMatch(field, /8c2a2343|cmxb66zuk|04283bb5/);
+  }
+  assert.match(kept.suggestion, /\[id\] 재현/);
+  // A model id is not an identifier.
+  assert.equal(core.maskIdentifiers("claude-fable-5-2 gpt-6-luna"), "claude-fable-5-2 gpt-6-luna");
+});
+
+test("a provider-reported cost is not an estimate, nor is one the provider's actual later replaced", () => {
+  const source = readFileSync("lib/settlementFailureScout.ts", "utf8");
+  assert.match(source, /PROVIDER_FIGURES = new Set\(\["provider_usage_metadata", "provider_response_cost"\]\)/);
+  assert.match(source, /providerReported:\s*PROVIDER_FIGURES\.has\(a\.usageSource\) \|\| a\.adjustments\.length > 0/);
+  const [group] = core.groupSettlementFailures([
+    row({
+      providerCosts: [
+        { costMicroUsd: 1_000_000, usageSource: "provider_response_cost", costSource: "provider_response", providerReported: true },
+        { costMicroUsd: 400_000, usageSource: "crash_reconciliation", costSource: "reserved_upper_bound", providerReported: false },
+      ],
+    }),
+  ]);
+  assert.equal(group.providerCostMicroUsd, 1_400_000);
+  assert.equal(group.estimatedCostMicroUsd, 400_000);
 });
 
 test("one paid review per Brisbane day, whatever UTC day a repeat call lands on", () => {

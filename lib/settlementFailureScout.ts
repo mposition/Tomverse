@@ -17,6 +17,9 @@ import {
   type SettlementFailureRow,
 } from "./settlementFailureScoutCore";
 
+/** Attempt usage sources whose cost is the provider's figure (lib/chatAttemptCostLedger.ts attemptUsageSource). */
+const PROVIDER_FIGURES = new Set(["provider_usage_metadata", "provider_response_cost"]);
+
 const usageSourceOf = (snapshot: unknown) =>
   snapshot && typeof snapshot === "object" && "usageSource" in snapshot
     ? String((snapshot as { usageSource: unknown }).usageSource)
@@ -126,12 +129,15 @@ export async function readSettlementFailures(
             a.adjustments.reduce((sum, d) => sum + Number(d.costDeltaMicroUsd), 0),
           usageSource: a.usageSource,
           costSource: a.costSource,
+          providerReported:
+            PROVIDER_FIGURES.has(a.usageSource) || a.adjustments.length > 0,
         }))
       : [
           {
             costMicroUsd: Number(r.settledCostMicroUsd),
             usageSource: usageSourceOf(r.pricingSnapshot),
             costSource: "reservation_settlement",
+            providerReported: usageSourceOf(r.pricingSnapshot) === "provider_usage_metadata",
           },
         ],
     reconciled: r.reconciledAt !== null,
