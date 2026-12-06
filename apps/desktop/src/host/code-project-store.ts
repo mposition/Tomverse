@@ -19,7 +19,7 @@ export type CodeProjectFile = {
   version: 1;
   /** The folders this account opened before the register existed were moved in once. */
   migratedHistory: boolean;
-  projects: (CodeProject & { allowAllIdentity?: string; trustedScripts?: ScriptGrant })[];
+  projects: (CodeProject & { allowAllIdentity?: string; allowAllScope?: number; trustedScripts?: ScriptGrant })[];
 };
 
 export const emptyCodeProjectFile = (): CodeProjectFile => ({ version: 1, migratedHistory: false, projects: [] });
@@ -28,6 +28,12 @@ export const codeProjectFile = (profile: string, accountId: string | null) =>
   join(profile, "code-projects", sha256(JSON.stringify(["code-projects", accountId ?? "fixture"])).slice(0, 40) + ".json");
 
 const timestamp = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+
+/**
+ * What an Allow all confirmation agreed to. 2 (owner decision 2026-12-06): every CLI request runs without the card. A
+ * confirmation saved before (when commands still came to the card) is not carried over: the project opens in Ask.
+ */
+export const ALLOW_ALL_SCOPE = 2;
 
 /** A damaged or hand-edited file keeps whatever still reads as a project and loses the rest. */
 export function readCodeProjects(file: string): CodeProjectFile {
@@ -43,13 +49,13 @@ export function readCodeProjects(file: string): CodeProjectFile {
         if (!id || !name || !isAbsolute(folder) || folder.length > 1_000 || projects.some((known) => known.id === id || same(known.folder, folder))) continue;
         const location = codeProjectLocation.safeParse(raw.defaultLocation);
         const permission = codeProjectPermission.safeParse(raw.permissionMode);
-        const allowAllIdentity = permission.data === "allow_all" && typeof raw.allowAllIdentity === "string" &&
+        const allowAllIdentity = permission.data === "allow_all" && raw.allowAllScope === ALLOW_ALL_SCOPE && typeof raw.allowAllIdentity === "string" &&
           /^\d+:\d+:[1-9]\d*$/.test(raw.allowAllIdentity) ? raw.allowAllIdentity : undefined;
         projects.push({
           id, name, folder, favorite: raw.favorite === true, createdAt: timestamp(raw.createdAt) ?? 0, lastUsedAt: timestamp(raw.lastUsedAt),
           defaultLocation: location.success ? location.data : "local",
           permissionMode: permission.data === "allow_all" && !allowAllIdentity ? null : permission.data ?? null,
-          ...(allowAllIdentity ? { allowAllIdentity, trustedScripts: scriptGrant.safeParse(raw.trustedScripts).data } : {}),
+          ...(allowAllIdentity ? { allowAllIdentity, allowAllScope: ALLOW_ALL_SCOPE, trustedScripts: scriptGrant.safeParse(raw.trustedScripts).data } : {}),
           worktree: typeof raw.worktree === "boolean" ? raw.worktree : null,
         });
       }

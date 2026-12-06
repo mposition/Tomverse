@@ -884,8 +884,14 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         ? "The command holds a granted variable's value; use the variable's name instead." : refusal();
       if (refused) return answer({ status: "refused", reason: refused }, plan.display);
       if (++hostCommands > HOST_COMMAND_LIMIT) return answer({ status: "refused", reason: "This turn reached its limit of commands run outside the sandbox." }, plan.display);
-      const decision = await askDecision({ ...describeApproval(view, new ApprovalMemory(), clean), canRemember: false, atPcOnly: true, outsideSandbox: true }, signal);
-      if (decision.action !== "once" || signal.aborted) return answer({ status: "declined" }, plan.display);
+      // Allow all runs it without the card (owner decision 2026-12-06); the boundaries and project rules above still refuse.
+      // Once the person granted a variable this turn, the command that gets its value is shown first: the variable card named
+      // only the variable and the reason, and a command could pass the value back in a form the redaction does not catch.
+      if (!canInspect("script") || Object.keys(grantedEnv).length > 0) {
+        const decision = await askDecision({ ...describeApproval(view, new ApprovalMemory(), clean), canRemember: false, atPcOnly: true, outsideSandbox: true }, signal);
+        if (decision.action !== "once" || signal.aborted) return answer({ status: "declined" }, plan.display);
+      }
+      if (signal.aborted) return answer({ status: "declined" }, plan.display);
       assertProjectRoot(command.project);
       const refusedNow = refusal();
       if (refusedNow) return answer({ status: "refused", reason: refusedNow }, plan.display);
@@ -1149,14 +1155,21 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           // Allow all: a read-only inspection line (cd into the project, ls, cat, head, Git history and status reads) is answered
           // with host reads instead of the card. The shell string itself never runs.
           const shellRead = claude && canInspect() && canInspect("file") ? readOnlyShellPlan(approval, command.project.path) : null;
+          let hostReadFailed = false;
           if (shellRead) {
             const redact = (value: string) => detectSecrets(value).length ? "[private output withheld]" : clean(value);
             try {
               const results = await runReadOnlyShell(shellRead, { project: command.project, workspace: readWorkspace, redact,
                 git: (folder, args, scoped) => readGitInFolder(command.project, folder, args, scoped) }, signal);
               if (canInspect() && canInspect("file")) return { denied: true as const, byHost: true, note: shellReadNote(results) };
-            } catch { /* A changed project or permission falls back to the card. */ }
+            } catch { hostReadFailed = true; /* A changed project or permission falls back to the card. */ }
           }
+          // Allow all (owner decision 2026-12-06): like Codex's full access and Claude Code's bypass mode, every request runs
+          // without the card. A request naming a credential file or holding a granted value was refused above, and an ACP
+          // request its classifier refused stays refused (provider-cli-acp.ts); a project with a restrictive rule still asks.
+          // That refusal reads the names in the request only: a command it approves can read whatever the account can (a link
+          // to a .env, a path built at run time), as under Codex's full access and Claude Code's bypass mode.
+          if (canInspect("script") && !hostReadFailed) return true;
           if (!claude) return ask(request, signal);
           const input = approval.tool === "Read" ? claudeReadInput.strict().safeParse(approval.input) : undefined;
           const readKey = () => input?.success && clean(input.data.file_path) === input.data.file_path && permissionSetting?.mode !== "read_only"
