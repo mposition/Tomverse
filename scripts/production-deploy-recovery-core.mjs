@@ -92,8 +92,9 @@ export const classifyCommitRuns = (runs = [], { selfRunId, totalCount } = {}) =>
  */
 export const shouldKeepWaiting = (classified, { elapsedMs, settleMs }) => {
   if (elapsedMs < settleMs) return true;
-  if (classified.pendingDependabot.length > 0) return true;
-  if (classified.failedDependabot.length === 0) return false;
+  // Before any Dependabot failure, only Dependabot's runs can change the answer.
+  if (classified.failedDependabot.length === 0) return classified.pendingDependabot.length > 0;
+  // After one, the skip has happened and only our own runs decide recovery.
   if (classified.failedOther.length > 0) return false;
   return classified.pendingOther.length > 0;
 };
