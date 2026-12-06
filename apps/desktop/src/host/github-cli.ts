@@ -249,15 +249,27 @@ export async function createPullRequest(run: GhRunner, repo: string, head: strin
   const created = await run(["pr", "create", "--repo", repo, "--head", head, "--base", draft.base, "--title", draft.title, "--body", draft.body,
     ...(draft.draft ? ["--draft"] : []), ...(draft.labels ?? []).flatMap(label => ["--label", label])], { cwd, timeoutMs: 60_000 });
   const url = created.stdout.split("\n").map((line) => line.trim()).findLast((line) => githubPullUrl(line)?.repo.toLowerCase() === repo.toLowerCase());
-  if (created.code === 0 && url) return { state: "created", url: githubPullUrl(url)!.url };
-  const listed = await run(["pr", "list", "--repo", repo, "--head", head, "--base", draft.base, "--state", "open", "--json", "url,isCrossRepository,labels", "--limit", "100"], { cwd, timeoutMs: 30_000 });
-  const rows = z.array(z.object({ url: z.string(), isCrossRepository: z.boolean(), labels: z.array(z.object({ name: z.string() })) })).safeParse(parseJson(listed.stdout));
+  if (created.code === 0 && url) {
+    const link = githubPullUrl(url)!.url;
+    // Read the pull request back, so the agent and the person see the draft state and labels GitHub actually has (automation may
+    // change either right after creation). A failed read leaves them out: the result then says they were not confirmed.
+    const viewed = await run(["pr", "view", link, "--repo", repo, "--json", "isDraft,labels"], { cwd, timeoutMs: 30_000 });
+    const read = z.object({ isDraft: z.boolean(), labels: z.array(z.object({ name: z.string() })) }).safeParse(parseJson(viewed.stdout));
+    if (viewed.code !== 0 || !read.success) return { state: "created", url: link };
+    const labels = read.data.labels.map((label) => cleanExternalText(label.name, 100));
+    const missingLabels = draft.labels?.filter((label) => !labels.includes(label));
+    return { state: "created", url: link, draft: read.data.isDraft, labels, ...(missingLabels?.length && { missingLabels }) };
+  }
+  const listed = await run(["pr", "list", "--repo", repo, "--head", head, "--base", draft.base, "--state", "open", "--json", "url,isCrossRepository,isDraft,labels", "--limit", "100"], { cwd, timeoutMs: 30_000 });
+  const rows = z.array(z.object({ url: z.string(), isCrossRepository: z.boolean(), isDraft: z.boolean().optional(),
+    labels: z.array(z.object({ name: z.string() })) })).safeParse(parseJson(listed.stdout));
   if (listed.code !== 0 || !rows.success) return { state: "unknown" };
   for (const row of rows.data) {
     const url = githubPullUrl(row.url);
     if (row.isCrossRepository || url?.repo.toLowerCase() !== repo.toLowerCase()) continue;
     const missingLabels = draft.labels?.filter(label => !row.labels.some(item => item.name === label));
-    return { state: "exists", url: url.url, ...(missingLabels?.length && { missingLabels }) };
+    return { state: "exists", url: url.url, ...(missingLabels?.length && { missingLabels }), ...(row.isDraft !== undefined && { draft: row.isDraft }),
+      labels: row.labels.map((label) => cleanExternalText(label.name, 100)) };
   }
   return created.code === null || created.code === 0 || rows.data.length >= 100 ? { state: "unknown" } : { state: "failed" };
 }

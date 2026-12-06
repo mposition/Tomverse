@@ -93,7 +93,7 @@ import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopProviderCliScanCopy } from "../../../../locales/desktopProviderCliScan";
 import { cliPathStillMatches, inspectCliPath, releaseArchiveName, supportsCliPath, applyCliReleaseFixture, watchVerifiedCliPath } from "./provider-cli-path";
 import { createProviderCliHost } from "./provider-cli-host";
-import { createIndependentReviews, reviewThroughApi, reviewThroughCli } from "./independent-review-host";
+import { createIndependentReviews, gateAgentGit, reviewThroughApi, reviewThroughCli } from "./independent-review-host";
 import { independentReviewDecision, type IndependentReviewCandidate } from "../independent-review-contract";
 import { desktopIndependentReviewCopy } from "../../../../locales/desktopIndependentReview";
 import { readProviderCliModels, runtimeProcessEnvironment } from "./provider-cli-exec";
@@ -159,7 +159,7 @@ import { createFixtureGhRunner, createGhRunner, ghFixtureFile, readGhStatus, rea
 import { createLanePullRecorder, createTaskPullRefresher, TASK_PULL_REFRESH_MS } from "./task-pull-status";
 import { githubGitAuth } from "./plugin-github-auth";
 import { resolveProgram } from "./tool-process";
-import type { AgentGitResult } from "../git-actions-contract";
+import type { AgentGitGate, AgentGitResult, AgentReviewRequest } from "../git-actions-contract";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
 import {
   DesktopSessionRefused, readBrowserAccount, refreshBrowserSession, revokeBrowserSession, signInByDesktopEmail,
@@ -5337,13 +5337,17 @@ const gitDrafter = createGitDrafter({
   cancel: cancelWorkerRequest,
 });
 
+/** See gateAgentGit: the review of a pull request's changes runs here before its card opens. */
+const gateGitReview = (review: AgentReviewRequest | undefined, owner: AbortSignal | undefined, active: (() => boolean) | undefined, run: (gate: AgentGitGate) => Promise<AgentGitResult>) =>
+  gateAgentGit({ reviews: independentReviews, stopped: () => closing || signingOut }, review, owner, active, run);
+
 /** An agent's commit or push request: the same approval card as the person's, answered only in the approval window. */
 async function replyToGitAction(event: Extract<WorkerEvent, { type: "git-action" }>) {
   const child = worker;
   const allowed = () => Boolean(child && worker === child && runId === event.runId && event.runId !== discardedRunId && state.busy && !closing && !signingOut);
   let result: AgentGitResult = { status: "error" };
   if (allowed()) {
-    try { result = await gitIntegration.agent(event.action, allowed); }
+    try { result = await gateGitReview(event.review, chatSession.signal, allowed, (gate) => gitIntegration.withGate(gate, () => gitIntegration.agent(event.action, allowed))); }
     catch { result = { status: "error" }; }
     if (!allowed() && result.status !== "denied") result = { status: "error" };
   }
@@ -5422,10 +5426,11 @@ const parallel = createParallelHost({
   },
   pumpApprovals: () => setImmediate(pumpApprovals),
   newWindow,
-  gitAction: (lane, action, ask) => gitIntegration.agentFor(() => {
+  // A parallel API task has no interactive run record: its review is held to the signed-in session, like its end-of-run review.
+  gitAction: (lane, action, ask, review) => gateGitReview(review, interactiveCodeRuns.get(lane.key)?.owner ?? chatSession.signal, lane.active, (gate) => gitIntegration.withGate(gate, () => gitIntegration.agentFor(() => {
     try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
     catch { return null; }
-  }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active, (url) => lanePulls.add(lane.key, url)),
+  }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active, (url) => lanePulls.add(lane.key, url)))),
   // The open provider CLI task's browser server; browserAgent.run() names that task as the live run, so another lane is refused there.
   browserAgent: async (_lane, event) => {
     let answer: BrowserAgentReply | null = null;
@@ -6360,7 +6365,7 @@ function registerIpc() {
       const route = decision === "retry-api" ? "api" : decision === "retry-cli" ? "cli" : view.route;
       const copy = desktopIndependentReviewCopy[state.language ?? "en"];
       const signal = chatSession.signal;
-      const accepted = await confirmNative({ title: copy.title, message: copy.retryConsent, detail: route === "api" ? copy.apiDetail : copy.cliDetail,
+      const accepted = await confirmNative({ title: copy.title, message: view.reason === "api-again" && route === "api" ? copy.laterConsent : copy.retryConsent, detail: route === "api" ? copy.apiDetail : copy.cliDetail,
         accept: copy.retry, cancel: nativeCopy().cancel });
       if (!accepted) return true;
       if (signal.aborted || state.task !== task || state.busy || signingOut || closing) return false;
