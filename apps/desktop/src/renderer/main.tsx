@@ -70,6 +70,7 @@ import { DiffPanel } from "./DiffPanel";
 import { ReviewPanel, canReview } from "./ReviewPanel";
 import { REVIEW_OPEN_EVENT, parseReviewCommand } from "../review-contract";
 import { EventEntry, EventLogExport, groupCodeEntries, ToolActivityGroup } from "./EventLog";
+import { showCodeAnswerSource } from "../code-answer-groups";
 import { CodeRecoveryCard } from "./CodeRecoveryCard";
 import { isApiRecovery } from "../code-recovery";
 import { BlockedPanel, CodeQuotaPanel } from "./BlockedPanel";
@@ -281,7 +282,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
           models={models} language={language} pendingNativeApproval={task.pendingNativeApproval} />
           : entry.role === "event"
           ? tools && tools.length > 1 ? <ToolActivityGroup tools={tools} language={language} live={task.status === "running" && row === rows.length - 1} /> : <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
-          : entry.role === "assistant" ? <div>{entry.source && <small className="answer-source">{cliName(entry.source.cli, language)} · {entry.source.model ?? native.cliDefaultModel}</small>}
+          : entry.role === "assistant" ? <div>{entry.source && showCodeAnswerSource(task.entries, index, entry.source) && <small className="answer-source">{cliName(entry.source.cli, language)} · {entry.source.model ?? native.cliDefaultModel}</small>}
             {(body ?? entry.text) !== "" && <div data-handoff-content="code"><AnswerMessage text={body ?? entry.text} language={language} /></div>}
             {!!entry.newTasks?.length && <ProposedTasks tasks={entry.newTasks} copy={copy} onOpen={openProposedTask} />}</div> : <div>
             <div data-handoff-content="code">{entry.text}</div>
@@ -309,7 +310,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       })}
       {analysis && analysisPosition === task.entries.length && <CodePlanAnalysis analysis={analysis} language={language} />}
       {task.status === "running" && progress.streaming && <li className="entry entry--assistant">
-        {task.liveCli && taskCli && <small className="answer-source">{taskCli} · {task.liveCliModel ?? native.cliDefaultModel}</small>}
+        {task.liveCli && taskCli && task.execution?.executionMode === "provider_cli" && showCodeAnswerSource(task.entries, task.entries.length, { cli: task.execution.cli, model: task.liveCliModel ?? undefined }) && <small className="answer-source">{taskCli} · {task.liveCliModel ?? native.cliDefaultModel}</small>}
         <AnswerMessage text={progress.streaming} language={language} />
       </li>}
       {progress.latestUser >= 0 && !nativeList && task.status !== "clarification" && <li className="entry entry--plan">
