@@ -359,6 +359,9 @@ export type Task = {
   /** Effective permissions of the currently running CLI pass. */
   liveCliPermission?: PermissionModeId;
   liveCliTests?: z.infer<typeof cliTestResult>[];
+  /** Why the last turn of a live CLI task failed, cleaned; saved with the task so it reopens with the reason, not an empty page. */
+  failureDetail?: string;
+  failureNotice?: "cliEndedWithoutAnswer";
   liveCliSelection?: string;
   pendingNativeApproval?: { callId: string; turnId: string };
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };
