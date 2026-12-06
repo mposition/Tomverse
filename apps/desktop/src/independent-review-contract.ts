@@ -19,11 +19,13 @@ export type IndependentReviewView =
   | { status: "skipped"; route: IndependentReviewRoute; saved?: true };
 
 const savedText = (max: number) => z.string().max(max);
+/** The most findings a saved view keeps (most severe first), each cut so a saved review stays well within its file's bound. */
+export const MAX_SAVED_REVIEW_FINDINGS = 30;
 /** The final view as the task's display data keeps it: no charge details, no retry, and always read back as saved. */
 export const savedIndependentReview = z.discriminatedUnion("status", [
   z.object({ status: z.literal("done"), route: independentReviewRoute, reviewer: savedText(200), result: z.object({
     modelId: savedText(200), modelName: savedText(200), status: z.enum(["ok", "failed", "unparseable", "cancelled"]),
-    summary: savedText(4_000).optional(), findings: z.array(reviewFinding).max(100), dropped: z.int().nonnegative().max(10_000).optional(),
+    summary: savedText(4_000).optional(), findings: z.array(reviewFinding).max(MAX_SAVED_REVIEW_FINDINGS), dropped: z.int().nonnegative().max(10_000).optional(),
   }).strict() }).strict(),
   z.object({ status: z.literal("failed"), route: independentReviewRoute, reason: independentReviewReason, reviewer: savedText(200).optional() }).strict(),
   z.object({ status: z.literal("skipped"), route: independentReviewRoute }).strict(),

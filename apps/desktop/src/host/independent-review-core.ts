@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import type { AgentGitResult, AgentReviewNote, AgentReviewRequest } from "../git-actions-contract";
-import { savedIndependentReview, type IndependentReviewCandidate, type IndependentReviewRoute, type IndependentReviewView,
+import { MAX_SAVED_REVIEW_FINDINGS, savedIndependentReview, type IndependentReviewCandidate, type IndependentReviewRoute, type IndependentReviewView,
   type SavedIndependentReview } from "../independent-review-contract";
 import { liveCliCatalogProvider, type LiveCliProvider } from "../provider-cli-exec-contract";
 import { MAX_REVIEW_DIFF_CHARACTERS, SEVERITY_ORDER, type ReviewModelResult } from "../review-contract";
@@ -88,8 +88,9 @@ export function saveIndependentReview(view: IndependentReviewView, clean: (text:
     : { status: view.status, route: view.route, reviewer: text(view.reviewer, 200), result: {
       modelId: text(view.result.modelId, 200), modelName: text(view.result.modelName, 200), status: view.result.status,
       ...(view.result.summary ? { summary: text(view.result.summary, 4_000) } : {}),
-      findings: view.result.findings.slice(0, 100).map((finding) => ({ ...finding, file: text(finding.file, 1_024),
-        description: text(finding.description, 2_000), suggestion: finding.suggestion ? text(finding.suggestion, 2_000) : null })),
+      findings: view.result.findings.toSorted((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity))
+        .slice(0, MAX_SAVED_REVIEW_FINDINGS).map((finding) => ({ ...finding, file: text(finding.file, 512),
+          description: text(finding.description, 1_000), suggestion: finding.suggestion ? text(finding.suggestion, 600) : null })),
       ...(view.result.dropped ? { dropped: Math.min(view.result.dropped, 10_000) } : {}),
     } };
   const parsed = saved && savedIndependentReview.safeParse(saved);

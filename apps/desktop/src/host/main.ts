@@ -3,7 +3,7 @@ import { desktopResearchAnswerId } from "../../../../lib/desktopResearchAnswerId
 import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, nativeImage, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess, WebContentsView } from "electron";
 import { createHash, randomUUID } from "node:crypto";
-import { addTaskPull, readCodeHistoryDisplay, readTaskReview, saveTaskPull, saveTaskReview, taskReviewOwner, writeCodeHistoryDisplay } from "./code-history-display";
+import { addTaskPull, deleteTaskReview, readCodeHistoryDisplay, readTaskReview, saveTaskPull, saveTaskReview, taskReviewOwner, writeCodeHistoryDisplay } from "./code-history-display";
 import { snapshotCodeTask } from "./code-history-share";
 import { codeTaskShareManagement } from "../../../../lib/codeTaskShareContract";
 import { CODE_GITHUB_PROMPT_CONTEXT, CODE_TASK_TITLE_INPUT_LIMIT } from "../../../../lib/codeTaskTitleContract";
@@ -725,7 +725,7 @@ async function changeCodeHistory(input: z.infer<typeof codeHistoryAction>) {
   const previous = display[row.id];
   const title = input.action === "rename" ? cleanText(input.title, codeConnection()?.key) : previous?.title;
   const pinnedAt = input.action === "pin" ? (input.pinned ? Date.now() : undefined) : previous?.pinnedAt;
-  if (title || pinnedAt || previous?.titleRequested || previous?.pulls?.length || previous?.independentReview) display[row.id] = { ...previous, title, pinnedAt };
+  if (title || pinnedAt || previous?.titleRequested || previous?.pulls?.length) display[row.id] = { ...previous, title, pinnedAt };
   else delete display[row.id];
   writeCodeHistoryDisplay(file, display);
   state.history = state.history.map((entry) => entry.id === row.id ? { ...entry, title: title ?? row.title, pinnedAt } : entry);
@@ -6326,6 +6326,8 @@ function registerIpc() {
     const result = await deleteHistoryTask(id);
     if (result === "deleted") independentReviews.forget(id);
     if (result === "deleted" && file) {
+      try { deleteTaskReview(file, id); } catch { /* The task was already deleted. */ }
+      savedReviewRead = null;
       const display = readCodeHistoryDisplay(file);
       if (display[id]) {
         delete display[id];
