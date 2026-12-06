@@ -182,11 +182,13 @@ export function AdminGoodwillCreditsTile({
       const amountLabel = data.grant.credits.toLocaleString(intl);
       dispatchAppToast(
         data.replayed
-          ? m.replayed
+          ? data.emailQueued
+            ? m.replayed
+            : m.replayedNoEmail
           : data.emailQueued
             ? m.done(amountLabel)
             : m.doneNoEmail(amountLabel),
-        data.replayed || data.emailQueued ? "success" : "info"
+        data.emailQueued ? "success" : "info"
       );
       onGranted();
     } catch {

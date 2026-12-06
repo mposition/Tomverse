@@ -34,8 +34,9 @@ Admin Console › 사용자 상세 › Billing 탭에서 관리자가 사용자�
 - **`lockCreditAccount(tx, userId)`가 트랜잭션 첫 문장입니다**(§7).
 - 과거 reservation이나 settlement snapshot을 수정하지 않습니다. 새 lot을 얹습니다.
 - 사용자에게는 크레딧 수, 사유 **코드의 번역 라벨**, 만료일만 보입니다. 담당자가 쓴
-  메모(`metadata.reason`)와 내부 비용(`fundedCostMicroUsd`)은 Admin Console과 감사 기록에만
-  남습니다.
+  메모(`metadata.reason`)와 지급 건별 비용 한도는 Admin Console과 감사 기록에만 남습니다.
+  사용량 API의 기존 합계 필드 `purchasedFundedCostMicroUsd`는 활성 lot 전체의 합이므로 보상 lot의
+  한도도 더해집니다. 화면은 이 값을 표시하지 않고, 가용성 계산은 보상 크레딧을 쓰려면 이 합이 필요합니다.
 
 ## 4. 원장 표현
 
@@ -73,9 +74,11 @@ CreditLedgerEntry {
 ### 5.1 실행 키 (기계적 중복)
 
 `CreditLedgerEntry.idempotencyKey` unique. 키는 **화면이 만들어 보내고**, 같은 지급을
-재시도하는 동안 유지됩니다. 지급이 성공하거나 담당자가 내용을 바꾸면 새 키를 만듭니다.
+재시도하는 동안 유지됩니다. 담당자가 내용을 고쳐도 키는 그대로이고, 결과를 확인한 뒤(성공, replay,
+payload 불일치)에만 새 키를 만듭니다(§7 "화면의 키 수명").
 
-- 같은 키, 같은 payload → 새 지급 없이 첫 지급을 그대로 돌려줍니다(`replayed: true`, 이메일 없음).
+- 같은 키, 같은 payload → 새 지급 없이 첫 지급을 그대로 돌려줍니다(`replayed: true`). 새 메일은 넣지 않고,
+  첫 지급의 메일이 대기열에 있었는지를 `emailQueued`로 돌려줍니다.
 - 같은 키, 다른 payload → `GOODWILL_GRANT_PAYLOAD_MISMATCH`(409). payload 비교는
   `approvalPayloadHash()`입니다.
 - 다른 계정에 같은 키 → 계정 잠금이 둘을 직렬화하지 않으므로 unique index가 거절하고 같은 409가 됩니다.
