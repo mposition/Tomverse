@@ -51,6 +51,72 @@ export function estimateStepInputTokens(messages: readonly unknown[], instructio
         attachments * NATIVE_ATTACHMENT_ESTIMATED_TOKENS;
 }
 
+type StepUsage = {
+    usage: {
+        inputTokens?: number;
+        outputTokens?: number;
+        inputTokenDetails?: { cacheReadTokens?: number; cacheWriteTokens?: number };
+    };
+};
+
+const REFUSED_BEFORE_SEND = Symbol.for("tomverse.toolLoop.refusedBeforeSend");
+const counted = (value: number | undefined): value is number => Number.isSafeInteger(value) && value! >= 0;
+
+/**
+ * Marks an error a step guard raises in `prepareStep`. The SDK calls
+ * `prepareStep` before a step is sent, so the refused call never reached the
+ * provider and the steps that finished are the turn's whole provider spend.
+ * Without this the route saw an empty turn with no usage and settled the
+ * provider cost at the full reservation (production 2026-12-06: $8.67 on a Fable
+ * turn that sent nothing) and recorded a provider failure for a local refusal.
+ */
+export function refusedBeforeSend<E extends Error>(error: E, steps: readonly StepUsage[]): E {
+    const calls = steps.every((step) => counted(step.usage.inputTokens) && counted(step.usage.outputTokens))
+        ? steps.map((step) => ({
+              inputTokens: step.usage.inputTokens!,
+              outputTokens: step.usage.outputTokens!,
+              cachedInputTokens: Math.max(0, step.usage.inputTokenDetails?.cacheReadTokens ?? 0),
+              cacheWriteInputTokens: Math.max(0, step.usage.inputTokenDetails?.cacheWriteTokens ?? 0),
+          }))
+        : null;
+    Object.defineProperty(error, REFUSED_BEFORE_SEND, { value: { calls }, enumerable: false });
+    return error;
+}
+
+export type ToolLoopRefusal = {
+    /** The finished calls as reported, or null when one of them was not. */
+    calls: Array<{ inputTokens: number; outputTokens: number; cachedInputTokens: number; cacheWriteInputTokens: number }> | null;
+};
+
+/** The refusal a stream error carries, directly or as its cause; null for any other error. */
+export function toolLoopRefusal(error: unknown): ToolLoopRefusal | null {
+    for (const candidate of [error, (error as { cause?: unknown } | null)?.cause]) {
+        if (candidate && typeof candidate === "object" && REFUSED_BEFORE_SEND in candidate) {
+            return (candidate as Record<symbol, ToolLoopRefusal>)[REFUSED_BEFORE_SEND];
+        }
+    }
+    return null;
+}
+
+/**
+ * The settlement usage of a refused turn: the finished calls, measured. Null
+ * when a finished call went unreported, which leaves the turn on the general
+ * path (settled at its reservation, the safe direction for an unknown).
+ */
+export function refusalSettlementUsage(refusal: ToolLoopRefusal | null) {
+    if (!refusal?.calls) return null;
+    const sum = (pick: (call: NonNullable<ToolLoopRefusal["calls"]>[number]) => number) =>
+        refusal.calls!.reduce((total, call) => total + pick(call), 0);
+    return {
+        inputTokens: sum((call) => call.inputTokens),
+        outputTokens: sum((call) => call.outputTokens),
+        cachedInputTokens: sum((call) => call.cachedInputTokens),
+        cacheWriteInputTokens: sum((call) => call.cacheWriteInputTokens),
+        ...(refusal.calls.length > 1 ? { providerCalls: refusal.calls } : {}),
+        usageFromProvider: true,
+    };
+}
+
 /**
  * The budget guard of an application tool loop, shared by the chat read tools.
  *
@@ -88,8 +154,6 @@ export type ChatReadPart = ChatToolPart & {
     /** Pages read and past conversations used, as answer sources. */
     citations: () => WebSearchCitation[];
 };
-
-type StepUsage = { usage: { inputTokens?: number; outputTokens?: number } };
 
 export type ChatToolLoop = ChatToolPart & {
     sources: () => ProjectToolSource[];
@@ -157,18 +221,18 @@ export function composeChatToolLoop(input: {
         },
         prepareStep: ({ messages, steps }) => {
             input.signal.throwIfAborted();
-            if (steps.length >= stepCap) throw new ChatToolLoopError("model_step_limit");
+            if (steps.length >= stepCap) throw refusedBeforeSend(new ChatToolLoopError("model_step_limit"), steps);
             const nextInput =
                 Math.max(cumulativeInput, steps.reduce((sum, step) => sum + (step.usage.inputTokens || 0), 0)) +
                 estimateStepInputTokens(messages, instructions) +
                 definitionTokens;
-            if (nextInput > inputCeiling) throw new ChatToolLoopError("model_input_budget");
+            if (nextInput > inputCeiling) throw refusedBeforeSend(new ChatToolLoopError("model_input_budget"), steps);
             // A step whose output the provider did not report is taken to have
             // spent the budget; counting it as zero would reopen the whole cap.
             const used = steps.some((step) => !Number.isSafeInteger(step.usage.outputTokens))
                 ? outputCeiling
                 : steps.reduce((sum, step) => sum + step.usage.outputTokens!, 0);
-            if (used >= outputCeiling) throw new ChatToolLoopError("model_output_limit");
+            if (used >= outputCeiling) throw refusedBeforeSend(new ChatToolLoopError("model_output_limit"), steps);
             cumulativeInput = nextInput;
             return {
                 maxOutputTokens: outputCeiling - used,

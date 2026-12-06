@@ -73,3 +73,50 @@ test("the guard still refuses attachments the reservation does not cover", () =>
         (error) => error instanceof ChatToolLoopError && error.code === "model_input_budget"
     );
 });
+
+/*
+ * A refusal in prepareStep comes before the step is sent, so the steps that
+ * finished are the turn's whole provider cost. Without the mark the route saw
+ * an empty turn with no usage and settled the provider cost at the full
+ * reservation (production 2026-12-06: $8.67 on a Fable turn that sent nothing).
+ */
+const { refusedBeforeSend, toolLoopRefusal, refusalSettlementUsage } = await import(mod("lib/chatToolLoop.ts"));
+
+test("a first-step refusal settles at zero provider usage, measured", () => {
+    const built = loop(30_000);
+    let caught;
+    try {
+        built.prepareStep({ messages: [...withPhoto(photo), ...withPhoto(photo)], steps: [] });
+    } catch (error) {
+        caught = error;
+    }
+    assert.ok(caught instanceof ChatToolLoopError);
+    assert.deepEqual(toolLoopRefusal(caught), { calls: [] });
+    assert.deepEqual(refusalSettlementUsage(toolLoopRefusal(caught)), {
+        inputTokens: 0, outputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, usageFromProvider: true,
+    });
+});
+
+test("a later refusal settles on the finished calls, and an unreported call keeps the reservation path", () => {
+    const steps = [
+        { usage: { inputTokens: 1_000, outputTokens: 50, inputTokenDetails: { cacheReadTokens: 400, cacheWriteTokens: 100 } } },
+        { usage: { inputTokens: 1_200, outputTokens: 70 } },
+    ];
+    const usage = refusalSettlementUsage(toolLoopRefusal(refusedBeforeSend(new Error("x"), steps)));
+    assert.equal(usage.inputTokens, 2_200);
+    assert.equal(usage.outputTokens, 120);
+    assert.equal(usage.cachedInputTokens, 400);
+    assert.equal(usage.cacheWriteInputTokens, 100);
+    assert.equal(usage.providerCalls.length, 2);
+
+    const unreported = refusedBeforeSend(new Error("x"), [{ usage: { inputTokens: 1_000 } }]);
+    assert.deepEqual(toolLoopRefusal(unreported), { calls: null });
+    assert.equal(refusalSettlementUsage(toolLoopRefusal(unreported)), null);
+});
+
+test("only marked errors are refusals, directly or as a cause", () => {
+    assert.equal(toolLoopRefusal(new Error("provider 500")), null);
+    assert.equal(toolLoopRefusal(null), null);
+    const marked = refusedBeforeSend(new Error("x"), []);
+    assert.deepEqual(toolLoopRefusal(new Error("wrapped", { cause: marked })), { calls: [] });
+});

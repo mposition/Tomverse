@@ -2,7 +2,7 @@ import "server-only";
 
 import { jsonSchema, tool, type ModelMessage, type ToolSet } from "ai";
 import { estimatePromptTokens } from "@/lib/chatTokenEstimate";
-import { estimateStepInputTokens } from "@/lib/chatToolLoop";
+import { estimateStepInputTokens, refusedBeforeSend } from "@/lib/chatToolLoop";
 import { getArtifactToolSupport, type ArtifactToolModel } from "@/lib/generatedArtifactToolPolicy";
 import {
     decodeProjectRef,
@@ -211,14 +211,14 @@ export function buildProjectChatTools(input: {
         /** The flat-budget step guard; the long-context loop replaces it on long turns. */
         prepareStep: ({ messages, steps }: { messages: ModelMessage[]; steps: Array<{ usage: { inputTokens?: number; outputTokens?: number } }> }) => {
             input.signal.throwIfAborted();
-            if (steps.length >= stepCap) throw new ProjectToolError("model_step_limit");
+            if (steps.length >= stepCap) throw refusedBeforeSend(new ProjectToolError("model_step_limit"), steps);
             const nextInput = Math.max(cumulativeInput, steps.reduce((sum, step) => sum + (step.usage.inputTokens || 0), 0)) +
                 estimateStepInputTokens(messages, instructions) + definitionTokens;
-            if (nextInput > inputCeiling) throw new ProjectToolError("model_input_budget");
+            if (nextInput > inputCeiling) throw refusedBeforeSend(new ProjectToolError("model_input_budget"), steps);
             const used = steps.some((step) => !Number.isSafeInteger(step.usage.outputTokens))
                 ? outputCeiling
                 : steps.reduce((sum, step) => sum + step.usage.outputTokens!, 0);
-            if (used >= outputCeiling) throw new ProjectToolError("model_output_limit");
+            if (used >= outputCeiling) throw refusedBeforeSend(new ProjectToolError("model_output_limit"), steps);
             cumulativeInput = nextInput;
             return {
                 maxOutputTokens: outputCeiling - used,

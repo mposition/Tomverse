@@ -1,7 +1,7 @@
 import "server-only";
 import { jsonSchema, tool, type ToolSet, type ModelMessage } from "ai";
 import { estimatePromptTokens } from "@/lib/chatTokenEstimate";
-import { estimateStepInputTokens, stepPromptText } from "@/lib/chatToolLoop";
+import { estimateStepInputTokens, refusedBeforeSend, stepPromptText } from "@/lib/chatToolLoop";
 import { getArtifactToolSupport, type ArtifactToolModel } from "@/lib/generatedArtifactToolPolicy";
 import { MCP_LIMITS, MCP_UNTRUSTED_NOTICE, McpConnectorError } from "@/lib/mcpConnectorPolicy";
 import { invokeMcpTool } from "@/lib/mcpConnectorExecution";
@@ -72,21 +72,21 @@ export async function buildMcpChatTools(input: {
     },
     prepareStep: ({ messages, steps }: { messages: ModelMessage[]; steps: Array<{ usage: { inputTokens?: number; outputTokens?: number } }> }) => {
       input.signal.throwIfAborted(); controller.signal.throwIfAborted();
-      if (steps.length >= MCP_CHAT_MAX_STEPS) throw new McpConnectorError("model_step_limit");
+      if (steps.length >= MCP_CHAT_MAX_STEPS) throw refusedBeforeSend(new McpConnectorError("model_step_limit"), steps);
       // Attachment bytes are not prompt text (lib/chatToolLoop.ts stepPromptText).
-      if (Buffer.byteLength(stepPromptText(messages).text) > 256_000) throw new McpConnectorError("model_input_limit");
+      if (Buffer.byteLength(stepPromptText(messages).text) > 256_000) throw refusedBeforeSend(new McpConnectorError("model_input_limit"), steps);
       // Counted as sent only once the call passes both limits below: a call
       // refused here is never sent (review r-20261118-122423-d82874).
       const nextInput = Math.max(cumulativeInput, steps.reduce((sum, step) => sum + (step.usage.inputTokens || 0), 0)) +
         estimateStepInputTokens(messages, instructions) + definitionTokens;
-      if (nextInput > inputCeiling) throw new McpConnectorError("model_input_budget");
+      if (nextInput > inputCeiling) throw refusedBeforeSend(new McpConnectorError("model_input_budget"), steps);
       // A step whose output the provider did not report is taken to have spent
       // the budget: counting it as zero would reopen the whole output cap on
       // every later step (review r-20261118-113741-eaa398).
       const used = steps.some((step) => !Number.isSafeInteger(step.usage.outputTokens))
         ? outputCeiling
         : steps.reduce((sum, step) => sum + step.usage.outputTokens!, 0);
-      if (used >= outputCeiling) throw new McpConnectorError("model_output_limit");
+      if (used >= outputCeiling) throw refusedBeforeSend(new McpConnectorError("model_output_limit"), steps);
       cumulativeInput = nextInput;
       return { maxOutputTokens: outputCeiling - used, ...(steps.length === MCP_CHAT_MAX_STEPS - 1 ? { toolChoice: "none" as const } : {}) };
     },
