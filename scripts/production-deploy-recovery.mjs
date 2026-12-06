@@ -8,13 +8,17 @@
  * workflow that runs it is itself a run on the commit, and a red run there
  * would skip the deployment this exists to rescue.
  *
+ * Time budget: every request has its own timeout, and the whole script works
+ * to a deadline below the step's 55-minute limit, so the closing Slack message
+ * is always sent by this process rather than lost to the runner killing it.
+ *
  * Environment:
  *   GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID   from Actions
  *   RECOVERY_SHA                    the main commit to watch
  *   PRODUCTION_DEPLOY_RECOVERY_ENABLED   "true" to deploy; anything else reports
  *   PRODUCTION_DEPLOY_RECOVERY_RAILWAY_TOKEN   a Railway project token scoped
  *                                   to the production environment
- *   RECOVERY_SETTLE_SECONDS, RECOVERY_MAX_WAIT_SECONDS   optional overrides
+ *   RECOVERY_SETTLE_SECONDS, RECOVERY_DEADLINE_SECONDS   optional overrides
  *   RELEASE_LANE_ALERT_SLACK_WEBHOOK_URL / OPS_ALERT_SLACK_WEBHOOK_URL /
  *   SLACK_WEBHOOK_URL               the release-lane webhook, first one set
  */
@@ -32,6 +36,12 @@ import { resolveWebhookUrl } from "./notify-release-lane-failure-core.mjs";
 
 const RAILWAY_GRAPHQL_URL = "https://backboard.railway.com/graphql/v2";
 const POLL_MS = 30_000;
+const REQUEST_TIMEOUT_MS = 20_000;
+// Waiting for a WAITING row to turn: at most this long, inside the deadline.
+const WAITING_REREAD_MS = 5 * 60_000;
+// Room kept before the deadline for the decision, the deploy requests and
+// the message: each request is bounded by REQUEST_TIMEOUT_MS.
+const CLOSING_RESERVE_MS = 4 * 60_000;
 const env = process.env;
 
 const sha = String(env.RECOVERY_SHA || "").trim();
@@ -40,10 +50,14 @@ const githubToken = String(env.GITHUB_TOKEN || "").trim();
 const railwayToken = String(env.PRODUCTION_DEPLOY_RECOVERY_RAILWAY_TOKEN || "").trim();
 const enabled = isSwitchOn(env[RECOVERY_SWITCH_NAME]);
 const settleMs = Number(env.RECOVERY_SETTLE_SECONDS || 240) * 1000;
-const maxWaitMs = Number(env.RECOVERY_MAX_WAIT_SECONDS || 3000) * 1000;
+// 50 minutes: the workflow step allows 55.
+const deadline = Date.now() + Number(env.RECOVERY_DEADLINE_SECONDS || 3000) * 1000;
 const runUrl = env.GITHUB_RUN_ID
   ? `${env.GITHUB_SERVER_URL || "https://github.com"}/${repository}/actions/runs/${env.GITHUB_RUN_ID}`
   : "";
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const errorText = (error) => (error instanceof Error ? error.message : String(error));
 
 const done = (message) => {
   console.log(message);
@@ -61,20 +75,32 @@ const github = async (path) => {
       authorization: `Bearer ${githubToken}`,
       "x-github-api-version": "2022-11-28",
     },
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
-  if (!response.ok) throw new Error(`GitHub ${path} returned ${response.status}`);
+  if (!response.ok) throw new Error(`GitHub ${path.split("?")[0]} returned ${response.status}`);
   return response.json();
 };
 
+/** Every run on the commit, with GitHub's own count to prove nothing was missed. */
 const listRuns = async () => {
   const runs = [];
-  for (let page = 1; page <= 5; page += 1) {
+  let totalCount = 0;
+  for (let page = 1; page <= 10; page += 1) {
     const body = await github(`/actions/runs?head_sha=${sha}&per_page=100&page=${page}`);
-    const batch = Array.isArray(body.workflow_runs) ? body.workflow_runs : [];
-    runs.push(...batch);
-    if (batch.length < 100) break;
+    if (!Array.isArray(body.workflow_runs) || typeof body.total_count !== "number") {
+      throw new Error("GitHub returned a run list without workflow_runs or total_count");
+    }
+    totalCount = body.total_count;
+    runs.push(...body.workflow_runs);
+    if (runs.length >= totalCount || body.workflow_runs.length === 0) break;
   }
-  return runs;
+  return { runs, totalCount };
+};
+
+const mainHead = async () => {
+  const body = await github("/commits/main");
+  if (!/^[0-9a-f]{40}$/.test(String(body?.sha || ""))) throw new Error("GitHub returned main without a sha");
+  return body.sha;
 };
 
 const railway = async (query, variables = {}) => {
@@ -82,54 +108,56 @@ const railway = async (query, variables = {}) => {
     method: "POST",
     headers: { "content-type": "application/json", "project-access-token": railwayToken },
     body: JSON.stringify({ query, variables }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
   const body = await response.json().catch(() => ({}));
-  if (!response.ok || body.errors) {
+  if (!response.ok || body.errors || !body.data) {
     const detail = Array.isArray(body.errors) ? body.errors.map((e) => e?.message).join("; ") : "";
     throw new Error(`Railway returned ${response.status}${detail ? `: ${detail}` : ""}`);
   }
-  return body.data || {};
+  return body.data;
 };
 
-/** Production deployments of `sha`, or null when they cannot be read. */
-const readDeployments = async () => {
-  if (!railwayToken) return { scope: null, deployments: null };
-  try {
-    const scope = (await railway("query { projectToken { projectId environmentId } }")).projectToken || {};
-    const environment =
-      (
-        await railway(
-          "query($id: String!) { environment(id: $id) { name serviceInstances { edges { node { serviceId serviceName } } } } }",
-          { id: scope.environmentId }
-        )
-      ).environment || {};
-    if (environment.name !== "production") {
-      console.log(`The Railway token is scoped to "${environment.name}", not production; nothing read.`);
-      return { scope: null, deployments: null };
-    }
-    const deployments = [];
-    for (const edge of environment.serviceInstances?.edges || []) {
-      const { serviceId, serviceName } = edge.node || {};
-      const data = await railway(
-        "query($input: DeploymentListInput!, $first: Int) { deployments(input: $input, first: $first) { edges { node { id status createdAt meta } } } }",
-        { input: { projectId: scope.projectId, environmentId: scope.environmentId, serviceId }, first: 20 }
-      );
-      for (const item of data.deployments?.edges || []) {
-        const node = item.node || {};
-        deployments.push({
-          serviceId,
-          serviceName,
-          status: node.status,
-          createdAt: node.createdAt,
-          commitHash: node.meta?.commitHash,
-        });
-      }
-    }
-    return { scope, deployments };
-  } catch (error) {
-    console.log(`Railway deployments could not be read: ${error instanceof Error ? error.message : error}`);
-    return { scope: null, deployments: null };
-  }
+const edgesOf = (connection, what) => {
+  if (!Array.isArray(connection?.edges)) throw new Error(`Railway returned no ${what} list`);
+  return connection.edges.map((edge) => edge?.node || {});
+};
+
+/** The token's scope and the production services, read once. */
+const readScope = async () => {
+  const scope = (await railway("query { projectToken { projectId environmentId } }")).projectToken;
+  if (!scope?.projectId || !scope?.environmentId) throw new Error("Railway returned no token scope");
+  const environment = (
+    await railway(
+      "query($id: String!) { environment(id: $id) { name serviceInstances { edges { node { serviceId serviceName } } } } }",
+      { id: scope.environmentId }
+    )
+  ).environment;
+  if (environment?.name !== "production") throw new Error(`the Railway token is scoped to "${environment?.name}", not production`);
+  const services = edgesOf(environment.serviceInstances, "service").filter((node) => node.serviceId);
+  if (services.length === 0) throw new Error("Railway returned no production services");
+  return { ...scope, services };
+};
+
+/** One service's recent deployments; throws rather than return a partial list. */
+const readServiceDeployments = async (scope, service) => {
+  const data = await railway(
+    "query($input: DeploymentListInput!, $first: Int) { deployments(input: $input, first: $first) { edges { node { id status createdAt meta } } } }",
+    { input: { projectId: scope.projectId, environmentId: scope.environmentId, serviceId: service.serviceId }, first: 20 }
+  );
+  return edgesOf(data.deployments, "deployment").map((node) => ({
+    serviceId: service.serviceId,
+    serviceName: service.serviceName,
+    status: node.status,
+    createdAt: node.createdAt,
+    commitHash: node.meta?.commitHash,
+  }));
+};
+
+const readAllDeployments = async (scope) => {
+  const all = [];
+  for (const service of scope.services) all.push(...(await readServiceDeployments(scope, service)));
+  return all;
 };
 
 const notify = async (text) => {
@@ -142,71 +170,95 @@ const notify = async (text) => {
     const response = await fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: text.slice(0, 3_000) }),
+      body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     console.log(response.ok ? `Message sent via ${name}.` : `Webhook returned ${response.status}.`);
   } catch (error) {
-    console.log(`Webhook failed: ${error instanceof Error ? error.message : error}`);
+    console.log(`Webhook failed: ${errorText(error)}`);
   }
 };
 
+let classified = classifyCommitRuns([]);
+let decision = null;
+const results = [];
 try {
+  // 1. Wait for the commit's runs, inside the deadline.
   const started = Date.now();
-  let classified;
   for (;;) {
-    classified = classifyCommitRuns(await listRuns(), { selfRunId: env.GITHUB_RUN_ID });
-    const elapsedMs = Date.now() - started;
-    if (!shouldKeepWaiting(classified, { elapsedMs, settleMs }) || elapsedMs >= maxWaitMs) break;
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    const { runs, totalCount } = await listRuns();
+    classified = classifyCommitRuns(runs, { selfRunId: env.GITHUB_RUN_ID, totalCount });
+    if (classified.incomplete) break;
+    if (!shouldKeepWaiting(classified, { elapsedMs: Date.now() - started, settleMs })) break;
+    if (Date.now() + POLL_MS > deadline - CLOSING_RESERVE_MS - WAITING_REREAD_MS) break;
+    await sleep(POLL_MS);
   }
   console.log(JSON.stringify(classified, null, 2));
-
-  if (classified.failedDependabot.length === 0 && classified.pendingDependabot.length === 0) {
+  if (!classified.incomplete && classified.failedDependabot.length === 0 && classified.pendingDependabot.length === 0) {
     done("No Dependabot run failed on this commit; Wait for CI is not affected.");
   }
 
-  const mainHead = async () => (await github("/commits/main")).sha;
-  let scope;
-  let decision;
-  // A WAITING row is re-read for up to five minutes; see waitingServices().
-  for (let attempt = 0; attempt < 10; attempt += 1) {
-    const read = await readDeployments();
-    scope = read.scope;
+  // 2. Decide. A WAITING row with nothing SKIPPED is re-read for a while.
+  let scope = null;
+  let scopeError = "";
+  if (railwayToken) {
+    try {
+      scope = await readScope();
+    } catch (error) {
+      scopeError = errorText(error);
+      console.log(`Railway could not be read: ${scopeError}`);
+    }
+  }
+  const waitingUntil = Math.min(Date.now() + WAITING_REREAD_MS, deadline - CLOSING_RESERVE_MS);
+  for (;;) {
+    let deployments = null;
+    if (scope) {
+      try {
+        deployments = await readAllDeployments(scope);
+      } catch (error) {
+        console.log(`Railway deployments could not be read: ${errorText(error)}`);
+      }
+    }
     decision = decideRecovery({
       classified,
       mainHeadSha: await mainHead(),
       sha,
-      deployments: read.deployments,
+      deployments,
       enabled,
       hasToken: Boolean(railwayToken),
     });
-    if (decision.reason !== "deployment_waiting") break;
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    if (decision.reason !== "deployment_waiting" || Date.now() + POLL_MS > waitingUntil) break;
+    await sleep(POLL_MS);
   }
   console.log(`Decision: ${decision.action} (${decision.reason}); services: ${decision.services.map((s) => s.serviceName).join(", ") || "none"}`);
-
   if (decision.action === "none" || decision.action === "hold") done("Nothing to do.");
 
-  const results = [];
+  // 3. Deploy. One attempt per service and no retry: a request whose outcome
+  // is unknown may still have started a deployment, and a second request
+  // would start another. Every service gets exactly one recorded outcome.
   if (decision.action === "deploy") {
-    // One attempt per service and no retry: a deployment request whose
-    // outcome is unknown may still have started one, and a second request
-    // would start another. The message names any service that failed so a
-    // person can check and press the button once.
-    // Every service gets exactly one recorded outcome, so the message can never
-    // claim a start that did not happen.
     const services = decision.services;
     for (const [index, service] of services.entries()) {
-      let stage = "checking main";
+      let stage = "reading its deployments";
       try {
-        // main is read again right before every request: a newer commit that
-        // landed meanwhile must not be overwritten by this older one, nor
-        // leave the services split between the two.
+        // The service's own list first, then main, then the request at once,
+        // so the two checks sit as close to the request as they can: a person
+        // may have deployed it (this commit or a rollback) since the decision,
+        // and a newer main commit must not be overwritten by this older one
+        // nor leave the services split between the two.
+        const fresh = await readServiceDeployments(scope, service);
+        if (!skippedServices(fresh, sha).some((s) => s.serviceId === service.serviceId)) {
+          console.log(`${service.serviceName} has a newer deployment than this commit's SKIPPED row; left alone.`);
+          results.push({ ...service, ok: false, leftAlone: true });
+          continue;
+        }
+        stage = "checking main";
         if ((await mainHead()) !== sha) {
           // Name every service still needing a person: the ones not reached
           // and any whose start already failed.
           const failedEarlier = results.filter((r) => r.ok !== true && r.leftAlone !== true);
           decision = {
+            ...decision,
             action: "report",
             reason: "main_moved_during_recovery",
             services: [...failedEarlier.map(({ serviceId, serviceName }) => ({ serviceId, serviceName })), ...services.slice(index)],
@@ -214,32 +266,30 @@ try {
           console.log("main moved to a newer commit; no further deployment started.");
           break;
         }
-        // And the service's own list, for the same reason: a person may have
-        // deployed it (this commit or a rollback) since the decision was read.
-        stage = "reading its deployments";
-        const fresh = await readDeployments();
-        if (fresh.deployments === null) throw new Error("deployment list unreadable");
-        if (!skippedServices(fresh.deployments, sha).some((s) => s.serviceId === service.serviceId)) {
-          console.log(`${service.serviceName} has a newer deployment than this commit's SKIPPED row; left alone.`);
-          results.push({ ...service, ok: false, leftAlone: true });
-          continue;
-        }
         stage = "starting a deployment";
         const data = await railway(
           "mutation($serviceId: String!, $environmentId: String!, $commitSha: String) { serviceInstanceDeployV2(serviceId: $serviceId, environmentId: $environmentId, commitSha: $commitSha) }",
           { serviceId: service.serviceId, environmentId: scope.environmentId, commitSha: sha }
         );
-        console.log(`Started deployment ${data.serviceInstanceDeployV2} for ${service.serviceName}.`);
+        const deploymentId = data.serviceInstanceDeployV2;
+        if (typeof deploymentId !== "string" || deploymentId.length === 0) {
+          throw new Error(`Railway answered without a deployment id (${JSON.stringify(deploymentId)})`);
+        }
+        console.log(`Started deployment ${deploymentId} for ${service.serviceName}.`);
         results.push({ ...service, ok: true });
       } catch (error) {
-        console.log(`${service.serviceName}: failed while ${stage}: ${error instanceof Error ? error.message : error}`);
+        console.log(`${service.serviceName}: failed while ${stage}: ${errorText(error)}`);
         results.push({ ...service, ok: false });
       }
     }
+  } else if (decision.reason === "deployments_unreadable" && scopeError) {
+    decision = { ...decision, detail: scopeError };
   }
-
-  await notify(buildRecoveryMessage({ decision, sha, classified, runUrl, results }));
 } catch (error) {
-  console.log(`Production deploy recovery stopped: ${error instanceof Error ? error.message : error}`);
+  // Anything outside the per-service handling still ends in a message.
+  console.log(`Production deploy recovery stopped: ${errorText(error)}`);
+  const services = decision?.action === "deploy" ? decision.services.filter((s) => !results.some((r) => r.serviceId === s.serviceId)) : [];
+  decision = { action: "report", reason: "error", detail: errorText(error), services, waiting: decision?.waiting };
 }
+await notify(buildRecoveryMessage({ decision, sha, classified, runUrl, results }));
 process.exit(0);

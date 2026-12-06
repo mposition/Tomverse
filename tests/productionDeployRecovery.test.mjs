@@ -219,7 +219,7 @@ test("every check before a deploy request sits inside the per-service error hand
   const loop = script.slice(script.indexOf("for (const [index, service] of services.entries())"));
   const tryAt = loop.indexOf("try {");
   assert.ok(tryAt >= 0 && tryAt < loop.indexOf("await mainHead()"));
-  assert.ok(tryAt < loop.indexOf("await readDeployments()"));
+  assert.ok(tryAt < loop.indexOf("await readServiceDeployments("));
 });
 
 test("another run of this workflow on the same commit is not waited for", () => {
@@ -237,17 +237,62 @@ test("another run of this workflow on the same commit is not waited for", () => 
   assert.equal(decide({ classified }).action, "deploy");
 });
 
-test("a deployment still WAITING is left for a person, never deployed over", () => {
-  const waiting = deployments.map((d) => (d.serviceId === "web" && d.commitHash === SHA ? { ...d, status: "WAITING" } : d));
-  const decision = decide({ deployments: waiting });
+test("a WAITING service is never deployed over, and never holds back a SKIPPED one", () => {
+  const classified = classifyCommitRuns(releaseRuns);
+  // Tomverse WAITING, Voice Recovery SKIPPED: Voice is recovered, Tomverse is named.
+  const webWaiting = deployments.map((d) => (d.serviceId === "web" && d.commitHash === SHA ? { ...d, status: "WAITING" } : d));
+  const mixed = decide({ deployments: webWaiting });
+  assert.equal(mixed.action, "deploy");
+  assert.deepEqual(mixed.services.map((s) => s.serviceName), ["Voice Recovery"]);
+  assert.deepEqual(mixed.waiting.map((s) => s.serviceName), ["Tomverse"]);
+  const mixedText = buildRecoveryMessage({
+    decision: mixed,
+    sha: SHA,
+    classified,
+    results: [{ serviceId: "voice", serviceName: "Voice Recovery", ok: true }],
+  });
+  assert.match(mixedText, /started for Voice Recovery/);
+  assert.match(mixedText, /Still WAITING on Railway, not touched: Tomverse/);
+  // Switch off: the SKIPPED one is named for the button, the WAITING one too.
+  const off = decide({ deployments: webWaiting, enabled: false });
+  const offText = buildRecoveryMessage({ decision: off, sha: SHA, classified });
+  assert.match(offText, /Press Deploy Latest Commit on: Voice Recovery/);
+  assert.match(offText, /not touched: Tomverse/);
+  // Only WAITING rows: report them by name.
+  const bothWaiting = deployments.map((d) => (d.commitHash === SHA && d.serviceId !== "cron" ? { ...d, status: "WAITING" } : d));
+  const waitingOnly = decide({ deployments: bothWaiting });
+  assert.equal(waitingOnly.action, "report");
+  assert.equal(waitingOnly.reason, "deployment_waiting");
+  assert.match(buildRecoveryMessage({ decision: waitingOnly, sha: SHA, classified }), /WAITING for: Tomverse, Voice Recovery/);
+});
+
+test("a run list GitHub did not return in full is never deployed on", () => {
+  const classified = classifyCommitRuns(releaseRuns, { totalCount: releaseRuns.length + 1 });
+  assert.equal(classified.incomplete, true);
+  const decision = decide({ classified });
   assert.equal(decision.action, "report");
-  assert.equal(decision.reason, "deployment_waiting");
-  assert.deepEqual(decision.services.map((s) => s.serviceName), ["Tomverse"]);
+  assert.equal(decision.reason, "runs_unreadable");
+  assert.match(buildRecoveryMessage({ decision, sha: SHA, classified }), /could not all be read/);
+  assert.equal(classifyCommitRuns(releaseRuns, { totalCount: releaseRuns.length }).incomplete, false);
+});
+
+test("an error still ends in a message naming what was not handled", () => {
+  const decision = { action: "report", reason: "error", detail: "GitHub /commits/main returned 502", services: [{ serviceId: "web", serviceName: "Tomverse" }] };
   const text = buildRecoveryMessage({ decision, sha: SHA, classified: classifyCommitRuns(releaseRuns) });
-  assert.match(text, /WAITING for: Tomverse/);
-  const voiceWaiting = deployments.map((d) => (d.serviceId === "voice" ? { ...d, status: "WAITING" } : d));
-  const voiceDecision = decide({ deployments: voiceWaiting });
-  assert.match(buildRecoveryMessage({ decision: voiceDecision, sha: SHA, classified: classifyCommitRuns(releaseRuns) }), /WAITING for: Voice Recovery/);
+  assert.match(text, /stopped on an error/);
+  assert.match(text, /returned 502/);
+  assert.match(text, /Not handled: Tomverse/);
+});
+
+test("a long cause list is shortened; the instruction and the run link always survive", () => {
+  const many = Array.from({ length: 200 }, (_, i) => dependabot(`npm_and_yarn in /. for package-${i} - Update #${i}`, { conclusion: "failure" }));
+  const classified = classifyCommitRuns([...releaseRuns, ...many]);
+  const decision = decide({ classified, enabled: false });
+  const text = buildRecoveryMessage({ decision, sha: SHA, classified, runUrl: "https://github.com/o/r/actions/runs/1" });
+  assert.ok(text.length <= 3_000);
+  assert.match(text, /Press Deploy Latest Commit on: Tomverse, Voice Recovery/);
+  assert.match(text, /Run: https:\/\/github.com\/o\/r\/actions\/runs\/1/);
+  assert.match(text, /and \d+ more/);
 });
 
 test("when main moves mid-recovery the message says what was already started", () => {
@@ -268,8 +313,8 @@ test("main is read again before every deployment request", () => {
   assert.ok(loop.indexOf("await mainHead()") < loop.indexOf("serviceInstanceDeployV2("));
   // ...and the service's deployment list, so a deployment a person started
   // after the decision is not overwritten.
-  assert.ok(loop.indexOf("await readDeployments()") > 0);
-  assert.ok(loop.indexOf("skippedServices(fresh.deployments") < loop.indexOf("serviceInstanceDeployV2("));
+  assert.ok(loop.indexOf("await readServiceDeployments(") > 0);
+  assert.ok(loop.indexOf("skippedServices(fresh,") < loop.indexOf("serviceInstanceDeployV2("));
 });
 
 test("Dependabot runs still going at the time limit are reported", () => {

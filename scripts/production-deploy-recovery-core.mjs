@@ -61,7 +61,7 @@ export const RECOVERY_WORKFLOW_PATH = ".github/workflows/production-deploy-recov
  * the same commit waits in the concurrency group for this one, and counting it
  * as pending would make each wait for the other until the time limit.
  */
-export const classifyCommitRuns = (runs = [], { selfRunId } = {}) => {
+export const classifyCommitRuns = (runs = [], { selfRunId, totalCount } = {}) => {
   const others = runs.filter(
     (run) =>
       String(run?.id) !== String(selfRunId ?? "") &&
@@ -76,6 +76,8 @@ export const classifyCommitRuns = (runs = [], { selfRunId } = {}) => {
     pendingOther: pending.filter((run) => !isDependabotRun(run)).map(runLabel),
     failedDependabot: failed.filter(isDependabotRun).map(runLabel),
     failedOther: failed.filter((run) => !isDependabotRun(run)).map(runLabel),
+    // GitHub's total_count is the source of truth for "every run was read".
+    incomplete: typeof totalCount === "number" && totalCount > runs.length,
   };
 };
 
@@ -143,6 +145,9 @@ const servicesWhoseLatestIs = (deployments, sha, status) => {
  *   "deploy"   -- start a deployment of `sha` for `services`.
  */
 export const decideRecovery = ({ classified, mainHeadSha, sha, deployments, enabled, hasToken }) => {
+  // A run list that was not read in full cannot show that no lane of our own
+  // failed, so nothing is deployed on it.
+  if (classified.incomplete) return { action: "report", reason: "runs_unreadable", services: [] };
   if (classified.failedDependabot.length === 0) {
     // A Dependabot run still going at the time limit may yet fail and skip
     // the deployment after this job has gone, so a person hears about it.
@@ -158,13 +163,16 @@ export const decideRecovery = ({ classified, mainHeadSha, sha, deployments, enab
   if (deployments === null) {
     return { action: "report", reason: hasToken ? "deployments_unreadable" : "no_token", services: [] };
   }
+  // A WAITING service never holds back a SKIPPED one; it is named alongside.
   const waiting = waitingServices(deployments, sha);
-  if (waiting.length > 0) return { action: "report", reason: "deployment_waiting", services: waiting };
   const services = skippedServices(deployments, sha);
-  if (services.length === 0) return { action: "none", reason: "nothing_skipped", services };
-  if (!enabled) return { action: "report", reason: "switch_off", services };
-  if (!hasToken) return { action: "report", reason: "no_token", services };
-  return { action: "deploy", reason: "dependabot_only", services };
+  if (services.length === 0) {
+    if (waiting.length > 0) return { action: "report", reason: "deployment_waiting", services: waiting, waiting: [] };
+    return { action: "none", reason: "nothing_skipped", services, waiting };
+  }
+  if (!enabled) return { action: "report", reason: "switch_off", services, waiting };
+  if (!hasToken) return { action: "report", reason: "no_token", services, waiting };
+  return { action: "deploy", reason: "dependabot_only", services, waiting };
 };
 
 export const RECOVERY_SWITCH_NAME = "PRODUCTION_DEPLOY_RECOVERY_ENABLED";
@@ -175,7 +183,7 @@ export const isSwitchOn = (value) => String(value ?? "").trim().toLowerCase() ==
 export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, results = [] }) => {
   const shortSha = String(sha || "").slice(0, 8);
   const names = decision.services.map((service) => service.serviceName).join(", ") || "(none read)";
-  const cause = `Failed Dependabot runs: ${classified.failedDependabot.join("; ") || "(none)"}`;
+  const cause = `Failed Dependabot runs: ${shortList(classified.failedDependabot) || "(none)"}`;
   const lines = [];
   if (decision.action === "deploy") {
     // Read from the recorded outcomes only, never from decision.services: a
@@ -206,12 +214,22 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
       deployment_waiting: "Railway still shows the deployment as WAITING, so it was left for a person to check",
       main_moved_during_recovery: "main moved to a newer commit while deployments were being started",
     }[decision.reason] || decision.reason;
-    if (decision.reason === "dependabot_still_pending") {
+    if (decision.reason === "runs_unreadable") {
       lines.push(
-        `:large_orange_circle: Dependabot runs on ${shortSha} were still going at this job's time limit: ${classified.pendingDependabot.join("; ")}. If one fails, Railway skips the Tomverse web deployment and nothing re-checks it: look at the Tomverse service and press Deploy Latest Commit if its row is SKIPPED.`
+        `:large_orange_circle: The workflow runs on ${shortSha} could not all be read, so whether only Dependabot's runs failed is unknown. Not redeployed automatically. Look at the Tomverse service and press Deploy Latest Commit if its row is SKIPPED and the commit's own runs passed.`
+      );
+    } else if (decision.reason === "error") {
+      lines.push(
+        `:red_circle: Production deploy recovery stopped on an error while checking ${shortSha}: ${decision.detail || "unknown"}. ${
+          decision.services.length > 0 ? `Not handled: ${names}. ` : ""
+        }Look at the Tomverse service and press Deploy Latest Commit if its row is SKIPPED and the commit's own runs passed.`
+      );
+    } else if (decision.reason === "dependabot_still_pending") {
+      lines.push(
+        `:large_orange_circle: Dependabot runs on ${shortSha} were still going at this job's time limit: ${shortList(classified.pendingDependabot)}. If one fails, Railway skips the Tomverse web deployment and nothing re-checks it: look at the Tomverse service and press Deploy Latest Commit if its row is SKIPPED.`
       );
     } else if (decision.reason === "runs_still_pending") {
-      const pending = [...classified.pendingOther, ...classified.pendingDependabot].join("; ");
+      const pending = shortList([...classified.pendingOther, ...classified.pendingDependabot]);
       lines.push(
         `:large_orange_circle: A Dependabot run failed on ${shortSha}, so Railway has most likely skipped the Tomverse web deployment, but other runs on the commit had not finished within this job's time limit and nothing re-checks them: ${pending}. Once they pass, press Deploy Latest Commit on the Tomverse service if its row is SKIPPED.`
       );
@@ -227,7 +245,18 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
   }
   const started = results.filter((result) => result.ok).map((result) => result.serviceName);
   if (decision.action !== "deploy" && started.length > 0) lines.push(`Deployment already started for: ${started.join(", ")}`);
-  lines.push(cause);
+  const waiting = (decision.waiting || []).map((service) => service.serviceName);
+  if (waiting.length > 0) {
+    lines.push(`Still WAITING on Railway, not touched: ${waiting.join(", ")}. Press Deploy Latest Commit there if a row turns SKIPPED.`);
+  }
+  // The action comes first and the run link before the cause list, so a long
+  // list is what gets cut, never the instruction or the link.
   if (runUrl) lines.push(`Run: ${runUrl}`);
-  return lines.join("\n");
+  lines.push(cause);
+  return lines.join("\n").slice(0, SLACK_TEXT_LIMIT);
 };
+
+export const SLACK_TEXT_LIMIT = 3_000;
+
+const shortList = (items, max = 5) =>
+  items.length <= max ? items.join("; ") : `${items.slice(0, max).join("; ")}; and ${items.length - max} more`;
