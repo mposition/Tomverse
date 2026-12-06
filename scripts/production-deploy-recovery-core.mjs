@@ -52,14 +52,21 @@ export const isDependabotRun = (run) =>
 
 const runLabel = (run) => String(run?.name || run?.path || run?.id || "unnamed run");
 
+export const RECOVERY_WORKFLOW_PATH = ".github/workflows/production-deploy-recovery.yml";
+
 /**
  * Sort the commit's workflow runs into what matters here.
  *
- * `selfRunId` is this workflow's own run: it is on the same commit and still
- * in progress while it reads, so counting it would wait forever.
+ * Every run of this workflow is left out, not only this one: a manual run on
+ * the same commit waits in the concurrency group for this one, and counting it
+ * as pending would make each wait for the other until the time limit.
  */
 export const classifyCommitRuns = (runs = [], { selfRunId } = {}) => {
-  const others = runs.filter((run) => String(run?.id) !== String(selfRunId ?? ""));
+  const others = runs.filter(
+    (run) =>
+      String(run?.id) !== String(selfRunId ?? "") &&
+      !(typeof run?.path === "string" && run.path.startsWith(RECOVERY_WORKFLOW_PATH))
+  );
   const pending = others.filter((run) => run?.status !== "completed");
   const failed = others.filter(
     (run) => run?.status === "completed" && !PASSING_CONCLUSIONS.has(String(run?.conclusion || ""))
@@ -96,7 +103,20 @@ export const shouldKeepWaiting = (classified, { elapsedMs, settleMs }) => {
  * pressing Deploy Latest Commit, or an earlier run of this workflow) means
  * the service is already handled, whatever that deployment's status.
  */
-export const skippedServices = (deployments = [], sha) => {
+export const skippedServices = (deployments = [], sha) => servicesWhoseLatestIs(deployments, sha, "SKIPPED");
+
+/**
+ * Services whose deployment of `sha` has not been decided yet.
+ *
+ * Railway has marked the row SKIPPED within seconds of the first failed run
+ * (06:07:42Z glob failure, 06:07:45Z SKIPPED on 2026-12-06), without waiting
+ * for the other runs. Should it ever wait for every run instead, this run is
+ * one of them, so the row would still read WAITING here: the caller re-reads
+ * for a few minutes and then hands it to a person rather than deploy.
+ */
+export const waitingServices = (deployments = [], sha) => servicesWhoseLatestIs(deployments, sha, "WAITING");
+
+const servicesWhoseLatestIs = (deployments, sha, status) => {
   const byService = new Map();
   for (const deployment of deployments) {
     if (deployment?.commitHash !== sha) continue;
@@ -107,7 +127,7 @@ export const skippedServices = (deployments = [], sha) => {
   const result = [];
   for (const [serviceId, list] of byService) {
     const latest = [...list].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
-    if (latest?.status === "SKIPPED") result.push({ serviceId, serviceName: latest.serviceName || serviceId });
+    if (latest?.status === status) result.push({ serviceId, serviceName: latest.serviceName || serviceId });
   }
   return result.sort((a, b) => a.serviceName.localeCompare(b.serviceName));
 };
@@ -131,6 +151,8 @@ export const decideRecovery = ({ classified, mainHeadSha, sha, deployments, enab
   if (deployments === null) {
     return { action: "report", reason: hasToken ? "deployments_unreadable" : "no_token", services: [] };
   }
+  const waiting = waitingServices(deployments, sha);
+  if (waiting.length > 0) return { action: "report", reason: "deployment_waiting", services: waiting };
   const services = skippedServices(deployments, sha);
   if (services.length === 0) return { action: "none", reason: "nothing_skipped", services };
   if (!enabled) return { action: "report", reason: "switch_off", services };
@@ -160,13 +182,17 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
       switch_off: `${RECOVERY_SWITCH_NAME} is not true`,
       no_token: "no Railway token is configured for this workflow",
       deployments_unreadable: "Railway's deployment list could not be read",
+      deployment_waiting: "Railway still shows the deployment as WAITING, so it was left for a person to check",
+      main_moved_during_recovery: "main moved to a newer commit while deployments were being started",
     }[decision.reason] || decision.reason;
     lines.push(
-      decision.services.length > 0
+      decision.services.length > 0 && decision.reason !== "deployment_waiting"
         ? `:large_orange_circle: Production deployment of ${shortSha} was skipped only because of Dependabot runs (every other run on the commit passed). Not redeployed automatically: ${why}. Press Deploy Latest Commit on: ${names}.`
         : `:large_orange_circle: A Dependabot run failed on ${shortSha} and every other run on the commit passed, so Railway has most likely skipped the Tomverse web deployment (Wait for CI counts Dependabot's runs). Not checked or redeployed automatically: ${why}. Check the Tomverse service and press Deploy Latest Commit if its row is SKIPPED.`
     );
   }
+  const started = results.filter((result) => result.ok).map((result) => result.serviceName);
+  if (decision.action !== "deploy" && started.length > 0) lines.push(`Deployment already started for: ${started.join(", ")}`);
   lines.push(cause);
   if (runUrl) lines.push(`Run: ${runUrl}`);
   return lines.join("\n");

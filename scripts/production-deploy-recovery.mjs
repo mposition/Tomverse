@@ -162,16 +162,24 @@ try {
 
   if (classified.failedDependabot.length === 0) done("No Dependabot run failed on this commit; Wait for CI is not affected.");
 
-  const head = await github("/commits/main");
-  const { scope, deployments } = await readDeployments();
-  const decision = decideRecovery({
-    classified,
-    mainHeadSha: head.sha,
-    sha,
-    deployments,
-    enabled,
-    hasToken: Boolean(railwayToken),
-  });
+  const mainHead = async () => (await github("/commits/main")).sha;
+  let scope;
+  let decision;
+  // A WAITING row is re-read for up to five minutes; see waitingServices().
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const read = await readDeployments();
+    scope = read.scope;
+    decision = decideRecovery({
+      classified,
+      mainHeadSha: await mainHead(),
+      sha,
+      deployments: read.deployments,
+      enabled,
+      hasToken: Boolean(railwayToken),
+    });
+    if (decision.reason !== "deployment_waiting") break;
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+  }
   console.log(`Decision: ${decision.action} (${decision.reason}); services: ${decision.services.map((s) => s.serviceName).join(", ") || "none"}`);
 
   if (decision.action === "none" || decision.action === "hold") done("Nothing to do.");
@@ -182,7 +190,15 @@ try {
     // outcome is unknown may still have started one, and a second request
     // would start another. The message names any service that failed so a
     // person can check and press the button once.
-    for (const service of decision.services) {
+    for (const [index, service] of decision.services.entries()) {
+      // main is read again right before every request: a newer commit that
+      // landed meanwhile must not be overwritten by this older one, nor leave
+      // the services split between the two.
+      if ((await mainHead()) !== sha) {
+        decision = { action: "report", reason: "main_moved_during_recovery", services: decision.services.slice(index) };
+        console.log("main moved to a newer commit; no further deployment started.");
+        break;
+      }
       try {
         const data = await railway(
           "mutation($serviceId: String!, $environmentId: String!, $commitSha: String) { serviceInstanceDeployV2(serviceId: $serviceId, environmentId: $environmentId, commitSha: $commitSha) }",

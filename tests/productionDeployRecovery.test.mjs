@@ -178,6 +178,49 @@ test("the deploy message names a failed start so a person presses the button onc
   assert.match(text, /starting a new one failed for Voice Recovery/);
 });
 
+test("another run of this workflow on the same commit is not waited for", () => {
+  // A manual run queued in the concurrency group behind this one would
+  // otherwise be pending until this one ends, and this one would wait for it.
+  const queued = run("Production Deploy Recovery", {
+    id: 99,
+    path: ".github/workflows/production-deploy-recovery.yml@refs/heads/main",
+    event: "workflow_dispatch",
+    status: "queued",
+    conclusion: null,
+  });
+  const classified = classifyCommitRuns([...releaseRuns, queued], { selfRunId: 42 });
+  assert.deepEqual(classified.pendingOther, []);
+  assert.equal(decide({ classified }).action, "deploy");
+});
+
+test("a deployment still WAITING is left for a person, never deployed over", () => {
+  const waiting = deployments.map((d) => (d.serviceId === "web" && d.commitHash === SHA ? { ...d, status: "WAITING" } : d));
+  const decision = decide({ deployments: waiting });
+  assert.equal(decision.action, "report");
+  assert.equal(decision.reason, "deployment_waiting");
+  assert.deepEqual(decision.services.map((s) => s.serviceName), ["Tomverse"]);
+  const text = buildRecoveryMessage({ decision, sha: SHA, classified: classifyCommitRuns(releaseRuns) });
+  assert.match(text, /WAITING/);
+});
+
+test("when main moves mid-recovery the message says what was already started", () => {
+  const text = buildRecoveryMessage({
+    decision: { action: "report", reason: "main_moved_during_recovery", services: [{ serviceId: "voice", serviceName: "Voice Recovery" }] },
+    sha: SHA,
+    classified: classifyCommitRuns(releaseRuns),
+    results: [{ serviceId: "web", serviceName: "Tomverse", ok: true }],
+  });
+  assert.match(text, /main moved to a newer commit/);
+  assert.match(text, /Deployment already started for: Tomverse/);
+});
+
+test("main is read again before every deployment request", () => {
+  const script = readFileSync(new URL("../scripts/production-deploy-recovery.mjs", import.meta.url), "utf8");
+  const loop = script.slice(script.indexOf("for (const [index, service] of decision.services.entries())"));
+  assert.ok(loop.indexOf("await mainHead()") > 0);
+  assert.ok(loop.indexOf("await mainHead()") < loop.indexOf("serviceInstanceDeployV2("));
+});
+
 test("the workflow cannot skip the deployment it watches, and deploys only behind the switch", () => {
   const workflow = readFileSync(new URL("../.github/workflows/production-deploy-recovery.yml", import.meta.url), "utf8");
   assert.match(workflow, /continue-on-error: true/);
