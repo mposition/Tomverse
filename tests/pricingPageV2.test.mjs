@@ -40,6 +40,32 @@ test("pricing page copy is complete in every language and keeps its placeholders
   }
 });
 
+test("AMUX-PUBLIC-004 pricing copy keeps its shape and avoids unsupported billing claims", () => {
+  const paths = ["plans.checkout", "plans.note", "compare.files"];
+  const getPath = (value, path) => path.split(".").reduce((current, key) => current[key], value);
+  const strings = (value) => Array.isArray(value) ? value.flatMap(strings)
+    : value && typeof value === "object" ? Object.values(value).flatMap(strings)
+    : typeof value === "string" ? [value] : [];
+  const placeholderSet = (value) => strings(value).flatMap((text) => [...text.matchAll(/\{\w+\}/g)].map((match) => match[0])).sort();
+  for (const path of paths) {
+    const korean = getPath(pricingPageContent.ko, path);
+    assert.ok(strings(korean).length > 0, `ko: ${path} must remain copy`);
+    for (const locale of SEO_LOCALES) {
+      const translated = getPath(pricingPageContent[locale], path);
+      assert.deepEqual(shape(translated), shape(korean), `${locale}: ${path} structure differs from Korean`);
+      assert.deepEqual(placeholderSet(translated), placeholderSet(korean), `${locale}: ${path} placeholders differ from Korean`);
+    }
+  }
+
+  for (const locale of SEO_LOCALES) {
+    const { checkout, note } = pricingPageContent[locale].plans;
+    // Checkout timing and billing interval are confirmed in checkout, not asserted by pricing copy.
+    assert.doesNotMatch(checkout, /\b(?:billed|charged)\s+(?:annually|yearly|once a year)\b|\b(?:jährlich abgerechnet|facturé annuellement|cobrado anualmente)\b|(?:연 1회|매년)\s*청구/i, `${locale}: checkout copy asserts a billing cycle`);
+    // Avoid claiming a fixed daily allowance or Fair Use limit for paid plans.
+    assert.doesNotMatch(note, /\b(?:daily|per-day)\s+(?:credit\s+)?(?:cap|limit)\s+(?:for|on)\s+(?:Pro|Max|paid plans?)\b|\bFair\s+Use\b|\bTageslimit\b|\bplafond quotidien\b|\blimite diária\b|\b限额.{0,8}(?:Pro|Max)\b|(?:Pro|Max).{0,8}每日上限|(?:Pro|Max).{0,8}일일 한도/i, `${locale}: plan note asserts a daily cap or Fair Use limit`);
+  }
+});
+
 test("every plan card states the same file attachment limits", () => {
   for (const locale of SEO_LOCALES) {
     const { ticks } = pricingPageContent[locale].plans;
