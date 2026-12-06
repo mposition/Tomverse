@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { gitEnv, isSecretPath } from "../../../tomverse-cli/src/workspace.js";
 import { same } from "../../../tomverse-cli/src/runtime.js";
 import { MAX_REVIEW_DIFF_CHARACTERS, type ReviewDiff, type ReviewFile, type ReviewUnavailable } from "../review-contract";
-import { MAX_REVIEW_FILES, diffTexts, omittedFile, parseUnifiedDiff, reviewDiffText } from "./review-diff";
+import { MAX_REVIEW_FILES, diffTexts, omittedFile, parseUnifiedDiff } from "./review-diff";
 import { readGitProject, verifyGitRepository } from "./git-worktree";
 import { assertProjectRoot, inProjectFolder, type ProjectRoot } from "./project-root";
 
