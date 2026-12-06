@@ -371,3 +371,22 @@ test("the Review workspace keeps the per-provider hint visible in the phone chip
   assert.ok(display.length > 0, "a phone rule exists");
   assert.ok(display.every((value) => value !== "none"), `display ${display}`);
 });
+
+test("on phones the hero actions sit above the lead so the consent bar cannot cover them", () => {
+  // At 320px the lead pushed both hero actions under the fixed consent bar.
+  const phone = {};
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*639px/.test(at.params)) return;
+    at.walkRules((rule) => {
+      phone[rule.selector] = Object.fromEntries(rule.nodes.filter((node) => node.type === "decl").map((node) => [node.prop, node.value]));
+    });
+  });
+  assert.equal(phone[".tv-page .gd-hero .gd-copy"]?.display, "flex");
+  assert.equal(phone[".tv-page .gd-hero .gd-copy"]?.["flex-direction"], "column");
+  const order = (selector) => Number(phone[`.tv-page .gd-hero .gd-copy ${selector}`]?.order);
+  assert.ok(order(".hero-actions") < order(".lead"), "actions come before the lead");
+  assert.ok(order(".lead") <= order(".gd-motion-toggle"), "the motion toggle stays after the lead");
+  // The DOM keeps the title before the actions, so they follow the title visually too.
+  const page = read("components/marketing/v2/guides/GuidePage.tsx");
+  assert.ok(page.indexOf('id="guide-title"') < page.indexOf('testId="marketing-info-intro-cta"'));
+});

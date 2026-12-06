@@ -95,6 +95,13 @@
   .tv-page .gd-hero h1, .tv-page .gd-top:not(.solo) h1 { font-size: clamp(1.875rem, 9.5vw, 2.5rem); }
   .tv-page .gd-hero .lead { font-size: 1rem; line-height: 1.7; margin-top: 16px; }
   .tv-page .gd-hero .hero-actions { margin-top: 22px; }
+  /* The lead runs to many lines at 320px and pushed both actions under the fixed consent
+     bar: on a phone the actions follow the title and the lead comes after them. */
+  .tv-page .gd-hero .gd-copy { display: flex; flex-direction: column; align-items: flex-start; }
+  .tv-page .gd-hero .gd-copy > * { max-width: 100%; }
+  .tv-page .gd-hero .gd-copy .hero-actions { order: 1; }
+  .tv-page .gd-hero .gd-copy .lead { order: 2; }
+  .tv-page .gd-hero .gd-copy .gd-motion-toggle { order: 3; }
   /* Four guide links would take one line each at 320px and push the title off screen:
      one horizontally scrolling chip row that bleeds to the screen edges instead. */
   .tv-page .gd-tabs { flex-wrap: nowrap; overflow-x: auto; margin: -4px -16px 14px; padding: 4px 16px; scroll-padding-inline: 16px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
