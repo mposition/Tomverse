@@ -115,6 +115,13 @@ export type RunnerOptions = {
     launchCommand?: CommandLaunch;
     /** The project is a folder on another machine: its files and commands go there (remote-tools.ts), never to this computer's disk. */
     remote?: RemoteWorkspace;
+    /**
+     * A Desktop task can ask the person for environment variables the command environment withholds (a TOMVERSE_ name, a secret,
+     * token or key). The host shows the names and reason on a card at that computer and answers with a result for the model (names
+     * only); grantedEnvironment then gives the approved values to the foreground commands of this task (never a background one).
+     */
+    requestEnvironment?: (input: { names: string[]; reason: string }, signal: AbortSignal) => Promise<string>;
+    grantedEnvironment?: () => Record<string, string>;
     /** A Desktop foreground task can ask the host to run one exact SSH command. */
     taskSsh?: (input: TaskSshInput, signal: AbortSignal, toolCallId: string) => Promise<TaskSshReply>;
     /** The host confirms commands run in a sandbox it enforces: run_command's description says so. Leave it out and commands are described as not sandboxed. */
@@ -428,6 +435,7 @@ export class Runner {
             journal: options.journal,
             commandTimeoutMs: options.journal.state.limits.commandTimeoutMs,
             commandEnv: options.commandEnv,
+            grantedEnv: options.grantedEnvironment,
             launchCommand: options.launchCommand,
             ...(options.sandboxed ? { sandboxed: true } : {}),
             signal: () => this.controller.signal,
@@ -554,6 +562,23 @@ export class Runner {
         if (options.terminalRead) {
             this.tools.read_terminal = terminalReadTool({ read: options.terminalRead, signal: () => this.controller.signal,
                 assertAllowed: options.assertAllowed, redactText: options.redactText });
+        }
+        if (options.requestEnvironment && !options.journal.state.readOnly && options.taskPlan !== "plan") {
+            const ask = options.requestEnvironment;
+            let previous: Promise<unknown> = Promise.resolve();
+            this.tools.request_environment = tool({
+                description: "Ask the person to give environment variables that the command environment withholds (a TOMVERSE_ name, or one naming a secret, token or key) when a command needs them, instead of failing or asking the person to run it. The person sees the names and your reason; if approved, your later foreground run_command calls in this task have them (a background command never does). You never see the values: never print, echo or write them.",
+                inputSchema: z.object({
+                    names: z.array(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)).min(1).max(8).describe("The variable names, at most 8."),
+                    reason: z.string().trim().min(1).max(300).describe("Why the command needs them, shown to the person."),
+                }).strict(),
+                execute: (input) => {
+                    const signal = this.controller.signal;
+                    const result = previous.then(() => this.whileWaiting(() => ask(input, signal)));
+                    previous = result.catch(() => undefined);
+                    return result;
+                },
+            });
         }
         if (options.taskSsh && options.prompter && !options.journal.state.readOnly && options.taskPlan !== "plan") {
             const runSsh = options.taskSsh;

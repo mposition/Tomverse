@@ -42,6 +42,8 @@ export type ToolContext = {
     journal: Journal;
     commandTimeoutMs: number;
     commandEnv: string[];
+    /** Variables the person approved for this task on an environment card (request_environment), set over the filtered environment. */
+    grantedEnv?: () => Record<string, string>;
     launchCommand?: CommandLaunch;
     /** An explicitly trusted local verification script, resolved by the host after this exact command passed the normal gate. */
     trustedVerification?: (plan: CommandPlan, signal: AbortSignal) => Promise<CommandResult> | undefined;
@@ -178,11 +180,12 @@ export const runCommandDescription = (environment: { sandboxed?: boolean } = {})
 /** The plan the approval screen shows and the approval is bound to. */
 export const planPatchCall = (ctx: Pick<ToolContext, "workspace">, input: PatchInput) => planPatch(ctx.workspace, input.edits as PatchEdit[]);
 
-export const planCommandCall = (ctx: Pick<ToolContext, "workspace" | "commandTimeoutMs" | "commandEnv" | "background">, input: CommandToolInput): CommandPlan => {
+export const planCommandCall = (ctx: Pick<ToolContext, "workspace" | "commandTimeoutMs" | "commandEnv" | "background" | "grantedEnv">, input: CommandToolInput): CommandPlan => {
     if (input.background && !ctx.background) throw new CommandError("Background commands are not available here; run the command in the foreground.");
     const cwd = ctx.workspace.resolve(input.cwd ?? ".", "read");
     if (!existsSync(cwd.absolute) || !statSync(cwd.absolute).isDirectory()) throw new CommandError(`${cwd.relative} is not a folder.`);
-    return planCommand(input, cwd.absolute, ctx.commandTimeoutMs, ctx.commandEnv);
+    // A background command gets no granted variable: its output is read in pieces of any size, and a value split between two reads could not be kept out of them.
+    return planCommand(input, cwd.absolute, ctx.commandTimeoutMs, ctx.commandEnv, input.background ? {} : ctx.grantedEnv?.() ?? {});
 };
 
 /**
@@ -660,7 +663,7 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
                 return { status: "error", error: `The program now resolves to ${plan.file}, not the ${decision.approval.binding.program} that was approved; not run.` };
             }
             try { ctx.assertAllowed?.(); ctx.signal().throwIfAborted(); ctx.beforeCommand?.(plan, toolCallId); } catch (error) { return toolError(error); }
-            const envNames = Object.keys(commandEnv(ctx.commandEnv)).sort();
+            const envNames = Object.keys(commandEnv(ctx.commandEnv, process.env, plan.background ? {} : ctx.grantedEnv?.() ?? {})).sort();
             const approvedNames = decision.approval.binding.envNames ?? plan.envNames;
             if (envNames.length !== approvedNames.length || envNames.some((name, index) => name !== approvedNames[index])) {
                 return { status: "error", error: "The command environment changed after approval. Review the command again." };
@@ -693,7 +696,7 @@ export const createTools = (ctx: ToolContext, readOnly: boolean): ToolSet => {
                 const signal = ctx.signal();
                 signal.throwIfAborted();
                 ctx.assertAllowed?.();
-                return ctx.trustedVerification?.(plan, signal) ?? runCommand(plan, signal, ctx.onCommandOutput, ctx.commandEnv, ctx.launchCommand);
+                return ctx.trustedVerification?.(plan, signal) ?? runCommand(plan, signal, ctx.onCommandOutput, ctx.commandEnv, ctx.launchCommand, ctx.grantedEnv?.() ?? {});
             }).then((result) => {
                 const output = {
                     status: result.spawnError ? "error" : result.cancelled ? "cancelled" : result.timedOut ? "timeout" : "ok",

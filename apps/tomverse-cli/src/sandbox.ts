@@ -279,8 +279,16 @@ export const composeLaunch = (inner: CommandLaunch | undefined, outer: CommandLa
     if (!outer) return inner;
     return (file, args, context) => {
         const first = inner(file, args, context);
-        const second = outer(first.file, first.args, context ? { ...context, env: { ...context.env, ...first.env } } : context);
-        return { file: second.file, args: second.args, ...(first.env || second.env ? { env: { ...first.env, ...second.env } } : {}) };
+        let second: ReturnType<CommandLaunch>;
+        try {
+            second = outer(first.file, first.args, context ? { ...context, env: { ...context.env, ...first.env } } : context);
+        } catch (error) {
+            first.cleanup?.();
+            throw error;
+        }
+        const cleanups = [first.cleanup, second.cleanup].filter((step): step is () => void => !!step);
+        return { file: second.file, args: second.args, ...(first.env || second.env ? { env: { ...first.env, ...second.env } } : {}),
+            ...(cleanups.length ? { cleanup: () => { for (const step of cleanups) step(); } } : {}) };
     };
 };
 
