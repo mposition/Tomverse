@@ -24,6 +24,9 @@
     "remotion": "4.0.536",
     "zod": "4.5.4"
   },
+  "overrides": {
+    "ws": "^8.23.0"
+  },
   "devDependencies": {
     "@types/react": "19.1.17",
     "typescript": "6.0.3"
