@@ -7304,6 +7304,16 @@ async function handleChatPost(
                           ? { toolChoice: "none" as const }
                           : {}
                 : null;
+        // Checked again at the call itself: the continuation read and tool
+        // setup above await, and a browser that left during them must reach
+        // the failure path as a cancellation before any provider call, not
+        // after `beginProviderCall` has marked the turn as dispatched.
+        if (req.signal.aborted) {
+            throw req.signal.reason ?? new DOMException(
+                "request aborted before provider dispatch",
+                "AbortError"
+            );
+        }
         await recordDispatchStarted(dispatchRecord);
         if (hasContinuation) void recordContinuationSeedOutcome(finalContinuation.outcome);
         latency.provider();

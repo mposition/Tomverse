@@ -63,6 +63,8 @@ type World = {
   dispatchError: unknown | null;
   /** Runs just before the dispatch seam throws `dispatchError`. */
   beforeDispatchError?: () => void;
+  /** Runs during a dispatch that goes on normally, i.e. while the turn is prepared. */
+  duringDispatch?: () => void;
   /** Thrown by `streamText`, i.e. after a provider call has begun. */
   providerError: unknown | null;
   officeBehavior: "ok" | "timeout" | { throws: unknown };
@@ -312,6 +314,7 @@ async function loadRoute(): Promise<{ POST: (req: Request) => Promise<Response> 
             world.beforeDispatchError?.();
             throw world.dispatchError;
           }
+          world.duringDispatch?.();
           return realDispatch.beginInstrumentedDispatch(input);
         },
       },
@@ -466,6 +469,26 @@ test("a browser that leaves before any provider call is a cancellation, not an a
   assert.equal(world.releasedLeases, 1, "the concurrency slot is released");
   assert.equal(world.streamTextCalls, 0);
   assertNoProviderBlamed("browser left before dispatch");
+});
+
+test("a browser that leaves while the turn is prepared, with nothing thrown, is a cancellation", async () => {
+  world = freshWorld();
+  world.acquire = "grant";
+  const browser = new AbortController();
+  // Stop lands while the turn is prepared and every step still succeeds: the
+  // provider boundary itself has to notice, before any provider call.
+  world.duringDispatch = () => browser.abort();
+
+  await send(
+    { messages: [{ role: "user", content: "hello" }], modelId: "gpt-5-4-mini" },
+    {},
+    browser.signal
+  );
+
+  assert.deepEqual(world.settled, [{ outcome: "cancelled" }]);
+  assert.equal(world.releasedLeases, 1, "the concurrency slot is released");
+  assert.equal(world.streamTextCalls, 0);
+  assertNoProviderBlamed("browser left during preparation");
 });
 
 test("a retryable database error wrapped as a local failure is a 503 too", async () => {
