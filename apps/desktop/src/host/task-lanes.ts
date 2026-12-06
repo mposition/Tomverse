@@ -2,11 +2,12 @@ import { same } from "../../../tomverse-cli/src/runtime.js";
 import type { ProjectRoot } from "./project-root";
 import type { IndependentReviewCandidate } from "../independent-review-contract";
 import type { ApprovalRequest, CodeWorktree, Decision, RunStatus, Task } from "../contract";
-import type { AgentGitAction, AgentGitResult } from "../git-actions-contract";
+import type { AgentGitAction, AgentGitResult, AgentReviewRequest } from "../git-actions-contract";
 import type { LaneKind, LaneOutcome, LaneRow } from "../parallel-contract";
 import { approvalWaitExpired } from "../schedule-policy";
 import { desktopCodeNotice } from "./desktop-notice";
 import type { WorkerCommand, WorkerEvent } from "./messages";
+import { readGrantedValues } from "./env-grant";
 
 /**
  * Tasks that run next to the open one. Each lane is one task in one runtime process of its own (the runtime keeps one run per process),
@@ -29,6 +30,7 @@ export type LaneWorkspace = Pick<ApiStart, "type" | "project" | "sourceProject" 
   Pick<CliStart, "type" | "project" | "sourceProject" | "projectTrustKey">;
 type PermissionMessage = Extract<WorkerCommand, { type: "permissions" }>;
 type BrowserReply = Extract<WorkerCommand, { type: "browser-agent-result" }>["reply"];
+type ComputerReply = Extract<WorkerCommand, { type: "computer-agent-result" }>["reply"];
 
 /**
  * The source project mode covers its managed checkout. OS-account script trust belongs only to the exact selected folder.
@@ -107,12 +109,14 @@ export type LaneDeps = {
     allowAll?: () => boolean;
     /** The lane is still running and was not asked to stop: checked right before the commit, the push and the pull request. */
     active?: () => boolean }, action: AgentGitAction,
-    ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
+    ask: (request: ApprovalRequest) => Promise<Decision["action"]>, review?: AgentReviewRequest): Promise<AgentGitResult>;
   /**
    * A browser tool request of a provider CLI lane (its Desktop browser server). Answers with the reply, or null when it was dropped (the
    * lane is not the open task, or its run ended); the main process holds every check. Other lanes are refused here.
    */
   browserAgent?(lane: { key: string }, event: Extract<WorkerEvent, { type: "browser-agent" }>): Promise<BrowserReply | null>;
+  /** A screen tool request of a provider CLI lane, the same way: the open task's only, every check in the main process. */
+  computerAgent?(lane: { key: string }, event: Extract<WorkerEvent, { type: "computer-agent" }>): Promise<ComputerReply | null>;
 };
 
 /** How long a stopped task gets to end by itself before its process is killed. */
@@ -238,7 +242,8 @@ export class TaskLanes {
       if (lane.stopRequestedAt !== undefined || lane.spec.owner?.aborted) return;
       const request = event.request;
       this.addApproval(lane, request, (action, note) => {
-        try { lane.process?.postMessage({ type: "answer", runId: lane.key, decision: { id: request.id, action, ...(note ? { note } : {}) } }); }
+        const envValues = action === "once" && request.envGrant ? readGrantedValues(request.envGrant.names).values : undefined;
+        try { lane.process?.postMessage({ type: "answer", runId: lane.key, decision: { id: request.id, action, ...(note ? { note } : {}) }, ...(envValues ? { envValues } : {}) }); }
         catch { /* The runtime ended; the exit handler finishes the lane. */ }
       });
     } else if (event.type === "finished") {
@@ -247,6 +252,8 @@ export class TaskLanes {
       void this.runGit(lane, event);
     } else if (event.type === "browser-agent") {
       void this.runBrowser(lane, event);
+    } else if (event.type === "computer-agent") {
+      void this.runComputer(lane, event);
     }
     this.deps.changed();
   }
@@ -267,6 +274,17 @@ export class TaskLanes {
     catch { /* The runtime ended before the reply. */ }
   }
 
+  private async runComputer(lane: Lane, event: Extract<WorkerEvent, { type: "computer-agent" }>) {
+    let reply: ComputerReply | null = null;
+    if (this.deps.computerAgent && lane.workspace.type === "start-provider-cli" && lane.stopRequestedAt === undefined && !lane.spec.owner?.aborted) {
+      try { reply = await this.deps.computerAgent({ key: lane.key }, event); } catch { reply = null; }
+    }
+    if (lane.state !== "running") return;
+    try { lane.process?.postMessage({ type: "computer-agent-result", runId: lane.key, requestId: event.requestId,
+      reply: reply ?? { status: "error", message: "The screen is available to the open task only." } }); }
+    catch { /* The runtime ended before the reply. */ }
+  }
+
   private async runGit(lane: Lane, event: Extract<WorkerEvent, { type: "git-action" }>) {
     let result: AgentGitResult = { status: "error" };
     const cli = lane.workspace.type === "start-provider-cli";
@@ -280,7 +298,7 @@ export class TaskLanes {
         project: lane.workspace.project, ...(cli ? { canUseCliGit } : {}),
         // A lane with its own fixed mode (a schedule) runs unattended: its pushes keep the card.
         allowAll: () => !lane.spec.permission && !lane.workspace.project.remote && this.deps.permissionMessage(lane.workspace)?.mode === "allow_all",
-        active: () => lane.state === "running" && lane.stopRequestedAt === undefined && !lane.spec.owner?.aborted }, event.action, (request) => this.ask(lane, request)); }
+        active: () => lane.state === "running" && lane.stopRequestedAt === undefined && !lane.spec.owner?.aborted }, event.action, (request) => this.ask(lane, request), event.review); }
       catch { result = { status: "error" }; }
     }
     if (lane.state !== "running") return;

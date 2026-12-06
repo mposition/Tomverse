@@ -3,7 +3,7 @@ import { desktopResearchAnswerId } from "../../../../lib/desktopResearchAnswerId
 import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, nativeImage, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess, WebContentsView } from "electron";
 import { createHash, randomUUID } from "node:crypto";
-import { readCodeHistoryDisplay, writeCodeHistoryDisplay } from "./code-history-display";
+import { addTaskPull, readCodeHistoryDisplay, saveTaskPull, writeCodeHistoryDisplay } from "./code-history-display";
 import { snapshotCodeTask } from "./code-history-share";
 import { codeTaskShareManagement } from "../../../../lib/codeTaskShareContract";
 import { CODE_GITHUB_PROMPT_CONTEXT, CODE_TASK_TITLE_INPUT_LIMIT } from "../../../../lib/codeTaskTitleContract";
@@ -20,6 +20,7 @@ import { createBrowserAgentBridge } from "./browser-agent-bridge";
 import { chromeFeed, createDesktopChrome } from "./chrome-wiring";
 import type { HostCommand } from "./chrome-registration";
 import type { BrowserAgentReply } from "../../../tomverse-cli/src/browser-tools";
+import type { ComputerAgentReply } from "../../../tomverse-cli/src/computer-tools";
 import { pictureFor } from "./browser-pick-store";
 import { createDesktopComputer } from "./computer-wiring";
 import { createFixtureBackend } from "./computer-fixture-backend";
@@ -92,10 +93,11 @@ import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopProviderCliScanCopy } from "../../../../locales/desktopProviderCliScan";
 import { cliPathStillMatches, inspectCliPath, releaseArchiveName, supportsCliPath, applyCliReleaseFixture, watchVerifiedCliPath } from "./provider-cli-path";
 import { createProviderCliHost } from "./provider-cli-host";
-import { createIndependentReviews, reviewThroughApi, reviewThroughCli } from "./independent-review-host";
+import { createIndependentReviews, gateAgentGit, reviewThroughApi, reviewThroughCli } from "./independent-review-host";
 import { independentReviewDecision, type IndependentReviewCandidate } from "../independent-review-contract";
 import { desktopIndependentReviewCopy } from "../../../../locales/desktopIndependentReview";
 import { readProviderCliModels, runtimeProcessEnvironment } from "./provider-cli-exec";
+import { readGrantedValues } from "./env-grant";
 import { loginShellKind } from "./provider-cli-login";
 import { probeIsolatedClaudeAccount } from "./claude-account";
 import { probeIsolatedAcpAccount, probeIsolatedCliProtocol, probeIsolatedCodexAccount } from "./cli-protocol";
@@ -153,10 +155,11 @@ import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBra
 import { configureUpdates } from "./updates";
 import { mentionsGithub, type DesktopGithubSignIn } from "./provider-cli-github";
 import { createGitIntegration } from "./git-integration";
-import { createFixtureGhRunner, createGhRunner, ghFixtureFile, readGhStatus } from "./github-cli";
+import { createFixtureGhRunner, createGhRunner, ghFixtureFile, readGhStatus, readTaskPullWithGh } from "./github-cli";
+import { createLanePullRecorder, createTaskPullRefresher, TASK_PULL_REFRESH_MS } from "./task-pull-status";
 import { githubGitAuth } from "./plugin-github-auth";
 import { resolveProgram } from "./tool-process";
-import type { AgentGitResult } from "../git-actions-contract";
+import type { AgentGitGate, AgentGitResult, AgentReviewRequest } from "../git-actions-contract";
 import { appendTaskPage, nextTaskPage } from "./taskPaging";
 import {
   DesktopSessionRefused, readBrowserAccount, refreshBrowserSession, revokeBrowserSession, signInByDesktopEmail,
@@ -675,7 +678,8 @@ function collectCodeHistory(project: ProjectRoot | null, storageById = new Map<s
   const display = readCodeHistoryDisplay(codeHistoryDisplayFile(project));
   return rows.map((row) => {
     const item = row.unreadable ? undefined : display[row.id];
-    return item ? { ...row, title: item.title ?? row.title, pinnedAt: item.pinnedAt } : row;
+    const pullRequest = item?.pulls?.[0];
+    return item ? { ...row, title: item.title ?? row.title, pinnedAt: item.pinnedAt, ...(pullRequest ? { pullRequest } : {}) } : row;
   })
     .sort((a, b) => a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
 }
@@ -720,7 +724,7 @@ async function changeCodeHistory(input: z.infer<typeof codeHistoryAction>) {
   const previous = display[row.id];
   const title = input.action === "rename" ? cleanText(input.title, codeConnection()?.key) : previous?.title;
   const pinnedAt = input.action === "pin" ? (input.pinned ? Date.now() : undefined) : previous?.pinnedAt;
-  if (title || pinnedAt || previous?.titleRequested) display[row.id] = { ...previous, title, pinnedAt };
+  if (title || pinnedAt || previous?.titleRequested || previous?.pulls?.length) display[row.id] = { ...previous, title, pinnedAt };
   else delete display[row.id];
   writeCodeHistoryDisplay(file, display);
   state.history = state.history.map((entry) => entry.id === row.id ? { ...entry, title: title ?? row.title, pinnedAt } : entry);
@@ -1031,7 +1035,6 @@ function broadcast() {
   state.codeBrowserChrome = desktopChrome.view();
   desktopChrome.publish(() => chromeFeed({ task: state.task, busy: state.busy, approval: Boolean(state.taskApproval), agent: browserAgent.chromeControl(),
     canAsk: Boolean(projectRoot) && !signingOut && !closing }));
-  computer.host.refresh();
   state.codeTerminal = { available: terminalProjectOpen(), enabled: codeTerminalEnabled };
   state.remote = remoteHost.snapshot();
   state.remoteEnabled = remoteHost.enabled();
@@ -1399,6 +1402,7 @@ function setCodeNotifications(enabled: boolean) {
 }
 
 function notifyCodeResult(status: Task["status"]) {
+  computerComeBack();
   const window = mainWindow;
   if (!state.codeNotifications.enabled || !Notification.isSupported() || !window || window.isDestroyed() || window.isFocused() || closing || suspended) return;
   const copy = nativeCopy();
@@ -1592,6 +1596,8 @@ function clearForegroundApproval() {
 
 /** Shows the next waiting card (the open task's first, then the tasks that run next to it) when no card is on screen. */
 function pumpApprovals() {
+  // A card for the open task while Tomverse stepped aside for the agent: the window comes back so the person sees it.
+  if (computerSteppedAside && (foregroundWaiting || pending || parallel.lanes.nextApproval() || (openCodeRunKey && parallel.lanes.inlineApproval(openCodeRunKey)))) computerComeBack();
   if (shownLaneCard && !parallel.lanes.hasApproval(shownLaneCard)) {
     // The task that asked ended (stopped, crashed, timed out) while its card was on screen: the card goes with it.
     const gone = shownLaneCard;
@@ -1629,7 +1635,9 @@ function answer(decision: Decision) {
     return true;
   }
   if (!pending || !runId || pending.id !== decision.id || (decision.action === "run" && !pending.canRemember)) return false;
-  send({ type: "answer", runId, decision });
+  // An approved environment card: the values come from this process's own environment, never from the window.
+  const envValues = decision.action === "once" && pending.envGrant ? readGrantedValues(pending.envGrant.names).values : undefined;
+  send({ type: "answer", runId, decision, ...(envValues ? { envValues } : {}) });
   pending = null;
   if (inlineApprovalRun) {
     inlineApprovalRun = null;
@@ -1642,7 +1650,7 @@ function answer(decision: Decision) {
 }
 
 function stop() {
-  if (openCodeRunKey) { browserAgent.abortAll(); parallel.lanes.stop(openCodeRunKey); return; }
+  if (openCodeRunKey) { browserAgent.abortAll(); computer.host.abortAll(); parallel.lanes.stop(openCodeRunKey); return; }
   if (!runId || !worker || state.task?.status === "stopping") return;
   if (codeBrowser) codeBrowser.grant = undefined;
   browserAgent.abortAll();
@@ -1832,7 +1840,9 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
         provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, ...(fixture ? { ghFixture: ghFixtureFile(fixture.profile) } : {}),
         // The person's browser switches now (the runner gives the panel to every provider CLI); every request is checked again when it arrives.
-        ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}), ...(browserTools().chrome ? { browserChrome: true } : {}) } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
+        ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}), ...(browserTools().chrome ? { browserChrome: true } : {}) } : {}),
+        // The screen too, when the person turned it on; only the open task's requests are answered (codeAgentRun).
+        ...(!project.remote && computer.host.toolsAvailable() ? { computerUse: true } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
         ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
           historyContext: liveCliContext(history, cleanHistory) } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
@@ -1924,6 +1934,7 @@ function requestQuit() {
 }
 
 function showForegroundApproval(currentRun: string, request: ApprovalRequest) {
+  if (request.computer) computerComeBack();
   if (request.remote || request.projectWrite) {
     pending = request;
     inlineApprovalRun = currentRun;
@@ -4185,22 +4196,25 @@ const desktopChrome = createDesktopChrome({
   changed: () => { if (!closing) broadcast(); },
 });
 
+/** The live run of the open task, as the agent's browser and screen tools check every request against it. */
+function codeAgentRun() {
+  // The open provider CLI task runs in a lane of its own; its run started with the Desktop tool server when the switches were on.
+  const cli = openCodeRunKey ? parallel.lanes.task(openCodeRunKey) : null;
+  if (openCodeRunKey && cli?.liveCli) {
+    return { runId: openCodeRunKey, taskId: cli.id ?? null, running: cli.status === "running", toolsGiven: true, suspended, scope: currentCodeBrowserScope() };
+  }
+  return {
+    runId: runId && runId !== discardedRunId ? runId : null, taskId: state.task?.id ?? null,
+    running: Boolean(state.busy && state.task?.status === "running"), toolsGiven: state.task?.execution?.executionMode === "tomverse_api",
+    suspended, scope: currentCodeBrowserScope(),
+  };
+}
+
 // The agent's browser tools and the element picker; the checks that matter are in browser-agent-policy.ts.
 const browserAgent = createBrowserAgentBridge({
   enabled: () => browserTools().agent,
   webEnabled: () => browserTools().web,
-  run: () => {
-    // The open provider CLI task runs in a lane of its own; its run started with the Desktop browser server when the switch was on.
-    const cli = openCodeRunKey ? parallel.lanes.task(openCodeRunKey) : null;
-    if (openCodeRunKey && cli?.liveCli) {
-      return { runId: openCodeRunKey, taskId: cli.id ?? null, running: cli.status === "running", toolsGiven: true, suspended, scope: currentCodeBrowserScope() };
-    }
-    return {
-      runId: runId && runId !== discardedRunId ? runId : null, taskId: state.task?.id ?? null,
-      running: Boolean(state.busy && state.task?.status === "running"), toolsGiven: state.task?.execution?.executionMode === "tomverse_api",
-      suspended, scope: currentCodeBrowserScope(),
-    };
-  },
+  run: codeAgentRun,
   tab: (id) => codeBrowser?.tabs.get(id),
   tabs: () => [...(codeBrowser?.tabs ?? [])],
   open: (tab, url) => runCodeBrowser({ type: "open", tab, url }, "agent"),
@@ -4213,25 +4227,47 @@ const browserAgent = createBrowserAgentBridge({
   chrome: desktopChrome.target,
 });
 
-// The computer tools: one window the person chose for the task (computer-host.ts holds every check; the person's switch is off by default).
+// The computer tools: the screen, for the open task (computer-host.ts holds every check; the person's switch is off by default).
 let computerFixture: ComputerBackend | undefined;
+/** The Tomverse window was minimized so the agent could see and use the display under it; it comes back when the run ends. */
+let computerSteppedAside = false;
 const computer = createDesktopComputer({
   switchFile: () => join(app.getPath("userData"), "code-computer.txt"),
-  fixtureBackend: () => DESKTOP_FIXTURE_ALLOWED && !!fixture && codeConnection() === fixture && fixture.computerUse === true ? (computerFixture ??= createFixtureBackend()) : null,
+  // A test descriptor that asks for the fake screen gets it whoever is signed in, so a test never reaches the real screen.
+  fixtureBackend: () => DESKTOP_FIXTURE_ALLOWED && fixture?.computerUse === true ? (computerFixture ??= createFixtureBackend()) : null,
   shortcuts: { register: (accelerator, handler) => globalShortcut.register(accelerator, handler), unregister: (accelerator) => globalShortcut.unregister(accelerator) },
   send: (computerState) => { if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send("desktop:code-computer-state", computerState); },
-  run: () => {
-    const scope = currentCodeBrowserScope();
-    const parts = scope ? JSON.parse(scope) as unknown[] : null;
-    return {
-      runId: runId && runId !== discardedRunId ? runId : null, taskId: state.task?.id ?? null,
-      running: Boolean(state.busy && state.task?.status === "running"), apiExecution: state.task?.execution?.executionMode === "tomverse_api",
-      suspended, scope: parts ? JSON.stringify([parts[0], parts[2]]) : null,
-    };
-  },
+  run: codeAgentRun,
   reply: (replyRunId, requestId, reply) => { if (worker && runId === replyRunId) send({ type: "computer-agent-result", runId: replyRunId, requestId, reply }); },
   clean: (text) => { const key = codeConnection()?.key; return key ? cleanText(text, key) : text; },
+  stepAside: async () => {
+    const window = mainWindow;
+    // Only the real screen: the fixture's fake one has nothing under the window.
+    if (computerFixture || !window || window.isDestroyed() || window.isMinimized() || !window.isVisible()) return;
+    const primary = screen.getPrimaryDisplay().bounds;
+    const bounds = window.getBounds();
+    const overlaps = bounds.x < primary.x + primary.width && bounds.x + bounds.width > primary.x && bounds.y < primary.y + primary.height && bounds.y + bounds.height > primary.y;
+    if (!overlaps) return;
+    window.minimize();
+    computerSteppedAside = true;
+    // The minimize animation ends before the screen is looked at.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  },
+  comeBack: computerComeBack,
 });
+
+/**
+ * Brings the Tomverse window back after it stepped aside for the agent: the run ended, the person pressed the stop key, or a card
+ * needs them. `quiet`: the person took the mouse or keyboard for another program, so the window comes back without the focus.
+ */
+function computerComeBack(options?: { quiet?: boolean }) {
+  if (!computerSteppedAside) return;
+  computerSteppedAside = false;
+  const window = mainWindow;
+  if (!window || window.isDestroyed() || !window.isMinimized()) return;
+  if (options?.quiet) window.showInactive();
+  else window.restore();
+}
 
 /** The panel is the person's, in Chat, Review and Code alike: it needs no project and no Code connection, only the signed-in account (or none). */
 function currentBrowserScope() {
@@ -5215,7 +5251,58 @@ function gitTarget() {
 const pullLinker = createPullLinker({
   currentTask: () => state.task?.id ?? null,
   ready: () => taskPulls() !== null,
-  link: async (url) => { await readTaskPullCommand({ type: "read", link: { url, environment: "" } }); },
+  link: async (url) => {
+    const id = state.task?.id;
+    if (id) recordTaskPull(codeHistoryDisplayFile(), id, url);
+    await readTaskPullCommand({ type: "read", link: { url, environment: "" } });
+  },
+});
+
+const taskPullGh = () => DESKTOP_FIXTURE_ALLOWED && fixture ? createFixtureGhRunner(ghFixtureFile(fixture.profile)) : createGhRunner();
+
+/** Puts a task's newest pull request on its row, when the row is in the open project's list. */
+function showTaskPull(file: string, id: string) {
+  if (codeHistoryDisplayFile() !== file || !state.history.some((row) => row.id === id)) return;
+  const pullRequest = readCodeHistoryDisplay(file)[id]?.pulls?.[0];
+  if (!pullRequest) return;
+  state.history = state.history.map((row) => row.id === id ? { ...row, pullRequest } : row);
+  broadcast();
+}
+
+/** A pull request a task opened: kept with the task's display data (so a restart keeps it) and read with gh right away. */
+function recordTaskPull(file: string | null, id: string, url: string) {
+  if (!file) return;
+  try { if (!addTaskPull(file, id, url)) return; }
+  catch { return; }
+  showTaskPull(file, id);
+  void taskPullRefresher.refresh("linked");
+}
+
+// Every badge of the open project's list is read with this computer's gh sign-in: on a timer, when the window gets focus, and once
+// when a pull request is recorded. A pass reads only rows that are due (task-pull-status.ts), one at a time.
+const taskPullRefresher = createTaskPullRefresher({
+  rows: () => state.history.flatMap((row) => row.pullRequest && !row.unreadable ? [{ id: row.id, pull: row.pullRequest }] : []),
+  read: async (url) => {
+    const run = taskPullGh();
+    return run ? readTaskPullWithGh(run, url) : "gh-missing";
+  },
+  save: (id, pull) => {
+    const file = codeHistoryDisplayFile();
+    if (!file || closing) return;
+    try { if (saveTaskPull(file, id, pull)) showTaskPull(file, id); }
+    catch { /* The row keeps its last state. */ }
+  },
+});
+setInterval(() => { if (!closing) void taskPullRefresher.refresh("timer"); }, TASK_PULL_REFRESH_MS).unref();
+
+// A run next to the open one (a CLI task, or a scheduled one) that opens a pull request: its task's id is known at once when Desktop
+// started it, and a scheduled run's when its task is saved.
+const lanePulls = createLanePullRecorder({
+  taskOf: (lane) => {
+    const live = interactiveCodeRuns.get(lane);
+    return live?.taskId ? { task: live.taskId, file: codeHistoryDisplayFile(live.source) } : null;
+  },
+  record: (file, task, url) => recordTaskPull(file, task, url),
 });
 
 const gitIntegration = createGitIntegration({
@@ -5250,13 +5337,17 @@ const gitDrafter = createGitDrafter({
   cancel: cancelWorkerRequest,
 });
 
+/** See gateAgentGit: the review of a pull request's changes runs here before its card opens. */
+const gateGitReview = (review: AgentReviewRequest | undefined, owner: AbortSignal | undefined, active: (() => boolean) | undefined, run: (gate: AgentGitGate) => Promise<AgentGitResult>) =>
+  gateAgentGit({ reviews: independentReviews, stopped: () => closing || signingOut }, review, owner, active, run);
+
 /** An agent's commit or push request: the same approval card as the person's, answered only in the approval window. */
 async function replyToGitAction(event: Extract<WorkerEvent, { type: "git-action" }>) {
   const child = worker;
   const allowed = () => Boolean(child && worker === child && runId === event.runId && event.runId !== discardedRunId && state.busy && !closing && !signingOut);
   let result: AgentGitResult = { status: "error" };
   if (allowed()) {
-    try { result = await gitIntegration.agent(event.action, allowed); }
+    try { result = await gateGitReview(event.review, chatSession.signal, allowed, (gate) => gitIntegration.withGate(gate, () => gitIntegration.agent(event.action, allowed))); }
     catch { result = { status: "error" }; }
     if (!allowed() && result.status !== "denied") result = { status: "error" };
   }
@@ -5328,18 +5419,28 @@ const parallel = createParallelHost({
       }
     }
     refreshHistory();
+    lanePulls.saved(key, live?.owner.aborted ? null : task?.id ?? null, codeHistoryDisplayFile(live?.source ?? projectRoot));
+    // The saved task's row may carry a pull request its run opened, not read yet.
+    void taskPullRefresher.refresh("timer");
     if (!live?.owner.aborted) void generateSavedCodeTitle(task, live?.source ?? projectRoot);
   },
   pumpApprovals: () => setImmediate(pumpApprovals),
   newWindow,
-  gitAction: (lane, action, ask) => gitIntegration.agentFor(() => {
+  // A parallel API task has no interactive run record: its review is held to the signed-in session, like its end-of-run review.
+  gitAction: (lane, action, ask, review) => gateGitReview(review, interactiveCodeRuns.get(lane.key)?.owner ?? chatSession.signal, lane.active, (gate) => gitIntegration.withGate(gate, () => gitIntegration.agentFor(() => {
     try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
     catch { return null; }
-  }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active),
+  }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active, (url) => lanePulls.add(lane.key, url)))),
   // The open provider CLI task's browser server; browserAgent.run() names that task as the live run, so another lane is refused there.
   browserAgent: async (_lane, event) => {
     let answer: BrowserAgentReply | null = null;
     await finishForegroundTool(browserAgent.handle(event, (_run, _request, reply) => { answer = reply; }));
+    return answer;
+  },
+  // The open provider CLI task's screen tools; codeAgentRun() names that task as the live run, so another lane is refused there.
+  computerAgent: async (_lane, event) => {
+    let answer: ComputerAgentReply | null = null;
+    await finishForegroundTool(computer.host.handle(event, (_run, _request, reply) => { answer = reply; }));
     return answer;
   },
   schedule: {
@@ -6264,7 +6365,7 @@ function registerIpc() {
       const route = decision === "retry-api" ? "api" : decision === "retry-cli" ? "cli" : view.route;
       const copy = desktopIndependentReviewCopy[state.language ?? "en"];
       const signal = chatSession.signal;
-      const accepted = await confirmNative({ title: copy.title, message: copy.retryConsent, detail: route === "api" ? copy.apiDetail : copy.cliDetail,
+      const accepted = await confirmNative({ title: copy.title, message: view.reason === "api-again" && route === "api" ? copy.laterConsent : copy.retryConsent, detail: route === "api" ? copy.apiDetail : copy.cliDetail,
         accept: copy.retry, cancel: nativeCopy().cancel });
       if (!accepted) return true;
       if (signal.aborted || state.task !== task || state.busy || signingOut || closing) return false;
@@ -6456,7 +6557,7 @@ function createMainWindow() {
     minWidth: Math.min(630, workArea.width), minHeight: Math.min(450, workArea.height),
   });
   mainWindow = window;
-  window.on("focus", () => void checkBrowserSession());
+  window.on("focus", () => { void checkBrowserSession(); void taskPullRefresher.refresh("focus"); });
   function keepWindowOnDisplay() {
     if (window.isDestroyed() || window.isMaximized() || window.isMinimized() || window.isFullScreen()) return;
     const bounds = window.getBounds();

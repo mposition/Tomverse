@@ -12,7 +12,7 @@ import type { DesktopMcpAction, DesktopMcpReply } from "../../../../lib/desktopC
 import type { CliFixtureInput } from "./cli-fixture-input";
 import type { TerminalReadReply } from "../../../tomverse-cli/src/terminal-read";
 import type { ReviewDiff, ReviewFile, ReviewHunk, ReviewModelResult, ReviewScope } from "../review-contract";
-import type { AgentGitAction, AgentGitResult } from "../git-actions-contract";
+import type { AgentGitAction, AgentGitResult, AgentReviewRequest } from "../git-actions-contract";
 import type { PickedPicture } from "./browser-pick-store";
 import type { PermissionModeId } from "../permission-contract";
 import type { SshDelegation } from "../delegation-contract";
@@ -59,6 +59,8 @@ export type WorkerCommand =
     ghFixture?: string;
     /** The person's browser switches when the run started (every provider CLI); the main process checks every request again. */
     browserAgent?: boolean; browserWeb?: boolean; browserChrome?: boolean;
+    /** The person's screen switch when the run started; the main process checks every request again. */
+    computerUse?: boolean;
     /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
     model?: string;
     modelName?: string;
@@ -81,7 +83,8 @@ export type WorkerCommand =
   | { type: "computer-agent-result"; runId: string; requestId: string; reply: ComputerAgentReply }
   | { type: "terminal-read-result"; runId: string; requestId: string; reply: TerminalReadReply | null }
   | { type: "git-action-result"; runId: string; requestId: string; result: AgentGitResult }
-  | { type: "answer"; runId: string; decision: Decision }
+  /** envValues: set by the main process from its own environment for an approved envGrant card, never by the window. */
+  | { type: "answer"; runId: string; decision: Decision; envValues?: Record<string, string> }
   | { type: "follow-up"; runId: string; requestId: string; text: string; pictures?: PickedPicture[] }
   | { type: "queue"; runId: string; requestId: string; operation: QueueOperation }
   | { type: "stop-background"; runId: string; handle: string }
@@ -123,7 +126,7 @@ export type WorkerEvent =
   | { type: "browser-agent"; runId: string; requestId: string; request: BrowserAgentRequest }
   | { type: "computer-agent"; runId: string; requestId: string; request: ComputerAgentRequest }
   | { type: "terminal-read"; runId: string; requestId: string; terminal?: number; lines: number }
-  | { type: "git-action"; runId: string; requestId: string; action: AgentGitAction }
+  | { type: "git-action"; runId: string; requestId: string; action: AgentGitAction; review?: AgentReviewRequest }
   | { type: "approval"; runId: string; request: ApprovalRequest }
   | { type: "follow-up-queued"; runId: string; requestId: string; queued: boolean }
   | { type: "queue-result"; runId: string; requestId: string; ok: boolean }

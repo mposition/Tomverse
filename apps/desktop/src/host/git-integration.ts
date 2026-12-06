@@ -1,7 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { join, relative } from "node:path";
 import type { ApprovalRequest, Decision } from "../contract";
-import { agentGitAction, type AgentGitResult, type GitApprovalView } from "../git-actions-contract";
+import { type AgentGitGate, agentGitAction, type AgentGitResult, type GitApprovalView } from "../git-actions-contract";
 import type { PullEvidence, PullLink } from "../github-pr-contract";
 import { ApprovalLedger } from "./git-approval-ledger";
 import { readAgentGitSwitch, writeAgentGitSwitch } from "./git-agent-switch";
@@ -44,12 +45,18 @@ export function approvesWithoutCard(view: GitApprovalView) {
  * way a ticket is granted, except an agent's action Allow all approves (approvesWithoutCard). Nothing the renderer sends can grant one.
  */
 export function createGitIntegration(environment: GitIntegrationEnvironment) {
+  /** The review gate of the agent action now running (see AgentGitGate), read by both approval paths; other tasks' actions are not affected. */
+  const gate = new AsyncLocalStorage<AgentGitGate>();
+  const gateAllowsAll = (view: GitApprovalView) => {
+    const current = gate.getStore();
+    return !current || (!current.cardOnly && (!current.head || (view.kind === "publish" && view.publish?.head === current.head)));
+  };
   const ledger = new ApprovalLedger();
   const switchFile = join(environment.userData, "git-agent-actions.json");
   let waiting: { id: string; ticket: string; settle: (approved: boolean) => void } | null = null;
 
   async function request(view: GitApprovalView, ticket: string, unseen?: UnseenCheck) {
-    if (approvesWithoutCard(view) && environment.allowAll?.() === true && unseen && await unseen.safe().catch(() => false) &&
+    if (gateAllowsAll(view) && approvesWithoutCard(view) && environment.allowAll?.() === true && unseen && await unseen.safe().catch(() => false) &&
       environment.allowAll() === true) {
       unseen.holds = () => environment.allowAll?.() === true;
       return (unseen.granted = ledger.grant(ticket));
@@ -83,7 +90,7 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
    * folder, and its approval card goes to the shared queue (`ask`) under that task's name. A ticket is granted only by that card's answer, or by Allow all as approvesWithoutCard says.
    */
   async function agentFor(target: () => { folder: string; managed: boolean } | null, ask: (request: ApprovalRequest) => Promise<Decision["action"]>, value: unknown, canUseCliGit?: () => boolean,
-    allowAll?: () => boolean, active?: () => boolean): Promise<AgentGitResult> {
+    allowAll?: () => boolean, active?: () => boolean, linkPull?: (url: string) => void): Promise<AgentGitResult> {
     const selected = target();
     if (!selected) return { status: "error", code: "no-project" };
     const boundTarget = () => {
@@ -104,7 +111,7 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
       target: boundTarget, busy: () => false, ledger, canAct: canUseCliGit,
       requestApproval: async (view, ticket, unseen) => {
         if (canUseCliGit && !canUseCliGit()) return false;
-        if (approvesWithoutCard(view) && allowAll?.() === true && unseen && await unseen.safe().catch(() => false) && allowAll() === true &&
+        if (gateAllowsAll(view) && approvesWithoutCard(view) && allowAll?.() === true && unseen && await unseen.safe().catch(() => false) && allowAll() === true &&
           readAgentGitSwitch(switchFile) && boundTarget() && (!canUseCliGit || canUseCliGit())) {
           unseen.holds = () => allowAll() === true && readAgentGitSwitch(switchFile) && !!boundTarget() && (!canUseCliGit || canUseCliGit());
           return (unseen.granted = ledger.grant(ticket));
@@ -116,7 +123,8 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
       },
       hooksOff: join(environment.userData, "disabled-git-hooks"),
       gh: (): GhRunner | null => environment.fixtureProfile ? createFixtureGhRunner(ghFixtureFile(environment.fixtureProfile)) : createGhRunner(),
-      savedLinks: () => [], linkPull: async () => undefined, readPublic: async () => null,
+      // A pull request this run opened is recorded on the run's own task (its sidebar row), not on the open one.
+      savedLinks: () => [], linkPull: async (url) => linkPull?.(url), readPublic: async () => null,
       agentSwitch: { read: () => readAgentGitSwitch(switchFile), write: () => undefined },
     });
     return laneHost.agent(value, active);
@@ -125,6 +133,8 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
   return {
     handle: (value: unknown) => host.handle(value),
     agent: (value: unknown, active?: () => boolean) => host.agent(value, active),
+    /** Runs an agent's Git action under the review gate before it (cardOnly, reviewed head). */
+    withGate: <T>(value: AgentGitGate, run: () => Promise<T>) => gate.run(value, run),
     agentFor,
     switchFile,
     /** The approval window's answer. Only "once" approves: a git card cannot be remembered. True when the answer was for a Git card. */

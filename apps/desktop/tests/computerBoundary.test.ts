@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,30 +9,34 @@ const here = dirname(fileURLToPath(import.meta.url));
 const host = join(here, "..", "src", "host");
 const read = (file: string) => readFileSync(join(host, file), "utf8");
 
-test("only the open task's own run gets the window tools: parallel tasks and schedules never start with them", () => {
-  // The lanes and the schedule launcher build their own start commands; none of them names the tools.
-  for (const file of ["parallel-host.ts", "task-lanes.ts", "schedule-launch.ts", "schedule-engine.ts"]) {
-    assert.doesNotMatch(read(file), /computerUse|computerAgent|computer-agent/, file);
-  }
-  // The foreground start and resume take them from the person's switch, in one place.
+test("the screen tools reach the open task only: schedules never start with them, and a CLI lane's requests go to the one host check", () => {
+  for (const file of ["schedule-launch.ts", "schedule-engine.ts"]) assert.doesNotMatch(read(file), /computerUse|computerAgent|computer-agent/, file);
   const main = read("main.ts");
-  assert.equal((main.match(/computerUse: true/g) ?? []).length, 1);
+  // The API run and the provider CLI start both take them from the person's switch.
+  assert.equal((main.match(/computerUse: true/g) ?? []).length, 2);
   assert.match(main, /\.\.\.\(computer\.host\.toolsAvailable\(\) \? \{ computerUse: true \} : \{\}\)/);
-  // The parallel start in main.ts spells out its command without codeRunTools().
-  const lanes = main.slice(main.indexOf("parallel.submit({ kind: \"parallel\""), main.indexOf("if (parallel.lanes.folderBusy"));
-  assert.doesNotMatch(lanes, /codeRunTools|computerUse/);
-  // A request from a runtime is answered only by the host of the open task's worker.
+  assert.match(main, /\.\.\.\(!project\.remote && computer\.host\.toolsAvailable\(\) \? \{ computerUse: true \} : \{\}\)/, "never for a remote project");
+  // The host answers only the live run: the API run, or the open provider CLI task (one function for both).
+  assert.equal((main.match(/run: codeAgentRun,/g) ?? []).length, 2, "the browser and the screen read the same live run");
   assert.match(main, /if \(event\.type === "computer-agent"\) \{ void finishForegroundTool\(computer\.host\.handle\(event\)\); return; \}/);
+  assert.match(main, /computerAgent: async \(_lane, event\) => \{/);
+  // A lane answers its own process, and only a provider CLI lane that is not being stopped asks the host.
+  const lanes = read("task-lanes.ts");
+  assert.match(lanes, /lane\.workspace\.type === "start-provider-cli" && lane\.stopRequestedAt === undefined && !lane\.spec\.owner\?\.aborted/);
+  assert.match(lanes, /The screen is available to the open task only\./);
+  // The runner registers the tools only when the start command carries the switch, and not for a remote project.
+  const runner = read("runner-process.ts");
+  assert.match(runner, /const computerTools = command\.computerUse && !command\.project\.remote \? createCliComputerTools\(/);
 });
 
-test("the renderer reaches the window tools only through the typed command, and names a window only by an id the host listed", () => {
+test("the renderer reaches the screen only through the typed command, and there is no window to name", () => {
   const preload = read("preload.ts");
   assert.match(preload, /ipcRenderer\.invoke\("desktop:code-computer", command\)/);
   assert.match(read("main.ts"), /main\("desktop:code-computer", \(value\) => computer\.host\.command\(value\)\)/);
-  assert.equal(computerCommand.safeParse({ type: "select", id: "C:\Windows\System32\cmd.exe" }).success, false);
-  assert.equal(computerCommand.safeParse({ type: "select", id: "1a2b:4242" }).success, true);
-  assert.equal(computerCommand.safeParse({ type: "select", id: "1a2b:4242", cls: "x" }).success, false);
+  for (const removed of [{ type: "select", id: "1a2b:4242" }, { type: "list" }, { type: "revoke" }]) assert.equal(computerCommand.safeParse(removed).success, false, removed.type);
   assert.equal(computerCommand.safeParse({ type: "enable", enabled: true }).success, false, "the confirmation is part of the command");
+  assert.equal(computerCommand.safeParse({ type: "enable", enabled: true, confirmed: true }).success, true);
+  assert.equal(computerCommand.safeParse({ type: "give" }).success, true);
 });
 
 test("the Windows backend and its script are the only code that sends input, and no screenshot is ever written to a file", () => {
@@ -43,22 +47,13 @@ test("the Windows backend and its script are the only code that sends input, and
   // The only file it writes is the script itself, into a private temporary folder.
   assert.equal((backend.match(/writeFileSync\(/g) ?? []).length, 1);
   assert.match(backend, /writeFileSync\(script, WINDOWS_COMPUTER_SCRIPT/);
-  for (const name of ["computer-host.ts", "computer-wiring.ts", "computer-policy.ts"]) assert.doesNotMatch(read(name), /writeFile|createWriteStream|appendFile/, name);
+  for (const name of ["computer-host.ts", "computer-wiring.ts", "computer-policy.ts", "provider-cli-computer.ts"]) assert.doesNotMatch(read(name), /writeFile|createWriteStream|appendFile/, name);
 });
 
-test("the Linux backend is the only code that starts the X11 tools, writes no file, and is reached only through the platform factory", () => {
+test("Windows is the only platform with a backend: the unverified Linux one is gone", () => {
+  assert.equal(existsSync(join(host, "computer-backend-x11.ts")), false);
   const files = readdirSync(host).filter((name) => /\.ts$/.test(name));
-  assert.deepEqual(files.filter((name) => /["']xdotool["']/.test(read(name))).sort(), ["computer-backend-x11.ts"]);
-  const backend = read("computer-backend-x11.ts");
-  assert.doesNotMatch(backend, /writeFile|createWriteStream|appendFile|mkdtemp|shell:\s*true|\bexecSync\b|\bexecFile/, "no file, no shell string");
-  assert.equal((backend.match(/\bspawn\(/g) ?? []).length, 1, "one place starts a program for the backend, with an argument array");
-  assert.equal((backend.match(/\bspawnSync\(/g) ?? []).length, 1, "and one asks each tool whether it is installed");
-  assert.match(backend, /spawn\(file, args, \{ env: toolEnvironment\(\)/);
-  // Nothing but the platform factory builds it, and the factory asks for the opt-in, the session and every tool first.
-  for (const name of files.filter((entry) => entry !== "computer-platform.ts" && entry !== "computer-backend-x11.ts")) assert.doesNotMatch(read(name), /createX11Backend/, name);
+  assert.deepEqual(files.filter((name) => /["']xdotool["']/.test(read(name))), []);
   const platform = read("computer-platform.ts");
-  assert.match(platform, /env\[COMPUTER_UNVERIFIED_LINUX\] === "1"/);
-  assert.match(platform, /x11Missing\(env, probe\)\?\.length === 0 \? createX11Backend\(\{ trustCompositorOverlay: env\[COMPUTER_X11_TRUST_OVERLAY\] === "1" \}\) : null/);
-  // Ctrl+V is refused in the backend as well as in the policy.
-  assert.match(backend, /name === "v"\) return null/);
+  assert.match(platform, /platform === "win32" \? createWindowsBackend\(\) : null/);
 });

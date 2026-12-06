@@ -4,7 +4,7 @@ import { desktopCodeComputerCopy } from "../../../../locales/desktopCodeComputer
 import { useComputerState } from "./CodeComputer";
 import "./code-computer.css";
 
-/** Settings > Execution and limits: the switch for the agent's use of one desktop window. Off by default; turning it on needs the person's confirmation. */
+/** Settings > Execution and limits: the switch for the agent's use of the screen. Off by default; turning it on needs the person's confirmation. */
 export function CodeComputerSettings({ language }: { language: Language }) {
   const copy = desktopCodeComputerCopy[language];
   const [state, setState] = useComputerState();

@@ -68,14 +68,38 @@ export async function recordImageRoutingDecision(input: {
  */
 export async function linkImageRoutingDecision(input: { decisionId: string; userId: string; groupId: string }): Promise<void> {
     try {
-        await prisma.imageRoutingDecision.updateMany({
+        const linked = await prisma.imageRoutingDecision.updateMany({
             where: { id: input.decisionId, userId: input.userId, outcome: "image", groupId: null },
             data: { groupId: input.groupId },
         });
+        // Nothing matched: another person's or a lost decision, an already
+        // linked one (a retry), or a chat override. The report would only see
+        // an unlinked decision, so say which id missed.
+        if (linked.count === 0) {
+            console.warn(JSON.stringify({ event: "image_routing_decision_link_missed", decisionId: input.decisionId }));
+        }
     } catch (error) {
         // A group already linked to another decision (unique), or a lost row.
         console.warn(JSON.stringify({ event: "image_routing_decision_link_failed", error: error instanceof Error ? error.name : "unknown" }));
     }
+}
+
+/**
+ * An image decision whose turn failed before a group existed (a refused edit
+ * source, the allowance, an error), so it stays unlinked. Content-free: the
+ * decision id and the refusal code or error name only.
+ */
+export function logImageRoutingDecisionTurnFailed(input: { decisionId: string; error: unknown }): void {
+    const code = (input.error as { code?: unknown } | null)?.code;
+    console.warn(
+        JSON.stringify({
+            event: "image_routing_decision_turn_failed",
+            decisionId: input.decisionId,
+            reason: typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code)
+                ? code
+                : input.error instanceof Error ? input.error.name : "unknown",
+        })
+    );
 }
 
 /**

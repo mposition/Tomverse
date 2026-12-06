@@ -13,7 +13,7 @@ import type {
   ChatTurnInput, ChatTurnProgress, ChatTurnResult, ChatUnlockImportedInput, ChatUnlockImportedResult, DesktopTextProduct, ReviewAnalysisRequest, ReviewCapability, ReviewTurnInput, ReviewTurnProgress, ReviewTurnResult, SaveArtifactInput,
 } from "./chat-contract";
 import type { ImageBytes, ImageCapability, ImageGenerationResult, ImageGroup, ImageHistory, ImageRequest, ImageModelSuggestion } from "./images-contract";
-import type { PullEvidence, taskPullCommand } from "./github-pr-contract";
+import type { PullEvidence, TaskPull, taskPullCommand } from "./github-pr-contract";
 import type { GitApprovalView, GitCommand, GitResultMap } from "./git-actions-contract";
 import type { DictationClip, DictationReply } from "./dictation-contract";
 import type { VoiceConversationCapability, VoiceReply, VoiceRequestInput, VoiceStreamEvent } from "./voice-contract";
@@ -401,8 +401,11 @@ export type UpdateState = {
   stage: "unavailable" | "idle" | "checking" | "downloading" | "ready" | "installing" | "failed";
   detail?: DesktopDetail;
 };
-/** `pull`: the last known state of the newest GitHub pull request linked to the task, for its sidebar row. */
-export type TaskSummary = { id: string; title: string; status: string; unreadable?: true; pinnedAt?: number; pull?: PullEvidence["state"] };
+/**
+ * `pull`: the last known state of the newest GitHub pull request linked to the task (the Git dialog's evidence), for its sidebar row.
+ * `pullRequest`: the newest pull request the task itself opened, with its GitHub state as gh last read it.
+ */
+export type TaskSummary = { id: string; title: string; status: string; unreadable?: true; pinnedAt?: number; pull?: PullEvidence["state"]; pullRequest?: TaskPull };
 export type AccountState = ({ stage: "unavailable" | "idle" | "waiting" | "restoring" | "signing-out" | "failed" | "expired" }
   | { stage: "connected"; label: string; storage: "device" | "session"; draftNamespace: string }) & { detail?: DesktopDetail };
 /**
@@ -558,13 +561,20 @@ export type ApprovalRequest = {
   command?: { mode: string; file: string; args: string[]; cwd: string; display: string; env: string[]; timeoutMs: number; background?: boolean };
   /** A public web page the task asks to read: the address, and the site the approval is for. */
   web?: { url: string; host: string };
+  /**
+   * Environment variables the task asks for, withheld from its commands (a TOMVERSE_ name, a secret, token or key): the names and the
+   * task's reason, never a value. Approved at this computer only; the values reach the commands of the rest of that turn.
+   */
+  envGrant?: { names: string[]; reason: string };
+  /** The command runs on this computer outside the CLI's own sandbox (host-command.ts); the card says so. */
+  outsideSandbox?: true;
   /** A provider CLI that reads without asking is about to start in a project holding credential files: the CLI and those files. */
   credentialStart?: { cli: string; paths: string[]; more: number };
   /** A web search through Tomverse, charged to the account: the queries it would send. */
   webSearch?: { queries: string[] };
   /** A click or typing in the local browser tab: the site, the page, the element and the text the agent would type. */
   browser?: { action: "click" | "type"; origin: string; url: string; selector: string; text?: string; clear?: boolean; submit?: boolean };
-  /** A click, typing, key or scroll in the one desktop window the person chose for the task. */
+  /** A click, typing, key or scroll on the screen (`window` is the screen; kept for the remembered-answer binding). */
   computer?: { action: "click" | "type" | "key" | "scroll"; window: { title: string; app: string }; x?: number; y?: number; button?: "left" | "right"; double?: boolean;
     text?: string; key?: string; dx?: number; dy?: number };
   /** A call of a tool of an MCP server on this computer: which server and tool, where the server is defined, and the arguments. */

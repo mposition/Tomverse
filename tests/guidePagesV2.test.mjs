@@ -227,6 +227,15 @@ test("English file demo reports the venue as not yet announced, as the notice sa
   assert.ok(!JSON.stringify(guidesUiCopy.en).includes("ndecided"));
 });
 
+test("each example answer card is tagged as an editorial example beside the model name", () => {
+  for (const locale of SEO_LOCALES) {
+    assert.ok(guidesUiCopy[locale].facts.example.trim(), `${locale}: missing example tag`);
+  }
+  assert.equal(guidesUiCopy.en.facts.example, "Editorial example");
+  const visuals = read("components/marketing/v2/guides/GuideVisuals.tsx");
+  assert.match(visuals, /\{model\.name\}\s*<span className="tag" data-testid="guide-example-tag">\{facts\.example\}<\/span>\s*<\/header>/);
+});
+
 test("guide tab names match the footer's guide list", () => {
   const chrome = read("components/marketing/MarketingChrome.tsx");
   for (const locale of SEO_LOCALES) {
@@ -361,4 +370,23 @@ test("the Review workspace keeps the per-provider hint visible in the phone chip
   });
   assert.ok(display.length > 0, "a phone rule exists");
   assert.ok(display.every((value) => value !== "none"), `display ${display}`);
+});
+
+test("on phones the hero actions sit above the lead so the consent bar cannot cover them", () => {
+  // At 320px the lead pushed both hero actions under the fixed consent bar.
+  const phone = {};
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*639px/.test(at.params)) return;
+    at.walkRules((rule) => {
+      phone[rule.selector] = Object.fromEntries(rule.nodes.filter((node) => node.type === "decl").map((node) => [node.prop, node.value]));
+    });
+  });
+  assert.equal(phone[".tv-page .gd-hero .gd-copy"]?.display, "flex");
+  assert.equal(phone[".tv-page .gd-hero .gd-copy"]?.["flex-direction"], "column");
+  const order = (selector) => Number(phone[`.tv-page .gd-hero .gd-copy ${selector}`]?.order);
+  assert.ok(order(".hero-actions") < order(".lead"), "actions come before the lead");
+  assert.ok(order(".lead") <= order(".gd-motion-toggle"), "the motion toggle stays after the lead");
+  // The DOM keeps the title before the actions, so they follow the title visually too.
+  const page = read("components/marketing/v2/guides/GuidePage.tsx");
+  assert.ok(page.indexOf('id="guide-title"') < page.indexOf('testId="marketing-info-intro-cta"'));
 });

@@ -67,7 +67,7 @@ const COPY: Record<Lang, Record<Country, { desktop: string[]; phone: string[]; a
   ko: {
     DE: {
       desktop: ["동의하면 기능 사용·유입 경로 통계를 수집해 Tomverse를 개선합니다.", "프롬프트, 응답, 파일명 및 파일 내용"],
-      phone: ["동의하면 사용 통계를 수집합니다.", "프롬프트·응답·파일명·파일 내용은 제외합니다."],
+      phone: ["동의하면 사용·유입 경로 통계를 수집합니다.", "프롬프트·응답·파일명·파일 내용은 제외합니다."],
       accept: "사용 통계 허용",
     },
     AU: {

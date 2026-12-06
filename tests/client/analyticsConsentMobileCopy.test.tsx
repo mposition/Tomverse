@@ -12,3 +12,10 @@ test("Korean mobile consent copy names prompts, responses, filenames and file co
     }
   }
 });
+
+// The desktop body says traffic-source statistics are collected; the phone
+// sentence beside the same Allow button must say so too.
+test("Korean mobile consent copy names traffic-source statistics like the desktop body", () => {
+  assert.ok(consentCopy.ko.body.includes("유입 경로"));
+  assert.ok(consentCopy.ko.mobileBody.includes("유입 경로"), consentCopy.ko.mobileBody);
+});

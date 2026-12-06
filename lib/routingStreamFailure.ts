@@ -38,6 +38,7 @@ import {
   type ProviderFailureCategory,
 } from "@/lib/providerErrorClassification";
 import type { ProviderRefusal } from "@/lib/routingFallbackPolicy";
+import { toolLoopRefusal } from "@/lib/toolLoopRefusal";
 import type {
   RoutingAttemptErrorClass,
   RoutingAttemptOutcome,
@@ -100,7 +101,7 @@ export type StreamFailureClassification = {
     RoutingAttemptOutcome,
     "failed_pre_token" | "failed_post_token" | "cancelled"
   >;
-  failureLayer: Extract<RoutingFailureLayer, "provider" | "stream">;
+  failureLayer: Extract<RoutingFailureLayer, "provider" | "stream" | "billing">;
   /**
    * A provider answer §7 refuses to route around, or null.
    *
@@ -298,6 +299,21 @@ export const classifyStreamFailure = (
       providerRefusal: null,
       errorClass: "client_gone",
       reason: "The client stopped accepting the response.",
+    };
+  }
+
+  // A tool-loop budget guard refused the next call before sending it
+  // (lib/toolLoopRefusal.ts). Ours, and the reservation's: not the provider's,
+  // and not a reason to try another model, which the same guard would refuse.
+  if (toolLoopRefusal(error)) {
+    const refused = visibleTokenEmitted ? "failed_post_token" : "failed_pre_token";
+    return {
+      outcome: refused,
+      observedOutcome: refused,
+      failureLayer: "billing",
+      providerRefusal: null,
+      errorClass: "request_failed",
+      reason: "A tool-loop budget guard refused the next call before it was sent.",
     };
   }
 

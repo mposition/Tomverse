@@ -19,7 +19,11 @@ import { chatErrorResponse } from "@/lib/chatSecurity";
 import { startChatImageTurn } from "@/lib/chatImageTurn";
 import { readChatImageTurnAnswer } from "@/lib/chatImageTurnRead";
 import { processImageGenerationGroup } from "@/lib/imageGenerationService";
-import { IMAGE_ROUTING_DECISION_ID_PATTERN, linkImageRoutingDecision } from "@/lib/imageRoutingDecisions";
+import {
+  IMAGE_ROUTING_DECISION_ID_PATTERN,
+  linkImageRoutingDecision,
+  logImageRoutingDecisionTurnFailed,
+} from "@/lib/imageRoutingDecisions";
 
 // POST /api/conversations/[conversationId]/image-turn -- answers a saved
 // Tomverse Chat question with an image in the same conversation, instead of
@@ -101,6 +105,7 @@ export async function GET(req: Request, { params }: Params) {
 }
 
 export async function POST(req: Request, { params }: Params) {
+  let routingDecisionId: string | undefined;
   try {
     const authentication = await resolveChatRouteSession(req);
     if (authentication.response) return authentication.response;
@@ -117,6 +122,7 @@ export async function POST(req: Request, { params }: Params) {
     // Room for a follow-up prompt of 4,000 characters in any script.
     const body = await readLimitedJson(req, 16 * 1024, imageTurnSchema);
     const { conversationId } = await params;
+    routingDecisionId = body.routingDecisionId;
 
     const turn = await startChatImageTurn({
       userId,
@@ -155,6 +161,9 @@ export async function POST(req: Request, { params }: Params) {
       { status: 202 }
     );
   } catch (error) {
+    // The decision stays unlinked; say why, so the routing report's linkage
+    // gap reads as refusals rather than lost writes.
+    if (routingDecisionId) logImageRoutingDecisionTurnFailed({ decisionId: routingDecisionId, error });
     const chatResponse = chatErrorResponse(error);
     if (chatResponse) return chatResponse;
     const securityResponse = apiSecurityResponse(error);

@@ -5,7 +5,7 @@ import { BrowserWindow, ipcMain, Notification } from "electron";
 import type { Language } from "../../../../lib/language";
 import { desktopParallelCopy } from "../../../../locales/desktopParallel";
 import type { ApprovalRequest, Decision, RunStatus, Task } from "../contract";
-import type { AgentGitAction, AgentGitResult } from "../git-actions-contract";
+import type { AgentGitAction, AgentGitResult, AgentReviewRequest } from "../git-actions-contract";
 import {
   PARALLEL_DEFAULT_LIMIT, PARALLEL_MAX_LIMIT, parallelCommand, scheduleCommand,
   type LaneRow, type ParallelView, type ScheduleItem, type TaskWindowView, type ScheduleResult, type ScheduleRun, type ScheduleView,
@@ -39,9 +39,12 @@ export type ParallelEnv = {
   pumpApprovals(): void;
   newWindow(options: Electron.BrowserWindowConstructorOptions): BrowserWindow;
   gitAction(lane: { key: string; folder: string; title: string; isolated: boolean; project: LaneSpec["start"]["project"]; canUseCliGit?: () => boolean;
-    allowAll?: () => boolean; active?: () => boolean }, action: AgentGitAction, ask: (request: ApprovalRequest) => Promise<Decision["action"]>): Promise<AgentGitResult>;
+    allowAll?: () => boolean; active?: () => boolean }, action: AgentGitAction, ask: (request: ApprovalRequest) => Promise<Decision["action"]>,
+    review?: AgentReviewRequest): Promise<AgentGitResult>;
   /** A browser tool request of a provider CLI lane; the open task's only (see TaskLanes). */
   browserAgent?: LaneDeps["browserAgent"];
+  /** A screen tool request of a provider CLI lane; the open task's only. */
+  computerAgent?: LaneDeps["computerAgent"];
   schedule: {
     openProject(): string | null;
     gitProject(): boolean;
@@ -106,6 +109,7 @@ export function createParallelHost(env: ParallelEnv) {
     settled: (result) => { env.taskSaved(result.task, result.key, result.independentReview); engine.settled(result); },
     gitAction: env.gitAction,
     browserAgent: env.browserAgent,
+    computerAgent: env.computerAgent,
   });
 
   const engine: ScheduleEngine = new ScheduleEngine({

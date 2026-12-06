@@ -708,7 +708,9 @@ test("a cancelled or unreported multi-call turn settles on the input it sent", a
     const mcp = readFileSync(new URL("../lib/mcpConnectorChatTool.ts", import.meta.url), "utf8");
     assert.match(mcp, /observedInputTokens: \(\) => cumulativeInput,/);
     // The MCP loop counts a call as sent only once it passed both limits.
-    assert.ok(mcp.indexOf("cumulativeInput = nextInput;") > mcp.indexOf("throw new McpConnectorError(\"model_output_limit\")"));
+    const outputLimit = mcp.indexOf("new McpConnectorError(\"model_output_limit\")");
+    assert.ok(outputLimit > 0);
+    assert.ok(mcp.indexOf("cumulativeInput = nextInput;") > outputLimit);
 });
 
 test("the installed SDK reports usage as the sum of all steps", () => {

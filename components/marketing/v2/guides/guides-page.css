@@ -44,6 +44,7 @@
 .tv-page .gd-row > header h2 { font-size: clamp(1.625rem, 2.8vw, 2.375rem); font-weight: 900; letter-spacing: -.04em; line-height: 1.2; margin-top: 16px; overflow-wrap: anywhere; }
 .tv-page .gd-out header { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: .9375rem; margin-bottom: 12px; }
 .tv-page .gd-out header img { width: 28px; height: 28px; border-radius: 8px; background: #fff; padding: 4px; }
+.tv-page .gd-out header .tag { margin-left: auto; font: 600 .6875rem/1 var(--font-mono); color: var(--ink-2); padding: 5px 7px; border: 1px solid currentColor; border-radius: 6px; white-space: nowrap; }
 
 /* Row text */
 .tv-page .gd-body > p.eyebrow { font: 600 .8125rem/1 var(--font-mono); color: var(--brand-hi); }
@@ -94,6 +95,13 @@
   .tv-page .gd-hero h1, .tv-page .gd-top:not(.solo) h1 { font-size: clamp(1.875rem, 9.5vw, 2.5rem); }
   .tv-page .gd-hero .lead { font-size: 1rem; line-height: 1.7; margin-top: 16px; }
   .tv-page .gd-hero .hero-actions { margin-top: 22px; }
+  /* The lead runs to many lines at 320px and pushed both actions under the fixed consent
+     bar: on a phone the actions follow the title and the lead comes after them. */
+  .tv-page .gd-hero .gd-copy { display: flex; flex-direction: column; align-items: flex-start; }
+  .tv-page .gd-hero .gd-copy > * { max-width: 100%; }
+  .tv-page .gd-hero .gd-copy .hero-actions { order: 1; }
+  .tv-page .gd-hero .gd-copy .lead { order: 2; }
+  .tv-page .gd-hero .gd-copy .gd-motion-toggle { order: 3; }
   /* Four guide links would take one line each at 320px and push the title off screen:
      one horizontally scrolling chip row that bleeds to the screen edges instead. */
   .tv-page .gd-tabs { flex-wrap: nowrap; overflow-x: auto; margin: -4px -16px 14px; padding: 4px 16px; scroll-padding-inline: 16px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }

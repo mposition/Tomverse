@@ -136,6 +136,9 @@ test("on a phone the effective date sits above the title, clear of the consent b
   assert.equal(phone[".tv-page.tv-policy .legal-hero .wrap"]?.["flex-direction"], "column");
   // Everything but the crumb, tabs and date line moves after them.
   assert.equal(phone[".tv-page.tv-policy .legal-hero .wrap > :not(.crumb, .pol-tabs, .legal-meta)"]?.order, "1");
+  // The document tabs keep a 44px touch target at phone widths.
+  assert.equal(phone[".tv-page.tv-policy .pol-tabs a"]?.["min-height"], "44px");
+  assert.equal(phone[".tv-page.tv-policy .pol-tabs a"]?.display, "inline-flex");
   const frame = source("components/marketing/v2/policy/LegalDocumentPage.tsx");
   assert.match(frame, /<div className="legal-meta">\s*\{date \? <span className="live"/);
 });

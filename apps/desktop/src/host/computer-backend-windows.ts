@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ActOutcome, BackendAction, ComputerBackend, RawWindow, WindowGone, WindowImage, WindowRef, WindowStatus } from "./computer-backend";
+import type { ActOutcome, BackendAction, ComputerBackend, ScreenImage, ScreenWindow } from "./computer-backend";
 import { WINDOWS_COMPUTER_SCRIPT } from "./computer-win-script";
 
 /**
@@ -19,13 +19,6 @@ type Pending = { resolve: (value: Record<string, unknown>) => void; reject: (err
 
 /** JSON with every non-ASCII character as an escape, so no console code page can change what is typed or read. */
 const asciiJson = (value: unknown) => JSON.stringify(value).replace(/[\u007f-\uffff]/g, (char) => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
-
-export function parseWindowId(id: string): { hwnd: string; pid: number } {
-  const match = /^([0-9a-f]{1,16}):([0-9]{1,10})$/.exec(id);
-  if (!match) throw new Error("Not a window id.");
-  return { hwnd: match[1]!, pid: Number(match[2]) };
-}
-const ref = (window: WindowRef) => ({ ...parseWindowId(window.id), cls: window.cls });
 
 /** `args` replaces the PowerShell arguments; only a test that runs a stand-in program sets it. */
 export function createWindowsBackend(options: { powershell?: string; args?: string[] } = {}): ComputerBackend {
@@ -109,49 +102,37 @@ export function createWindowsBackend(options: { powershell?: string; args?: stri
         proc.stdin.write(asciiJson({ id, op, ...payload }) + "\n");
       });
     } finally { signal?.removeEventListener("abort", onAbort); }
-    if (answer.ok !== true) throw new Error(String(answer.error ?? "The window request failed.").slice(0, 300));
+    if (answer.ok !== true) throw new Error(String(answer.error ?? "The screen request failed.").slice(0, 300));
     return answer;
   }
 
-  const status = (value: Record<string, unknown>): WindowStatus => ({
-    gone: false, title: String(value.title ?? ""), app: String(value.app ?? ""), minimized: value.minimized === true, foreground: value.foreground === true,
-    covered: value.covered === true, foregroundPid: Number(value.fgPid ?? 0), width: Number(value.w ?? 0), height: Number(value.h ?? 0),
-  });
+  const windowOf = (value: Record<string, unknown>, prefix: string): ScreenWindow | null => typeof value[prefix + "Pid"] === "number"
+    ? { app: String(value[prefix + "App"] ?? ""), cls: String(value[prefix + "Cls"] ?? ""), pid: Number(value[prefix + "Pid"]) } : null;
 
   return {
-    async list() {
-      const answer = await call("list");
-      const rows = Array.isArray(answer.windows) ? answer.windows as Array<Record<string, unknown>> : [];
-      return rows.map((row): RawWindow => ({ id: `${String(row.hwnd)}:${Number(row.pid)}`, pid: Number(row.pid), cls: String(row.cls ?? ""), title: String(row.title ?? ""), app: String(row.app ?? "") }));
-    },
-    async info(window): Promise<WindowStatus | WindowGone> {
-      const answer = await call("info", ref(window));
-      return answer.gone === true ? { gone: true } : status(answer);
-    },
-    async capture(window, maxEdge) {
-      const answer = await call("capture", { ...ref(window), maxEdge }, 25_000);
-      if (answer.gone === true) return { gone: true as const };
-      const current = status(answer);
-      if (typeof answer.base64 !== "string" || current.minimized) return { status: current };
-      const image: WindowImage = { mediaType: answer.mediaType === "image/jpeg" ? "image/jpeg" : "image/png", base64: answer.base64,
+    async capture(maxEdge) {
+      const answer = await call("capture", { maxEdge }, 25_000);
+      if (typeof answer.base64 !== "string") throw new Error("The screen could not be captured.");
+      const image: ScreenImage = { mediaType: answer.mediaType === "image/jpeg" ? "image/jpeg" : "image/png", base64: answer.base64,
         imageWidth: Number(answer.imageW), imageHeight: Number(answer.imageH), width: Number(answer.physW), height: Number(answer.physH) };
-      return { status: current, image };
+      // Without the list of what is on the screen the picture cannot be checked, so it is not returned.
+      if (!Array.isArray(answer.shown)) throw new Error("The screen could not be checked.");
+      const shown = (answer.shown as unknown[]).map((entry) => entry && typeof entry === "object" ? windowOf(entry as Record<string, unknown>, "") : null);
+      const after = windowOf(answer, "fg2");
+      return { image, foreground: windowOf(answer, "fg"), shown: [...shown.filter((entry): entry is ScreenWindow => !!entry), ...(after ? [after] : [])] };
     },
-    async act(window, size, action: BackendAction, handBackFrom, signal?: AbortSignal): Promise<ActOutcome> {
-      const answer = await call("act", { ...ref(window), w: size.width, h: size.height, allowPid: handBackFrom, ...action }, CALL_TIMEOUT_MS, signal);
+    async act(size, action: BackendAction, deny, signal?: AbortSignal): Promise<ActOutcome> {
+      const answer = await call("act", { w: size.width, h: size.height, deny, ...action }, CALL_TIMEOUT_MS, signal);
+      const window = windowOf(answer, "win");
       return { performed: answer.performed === true, ...(typeof answer.reason === "string" ? { reason: answer.reason } : {}),
         ...(typeof answer.typed === "number" ? { typed: answer.typed } : {}),
         ...(typeof answer.done === "number" && typeof answer.of === "number" ? { delivered: answer.done, planned: answer.of } : {}),
-        ...(typeof answer.sentTick === "number" ? { sentTick: answer.sentTick } : {}) };
-    },
-    async bringToFront(window) {
-      const answer = await call("front", ref(window));
-      return answer.foreground === true;
+        ...(window ? { window } : {}), ...(typeof answer.sentTick === "number" ? { sentTick: answer.sentTick } : {}) };
     },
     async lastInput() {
       const answer = await call("idle");
       return { idleMs: Number(answer.idleMs ?? 0), inputTick: typeof answer.inputTick === "number" ? answer.inputTick : Number.NaN };
     },
-    dispose() { stop("The window tools were turned off."); },
+    dispose() { stop("Screen control was turned off."); },
   };
 }
