@@ -19,7 +19,7 @@ test.beforeEach(t => {
   }
 });
 
-test("Cohere is available by default and uses native v2, explicit thinking disabled and the existing output cap", async t => {
+test("Cohere is available by default and uses native v2, no thinking override and the existing output cap", async t => {
   let calls = 0;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     calls++;
@@ -27,7 +27,8 @@ test("Cohere is available by default and uses native v2, explicit thinking disab
     const body = JSON.parse(init.body);
     assert.equal(body.model, model.apiModel);
     assert.equal(body.max_tokens, 128);
-    assert.deepEqual(body.thinking, { type: "disabled" });
+    // Command A+ refuses `thinking: {type: "disabled"}` with HTTP 400.
+    assert.equal(body.thinking, undefined);
     assert.equal(body.strict_tools, undefined);
     return Response.json(reply());
   });
