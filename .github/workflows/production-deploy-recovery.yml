@@ -30,9 +30,10 @@ cache-mode: read
 # the production environment, stored in the production-deploy-recovery
 # environment (main only), not as a repository secret.
 #
-# Most pushes cost a few minutes: when no Dependabot run fails, the job stops
-# once Dependabot's runs have finished. Only a failed one makes it wait for the
-# commit's slower lanes (DB integration, CodeQL).
+# The job waits as long as the commit's slowest lane (DB integration, CodeQL),
+# polling every 30 s: Railway waits for every run too, and a Dependabot run
+# created late can still skip the deployment until the last one finishes. A
+# failing lane of our own ends the wait early.
 #
 # The job uses continue-on-error for the reason deployed-commit-drift.yml
 # gives: this run is itself on the commit, and a red run would skip the very

@@ -166,11 +166,21 @@ test("an unreadable deployment list with a token reports rather than deploys", (
   assert.deepEqual(decide({ deployments: null }), { action: "report", reason: "deployments_unreadable", services: [] });
 });
 
-test("polling stops early when Dependabot did not fail, and waits for our lanes when it did", () => {
+test("polling waits for every run unless one of our own lanes failed", () => {
   const settleMs = 240_000;
   const clean = classifyCommitRuns([run("CodeQL", { status: "in_progress", conclusion: null }), dependabot("terser")]);
   assert.equal(shouldKeepWaiting(clean, { elapsedMs: 10_000, settleMs }), true, "too early to know");
-  assert.equal(shouldKeepWaiting(clean, { elapsedMs: 300_000, settleMs }), false, "clean commit: stop");
+  // A Dependabot run can be created late and still skip the deployment
+  // while any run is going, so a clean commit waits for its slowest lane.
+  assert.equal(shouldKeepWaiting(clean, { elapsedMs: 300_000, settleMs }), true, "own lane still going");
+  const finished = classifyCommitRuns([run("CodeQL"), dependabot("terser")]);
+  assert.equal(shouldKeepWaiting(finished, { elapsedMs: 300_000, settleMs }), false, "clean commit, all done: stop");
+  const ownFailedNoBot = classifyCommitRuns([run("CodeQL", { conclusion: "failure" }), run("E2E", { status: "in_progress", conclusion: null })]);
+  assert.equal(shouldKeepWaiting(ownFailedNoBot, { elapsedMs: 300_000, settleMs }), false, "our lane decided the skip");
+  // At the time limit, an own lane still going with no Dependabot run yet is reported, not dropped.
+  const lateBot = decide({ classified: classifyCommitRuns([run("CodeQL", { status: "in_progress", conclusion: null })]) });
+  assert.equal(lateBot.action, "report");
+  assert.equal(lateBot.reason, "dependabot_still_pending");
   const pendingBot = classifyCommitRuns([dependabot("glob", { status: "in_progress", conclusion: null })]);
   assert.equal(shouldKeepWaiting(pendingBot, { elapsedMs: 300_000, settleMs }), true);
   const failedWaiting = classifyCommitRuns([...releaseRuns, run("E2E", { status: "queued", conclusion: null })]);

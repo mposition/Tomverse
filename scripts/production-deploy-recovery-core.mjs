@@ -94,14 +94,20 @@ export const classifyCommitRuns = (runs = [], { selfRunId, totalCount, listChang
  *
  * Dependabot's runs start some seconds after the push, so a reading taken
  * before `settleMs` may simply not contain them yet. After that:
- *   - no Dependabot run failed and none is running: nothing to recover, stop;
+ *   - no Dependabot run failed: wait while any run is still going. Railway
+ *     waits for every run on the commit, and a Dependabot run can be created
+ *     late, after the first readings; it can still fail and skip the
+ *     deployment until the last run finishes. A failing lane of our own
+ *     already decides the skip, so that stops the wait;
  *   - a Dependabot run failed: wait for every other run to finish, because a
  *     recovery decision needs the commit's own lanes to be complete.
  */
 export const shouldKeepWaiting = (classified, { elapsedMs, settleMs }) => {
   if (elapsedMs < settleMs) return true;
-  // Before any Dependabot failure, only Dependabot's runs can change the answer.
-  if (classified.failedDependabot.length === 0) return classified.pendingDependabot.length > 0;
+  if (classified.failedDependabot.length === 0) {
+    if (classified.failedOther.length > 0) return false;
+    return classified.pendingDependabot.length > 0 || classified.pendingOther.length > 0;
+  }
   // After one, the skip has happened and only our own runs decide recovery.
   if (classified.failedOther.length > 0) return false;
   return classified.pendingOther.length > 0;
@@ -162,11 +168,13 @@ export const decideRecovery = ({ classified, mainHeadSha, sha, deployments, enab
   // failed, so nothing is deployed on it.
   if (classified.incomplete) return { action: "report", reason: "runs_unreadable", services: [] };
   if (classified.failedDependabot.length === 0) {
-    // A Dependabot run still going at the time limit may yet fail and skip
-    // the deployment after this job has gone, so a person hears about it.
+    // Any run still going at the time limit leaves the deployment undecided:
+    // a Dependabot run (one already going, or one created later) may yet
+    // fail and skip it after this job has gone, so a person hears about it.
     // A failing lane of our own already decides the skip, so only a commit
     // whose own runs have not failed is worth a message.
-    if (classified.pendingDependabot.length > 0 && classified.failedOther.length === 0) {
+    const anyPending = classified.pendingDependabot.length > 0 || classified.pendingOther.length > 0;
+    if (anyPending && classified.failedOther.length === 0) {
       return { action: "report", reason: "dependabot_still_pending", services: [] };
     }
     return { action: "none", reason: "no_dependabot_failure", services: [] };
@@ -257,7 +265,7 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
       );
     } else if (decision.reason === "dependabot_still_pending") {
       lines.push(
-        `:large_orange_circle: Dependabot runs on ${shortSha} were still going at this job's time limit: ${shortList(classified.pendingDependabot)}. If one fails, Railway skips the Tomverse web deployment and nothing re-checks it. Look at the Tomverse service, and press Deploy Latest Commit only if its row is SKIPPED, no Dependabot run is still going, and every other run on the commit has finished and passed.${classified.pendingOther.length ? ` Not finished yet, so not passed: ${shortList(classified.pendingOther)}.` : ""}`
+        `:large_orange_circle: Runs on ${shortSha} were still going at this job's time limit${classified.pendingDependabot.length ? ` (Dependabot: ${shortList(classified.pendingDependabot)})` : ""}. If a Dependabot run on it fails before they finish, Railway skips the Tomverse web deployment and nothing re-checks it. Look at the Tomverse service, and press Deploy Latest Commit only if its row is SKIPPED, no Dependabot run is still going, and every other run on the commit has finished and passed.${classified.pendingOther.length ? ` Not finished yet, so not passed: ${shortList(classified.pendingOther)}.` : ""}`
       );
     } else if (decision.reason === "runs_still_pending") {
       // Only our own runs can turn into a pass; a Dependabot run still going is
