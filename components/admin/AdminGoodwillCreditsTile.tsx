@@ -34,14 +34,25 @@ const fieldClass =
 
 const CONFIRM_TEXT = "GRANT CREDITS";
 
+/** The account's recent grants, or null when they could not be read. */
+const fetchGrants = (userId: string): Promise<GoodwillGrant[] | null> =>
+  adminFetch(`/api/admin/users/${encodeURIComponent(userId)}/goodwill-credits`, {
+    cache: "no-store",
+  })
+    .then((response) => response.json())
+    .then((data: { grants?: GoodwillGrant[] } | null) => data?.grants ?? null)
+    .catch(() => null);
+
 /**
  * The goodwill grant form and the account's grant history
  * (docs/policy/goodwill-credit-grants.md).
  *
- * The request key is made once per intended grant and kept across retries, so
- * a second click or a retry after a dropped response replays the first grant
- * instead of writing another. It changes only after a grant succeeds or the
- * operator changes what they are granting.
+ * The request key is made once per intended grant and kept across retries and
+ * edits, so a second click or a retry after a dropped response replays the
+ * first grant instead of writing another. An edited retry of a grant that did
+ * land is refused by the server as a payload mismatch rather than granted
+ * twice. The key changes only once the operator has seen the outcome: after a
+ * success, a replay or that mismatch.
  */
 export function AdminGoodwillCreditsTile({
   userId,
@@ -71,27 +82,26 @@ export function AdminGoodwillCreditsTile({
   const [busy, setBusy] = useState(false);
 
   // The history is read once per account; a grant's response carries the
-  // refreshed list, so nothing reloads it afterwards.
+  // refreshed list. It is read again only when an outcome is unknown.
   useEffect(() => {
     let cancelled = false;
-    adminFetch(`/api/admin/users/${encodeURIComponent(userId)}/goodwill-credits`, {
-      cache: "no-store",
-    })
-      .then((response) => response.json())
-      .then((data: { grants?: GoodwillGrant[] } | null) => {
-        if (!cancelled && data?.grants) setGrants(data.grants);
-      })
-      .catch(() => undefined);
+    fetchGrants(userId).then((list) => {
+      if (!cancelled && list) setGrants(list);
+    });
     return () => {
       cancelled = true;
     };
   }, [userId]);
 
-  // A different grant is a different request: a new key, and any duplicate
-  // warning about the old one no longer applies.
+  const reloadGrants = () =>
+    fetchGrants(userId).then((list) => {
+      if (list) setGrants(list);
+    });
+
+  // An edit keeps the request key (see above); only the duplicate warning,
+  // which was about the old values, no longer applies.
   const edit = <T,>(setter: (value: T) => void) => (value: T) => {
     setter(value);
-    setRequestKey(crypto.randomUUID());
     setDuplicateOf(null);
   };
 
@@ -126,6 +136,7 @@ export function AdminGoodwillCreditsTile({
       const data = (await response.json().catch(() => null)) as {
         success?: boolean;
         replayed?: boolean;
+        emailQueued?: boolean;
         grant?: GoodwillGrant;
         grants?: GoodwillGrant[];
         error?: string;
@@ -134,11 +145,19 @@ export function AdminGoodwillCreditsTile({
         existingGrant?: GoodwillGrant;
       } | null;
       if (data?.code === "GOODWILL_DUPLICATE_INCIDENT" && data.existingGrant) {
-        // The acknowledgement is part of the payload, so the confirmed retry
-        // is a new request with its own key.
-        setRequestKey(crypto.randomUUID());
+        // Nothing was written under this key, so the acknowledged retry
+        // keeps it: a dropped response to that retry still replays.
         setDuplicateOf(data.existingGrant);
         return;
+      }
+      if (data?.code === "GOODWILL_GRANT_PAYLOAD_MISMATCH") {
+        // An earlier submit with this key did land, and the values have
+        // changed since. Show what landed and make the operator confirm a new
+        // grant from scratch rather than resubmitting.
+        await reloadGrants();
+        setConfirm("");
+        setDuplicateOf(null);
+        setRequestKey(crypto.randomUUID());
       }
       if (!response.ok || !data?.success || !data.grant) {
         const failure = describeAdminApiFailure({
@@ -160,13 +179,21 @@ export function AdminGoodwillCreditsTile({
       setConfirm("");
       setDuplicateOf(null);
       setRequestKey(crypto.randomUUID());
+      const amountLabel = data.grant.credits.toLocaleString(intl);
       dispatchAppToast(
-        data.replayed ? m.replayed : m.done(data.grant.credits.toLocaleString(intl)),
-        "success"
+        data.replayed
+          ? m.replayed
+          : data.emailQueued
+            ? m.done(amountLabel)
+            : m.doneNoEmail(amountLabel),
+        data.replayed || data.emailQueued ? "success" : "info"
       );
       onGranted();
     } catch {
+      // The outcome is unknown: keep the key so a retry replays rather than
+      // grants again, and show whatever did land.
       dispatchAppToast(m.failed, "error");
+      await reloadGrants();
     } finally {
       setBusy(false);
     }
@@ -196,12 +223,14 @@ export function AdminGoodwillCreditsTile({
           placeholder={m.creditsLabel}
           aria-label={m.creditsLabel}
           className={fieldClass}
+          disabled={busy}
         />
         <select
           value={reasonCode}
           onChange={(event) => edit(setReasonCode)(event.target.value as GoodwillReasonCode)}
           aria-label={m.reasonCodeLabel}
           className={fieldClass}
+          disabled={busy}
         >
           {GOODWILL_REASON_CODES.map((code) => (
             <option key={code} value={code}>
@@ -216,6 +245,7 @@ export function AdminGoodwillCreditsTile({
           aria-label={m.incidentPlaceholder}
           maxLength={120}
           className={fieldClass}
+          disabled={busy}
         />
       </div>
       <div className="grid gap-3 md:grid-cols-[1fr_12rem_auto] md:items-end">
@@ -226,6 +256,7 @@ export function AdminGoodwillCreditsTile({
           aria-label={m.notePlaceholder}
           maxLength={500}
           className={fieldClass}
+          disabled={busy}
         />
         <input
           value={confirm}
@@ -233,6 +264,7 @@ export function AdminGoodwillCreditsTile({
           placeholder={CONFIRM_TEXT}
           aria-label={m.confirmLabel}
           className={fieldClass}
+          disabled={busy}
         />
         <AdminWriteButton
           variant="primary"

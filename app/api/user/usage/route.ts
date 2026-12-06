@@ -218,6 +218,7 @@ export async function GET(req: Request) {
         purchasedRemainingCredits: purchasedBalance.remainingCredits,
         purchasedFundedCostMicroUsd: purchasedBalance.remainingFundedCostMicroUsd,
         purchasedEarliestExpiry: purchasedBalance.earliestExpiry?.toISOString() || null,
+        goodwillRemainingCredits: purchasedBalance.goodwillRemainingCredits,
       },
       creditDebt: {
         credits: user?.creditDebtCredits || 0,

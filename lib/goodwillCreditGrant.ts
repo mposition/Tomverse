@@ -3,10 +3,11 @@ import "server-only";
 import { Prisma } from "@prisma/client";
 import type { Session } from "next-auth";
 import { approvalPayloadHash } from "@/lib/adminApprovalCore";
-import { writeAdminAuditLog } from "@/lib/adminAudit";
+import { takeAuditChainLock, writeAdminAuditLog } from "@/lib/adminAudit";
 import type { AdminApprovalContext } from "@/lib/adminSoleApproverExecution";
 import { lockCreditAccount } from "@/lib/creditDebt";
 import { CREDIT_PACKS } from "@/lib/creditPacks";
+import { GOODWILL_CREDITS_GRANTED_TEMPLATE } from "@/lib/emailTemplateDefinitions";
 import {
   GOODWILL_LEDGER_TYPE,
   GOODWILL_LOT_SOURCE,
@@ -15,6 +16,10 @@ import {
   type GoodwillReasonCode,
 } from "@/lib/goodwillCreditGrantCore";
 import { prisma } from "@/lib/prisma";
+import { enqueueRefused, enqueueStandardEmail } from "@/lib/standardEmailLane";
+
+/** The email event names the ledger entry it announces. */
+const GOODWILL_EMAIL_REFERENCE_TYPE = "CreditLedgerEntry";
 
 export type GoodwillGrantInput = {
   userId: string;
@@ -41,7 +46,8 @@ export type GoodwillGrantSummary = {
 export type GoodwillGrantResult = {
   replayed: boolean;
   grant: GoodwillGrantSummary;
-  recipient: { email: string | null; language: string | null } | null;
+  /** Whether the user's notice is in the outbox. False only for an account with no address. */
+  emailQueued: boolean;
 };
 
 export type GoodwillGrantErrorCode =
@@ -108,11 +114,12 @@ export const summarizeGoodwillGrant = (entry: GrantEntry): GoodwillGrantSummary 
   };
 };
 
-const replayOrRefuse = (
+const replayOrRefuse = async (
+  client: Prisma.TransactionClient | typeof prisma,
   existing: GrantEntry,
   input: GoodwillGrantInput,
   payloadHash: string
-): GoodwillGrantResult => {
+): Promise<GoodwillGrantResult> => {
   if (
     existing.userId !== input.userId ||
     metadataOf(existing).payloadHash !== payloadHash
@@ -123,7 +130,17 @@ const replayOrRefuse = (
       "This request key was already used for a different grant. Reload and submit again."
     );
   }
-  return { replayed: true, grant: summarizeGoodwillGrant(existing), recipient: null };
+  // The notice committed with the grant, so a replay reports what is there
+  // and never queues a second one.
+  const email = await client.emailEvent.findFirst({
+    where: { referenceType: GOODWILL_EMAIL_REFERENCE_TYPE, referenceId: existing.id },
+    select: { id: true },
+  });
+  return {
+    replayed: true,
+    grant: summarizeGoodwillGrant(existing),
+    emailQueued: Boolean(email),
+  };
 };
 
 /**
@@ -137,7 +154,9 @@ export async function findGoodwillReplay(input: GoodwillGrantInput) {
     where: { idempotencyKey: input.idempotencyKey },
     select: grantEntrySelect,
   });
-  return existing ? replayOrRefuse(existing, input, goodwillPayloadHash(input)) : null;
+  return existing
+    ? replayOrRefuse(prisma, existing, input, goodwillPayloadHash(input))
+    : null;
 }
 
 /**
@@ -166,7 +185,7 @@ export async function grantGoodwillCredits({
         where: { idempotencyKey: input.idempotencyKey },
         select: grantEntrySelect,
       });
-      if (existing) return replayOrRefuse(existing, input, payloadHash);
+      if (existing) return replayOrRefuse(tx, existing, input, payloadHash);
 
       const user = await tx.user.findUnique({
         where: { id: input.userId },
@@ -218,6 +237,12 @@ export async function grantGoodwillCredits({
           );
         }
       }
+
+      // The audit chain lock before the rows the audit entry names, as
+      // takeAuditChainLock requires: taken after them, this transaction would
+      // hold the User row's key-share lock while waiting for the chain, the
+      // reverse of a writer that takes the chain first and then touches it.
+      await takeAuditChainLock(tx);
 
       const grantedAt = new Date();
       const expiresAt = goodwillExpiresAt(grantedAt);
@@ -280,10 +305,29 @@ export async function grantGoodwillCredits({
           expiresAt: expiresAt.toISOString(),
         },
       });
+      // The notice is owed by the grant, so its outbox row commits with it: a
+      // crash after commit cannot leave a grant nobody was told about, and an
+      // outbox that cannot be written rolls the grant back. An account with no
+      // address is the one case that commits without a notice, and it is
+      // reported rather than hidden.
+      const email = await enqueueStandardEmail({
+        tx,
+        templateKey: GOODWILL_CREDITS_GRANTED_TEMPLATE,
+        emailAddress: user.email,
+        userId: input.userId,
+        language: user.settings?.language ?? null,
+        payload: {
+          credits: input.credits,
+          reasonCode: input.reasonCode,
+          expiresAt: expiresAt.toISOString(),
+        },
+        referenceType: GOODWILL_EMAIL_REFERENCE_TYPE,
+        referenceId: entry.id,
+      });
       return {
         replayed: false,
         grant: summarizeGoodwillGrant(entry),
-        recipient: { email: user.email, language: user.settings?.language ?? null },
+        emailQueued: !enqueueRefused(email),
       };
     });
   } catch (error) {

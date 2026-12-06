@@ -14,7 +14,6 @@ import {
   consumeApiRateLimit,
   readLimitedJson,
 } from "@/lib/apiSecurity";
-import { GOODWILL_CREDITS_GRANTED_TEMPLATE } from "@/lib/emailTemplateDefinitions";
 import {
   findGoodwillReplay,
   GoodwillGrantError,
@@ -27,7 +26,6 @@ import {
   GOODWILL_REASON_CODES,
   goodwillApprovalThresholdCredits,
 } from "@/lib/goodwillCreditGrantCore";
-import { enqueueStandardEmail } from "@/lib/standardEmailLane";
 
 type RouteContext = {
   params: Promise<{ userId: string }>;
@@ -107,29 +105,10 @@ export async function POST(req: Request, context: RouteContext) {
           )
         : await grantGoodwillCredits({ session, request: req, input }));
 
-    // Queued after the grant commits. A grant without its notice is a
-    // smaller fault than a notice for a grant that rolled back.
-    if (!result.replayed && result.recipient) {
-      await enqueueStandardEmail({
-        templateKey: GOODWILL_CREDITS_GRANTED_TEMPLATE,
-        emailAddress: result.recipient.email,
-        userId,
-        language: result.recipient.language,
-        payload: {
-          credits: result.grant.credits,
-          reasonCode: result.grant.reasonCode,
-          expiresAt: result.grant.expiresAt,
-        },
-        referenceType: "CreditLedgerEntry",
-        referenceId: result.grant.id,
-      }).catch((emailError) => {
-        console.error("Goodwill credits email enqueue failed:", emailError);
-      });
-    }
-
     return NextResponse.json({
       success: true,
       replayed: result.replayed,
+      emailQueued: result.emailQueued,
       grant: result.grant,
       grants: await listGoodwillGrants(userId),
     });

@@ -237,6 +237,8 @@ export const adminUsersMessages = defineAdminMessages({
         grant: "Grant credits",
         granting: "Granting...",
         done: (credits: string) => `${credits} credits granted. The user will get an email.`,
+        doneNoEmail: (credits: string) =>
+          `${credits} credits granted. No email was queued: the account has no address that can receive one.`,
         replayed: "This grant was already recorded. Nothing new was granted.",
         failed: "Credits were not granted.",
         duplicateTitle: "This incident already has a grant",
@@ -510,6 +512,8 @@ export const adminUsersMessages = defineAdminMessages({
         grant: "크레딧 지급",
         granting: "지급 중...",
         done: (credits: string) => `${credits} 크레딧을 지급했어요. 사용자에게 이메일이 가요.`,
+        doneNoEmail: (credits: string) =>
+          `${credits} 크레딧을 지급했어요. 이 계정은 이메일을 받을 수 있는 주소가 없어 안내 메일은 보내지 않았어요.`,
         replayed: "이미 기록된 지급이에요. 새로 지급하지 않았어요.",
         failed: "크레딧을 지급하지 못했어요.",
         duplicateTitle: "이 건에는 이미 지급한 기록이 있어요",

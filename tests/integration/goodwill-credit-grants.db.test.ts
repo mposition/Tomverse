@@ -44,10 +44,11 @@ type RouteModule = {
 let prisma: (typeof import("@/lib/prisma"))["prisma"];
 let route: RouteModule;
 let reserveAddOnCredits: (typeof import("@/lib/creditLedger"))["reserveAddOnCredits"];
+let getPurchasedCreditSummary: (typeof import("@/lib/creditLedger"))["getPurchasedCreditSummary"];
 
 before(async () => {
   ({ prisma } = (await import(mod("lib/prisma.ts"))) as typeof import("@/lib/prisma"));
-  ({ reserveAddOnCredits } = (await import(
+  ({ reserveAddOnCredits, getPurchasedCreditSummary } = (await import(
     mod("lib/creditLedger.ts")
   )) as typeof import("@/lib/creditLedger"));
   route = (await import(
@@ -126,6 +127,7 @@ test("a grant writes a goodwill lot, its ledger entry and an audit row", async (
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.equal(data.replayed, false);
+  assert.equal(data.emailQueued, true);
   assert.equal(data.grant.credits, 500);
 
   const [lot] = await goodwillLots(customer.id);
@@ -155,11 +157,25 @@ test("a retry with the same key replays the first grant", async () => {
   assert.equal((await post(customer.id, body)).status, 200);
   const retry = await post(customer.id, body);
   assert.equal(retry.status, 200);
-  assert.equal((await retry.json()).replayed, true);
+  const replay = await retry.json();
+  assert.equal(replay.replayed, true);
+  // The replay reports the notice the first grant queued.
+  assert.equal(replay.emailQueued, true);
   assert.equal((await goodwillLots(customer.id)).length, 1);
   assert.equal((await goodwillEntries(customer.id)).length, 1);
   // A replay sends no second notice.
   assert.equal(await goodwillEmails(customer.id), 1);
+});
+
+test("an account with no address still gets the grant, reported as unannounced", async () => {
+  const customer = await createCustomer({ email: null });
+  const response = await post(customer.id, grantBody());
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.replayed, false);
+  assert.equal(data.emailQueued, false);
+  assert.equal((await goodwillLots(customer.id)).length, 1);
+  assert.equal(await goodwillEmails(customer.id), 0);
 });
 
 test("two concurrent requests with one key write one lot and one entry", async () => {
@@ -269,4 +285,9 @@ test("purchased credits are spent before goodwill credits", async () => {
   const [goodwill] = await goodwillLots(customer.id);
   assert.equal(entries[1].lotId, goodwill.id);
   assert.equal(goodwill.remainingCredits, 50);
+
+  // The user sees the goodwill part of their balance on its own.
+  const summary = await getPurchasedCreditSummary(customer.id);
+  assert.equal(summary.remainingCredits, 50);
+  assert.equal(summary.goodwillRemainingCredits, 50);
 });

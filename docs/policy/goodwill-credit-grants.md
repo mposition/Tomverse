@@ -107,9 +107,11 @@ lockCreditAccount(tx, userId)          ← 첫 문장
   → 멱등 키 조회 (있으면 replay 또는 mismatch, 여기서 종료)
   → 계정 확인: 없음 404, active가 아님 409, 크레딧 부채 있음 409
   → incidentKey 중복 확인
+  → takeAuditChainLock(tx)            ← 행을 만들기 전 (credit-and-cost-limits §9 순서)
   → CreditLot + CreditLedgerEntry 생성
   → 감사 기록
-commit → 사용자 이메일 큐 적재
+  → 사용자 이메일 outbox 적재          ← 같은 트랜잭션
+commit
 ```
 
 **멱등 키 조회를 잠금 앞으로 옮기지 않습니다.** 잠금 밖에서 조회하면 동시 재시도 둘이
@@ -118,8 +120,18 @@ commit → 사용자 이메일 큐 적재
 **부채가 있는 계정에는 지급하지 않습니다.** 부채는 환불·분쟁된 구매가 남긴 손실입니다.
 아무도 돈을 내지 않은 크레딧으로 상계하면 그 손실이 가려집니다. 부채를 먼저 정리합니다.
 
-거절은 행도 크레딧도 감사 기록도 남기지 않습니다. 이메일은 커밋 뒤에 큐에 넣습니다 —
-안내 없는 지급이 롤백된 지급의 안내보다 작은 결함입니다.
+거절은 행도 크레딧도 감사 기록도 남기지 않습니다.
+
+**이메일은 지급과 같은 트랜잭션에서 outbox에 넣습니다**(`enqueueStandardEmail({tx})`).
+지급이 커밋되면 안내도 커밋되고, 지급이 롤백되면 안내도 없습니다. 발송은 outbox 작업자가
+재시도합니다. 계정에 받을 주소가 없으면 지급은 그대로 커밋되고 응답의 `emailQueued: false`로
+알려, 관리자 화면이 "안내 메일을 보내지 않았다"고 표시합니다. replay는 새 메일을 넣지 않고,
+첫 지급의 메일 행이 있는지로 `emailQueued`를 돌려줍니다.
+
+**화면의 키 수명.** 키는 입력을 고쳐도 바뀌지 않습니다. 응답을 잃은 뒤 값을 고쳐 다시 보내면,
+첫 요청이 커밋됐을 때는 `GOODWILL_GRANT_PAYLOAD_MISMATCH`로 거절되고(두 번 지급되지 않음)
+화면이 이력을 다시 읽은 뒤 확인 문구를 비우고 새 키를 만듭니다. 커밋되지 않았을 때는 고친 값으로
+한 번 지급됩니다. 요청 중에는 입력란이 잠깁니다.
 
 ## 8. 결정 (운영자 2026-12-06)
 
@@ -130,7 +142,7 @@ commit → 사용자 이메일 큐 적재
 | 3 | 만료 | **365일**, 기산점은 lot 생성 시각. `now >= expiresAt`이면 만료(기존 `expireCreditLots`) |
 | 4 | 소진 순서 | **월 플랜 → 구입 크레딧 → 보상 크레딧**. 플랜이 먼저인 것은 기존 할당 그대로이고, lot 사이에서는 `orderLotsForConsumption()`이 goodwill lot을 뒤로 보냅니다. 각 묶음 안은 `expiresAt` → `createdAt` → `id` |
 | 5 | 환불 상호작용 | 구매 환불·분쟁은 `purchaseId`로 lot을 찾으므로 goodwill lot을 건드리지 않습니다 |
-| 6 | 사용자 가시성 | 지급 시 **이메일**(`goodwill_credits_granted`, billing, transactional, 7개 언어). 사유는 아래 코드의 번역 라벨만 보입니다 |
+| 6 | 사용자 가시성 | 지급 시 **이메일**(`goodwill_credits_granted`, billing, transactional, 7개 언어). 사유는 아래 코드의 번역 라벨만 보입니다. 사용량 화면의 "구매 크레딧" 칸 아래에 "보상 크레딧 N 포함"을 따로 보입니다(`balances.goodwillRemainingCredits`) |
 
 사유 코드(관리자 화면의 드롭다운). 마켓 플랫폼과 구독 서비스가 흔히 보상하는 사유입니다.
 
@@ -155,6 +167,7 @@ lot은 소급해서 바꾸지 않습니다.
 `tests/integration/goodwill-credit-grants.db.test.ts`(실제 PostgreSQL):
 
 - 같은 멱등 키의 동시 요청 두 개가 lot 하나와 원장 항목 하나만 만든다
+- 지급과 안내 메일이 같은 트랜잭션에서 커밋되고, 주소가 없는 계정은 지급만 커밋되고 `emailQueued: false`
 - 같은 키의 재시도는 첫 지급을 돌려주고 이메일을 다시 보내지 않는다
 - 같은 키에 다른 payload는 거부된다
 - 같은 `incidentKey`는 확인 없이는 거부되고, 확인과 함께는 통과한다

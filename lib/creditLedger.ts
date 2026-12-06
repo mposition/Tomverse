@@ -3,7 +3,7 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { offsetCreditDebt } from "@/lib/creditDebt";
-import { orderLotsForConsumption } from "@/lib/goodwillCreditGrantCore";
+import { GOODWILL_LOT_SOURCE, orderLotsForConsumption } from "@/lib/goodwillCreditGrantCore";
 
 export type AddOnCreditReservationEntry = {
   lotId: string;
@@ -54,10 +54,15 @@ export const getPurchasedCreditSummary = async (userId: string, now = new Date()
       remainingFundedCostMicroUsd: true,
       expiresAt: true,
       nonExpiring: true,
+      source: true,
     },
   });
   return {
     remainingCredits: lots.reduce((sum, lot) => sum + lot.remainingCredits, 0),
+    /** The part of remainingCredits an administrator granted rather than the user bought. */
+    goodwillRemainingCredits: lots
+      .filter((lot) => lot.source === GOODWILL_LOT_SOURCE)
+      .reduce((sum, lot) => sum + lot.remainingCredits, 0),
     remainingFundedCostMicroUsd: lots.reduce(
       (sum, lot) => sum + asSafeNumber(lot.remainingFundedCostMicroUsd),
       0
