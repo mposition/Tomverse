@@ -205,7 +205,7 @@ export function AdminGoodwillCreditsTile({
   };
 
   const reasonLabel = (code: string) =>
-    (m.reasons as Record<string, string>)[code] ?? code;
+    (m.reasons as Record<string, string>)[code] || code;
 
   return (
     <AdminTile
