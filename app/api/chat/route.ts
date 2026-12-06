@@ -11279,12 +11279,16 @@ async function handleChatPost(
         }
 
         const providerError = isProviderRequestFailure(error) ? error.reason : error;
-        logRequestError(
-            "ai_request_failed",
-            traceId,
-            providerError,
-            dispatchModelIdForLog
-        );
+        // An early Stop writes only its own `chat_cancelled_before_dispatch`
+        // line below; it is not an AI request failure.
+        if (!clientGaveUp) {
+            logRequestError(
+                "ai_request_failed",
+                traceId,
+                providerError,
+                dispatchModelIdForLog
+            );
+        }
         if (providerCall) {
             try {
                 const errorMetadata = safeErrorMetadata(providerError);

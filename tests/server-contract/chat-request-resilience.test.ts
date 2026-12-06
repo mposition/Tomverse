@@ -456,7 +456,17 @@ test("a connection lost after the reservation exists releases it and is still a 
  */
 const sendCapturingTurnTiming = async (signal: AbortSignal) => {
   const outcomes: unknown[] = [];
+  const errorEvents: unknown[] = [];
   const info = console.info;
+  const error = console.error;
+  console.error = (...args: unknown[]) => {
+    try {
+      errorEvents.push((JSON.parse(String(args[0])) as { event?: unknown }).event);
+    } catch {
+      // Not a JSON line.
+    }
+    error(...args);
+  };
   console.info = (...args: unknown[]) => {
     try {
       const line = JSON.parse(String(args[0])) as { event?: string; outcome?: unknown };
@@ -472,9 +482,10 @@ const sendCapturingTurnTiming = async (signal: AbortSignal) => {
       {},
       signal
     );
-    return { ...sent, outcomes };
+    return { ...sent, outcomes, errorEvents };
   } finally {
     console.info = info;
+    console.error = error;
   }
 };
 
@@ -486,6 +497,8 @@ const assertQuietCancellation = (
   // No TraceErrorEvidence row or Sentry event for a user's own Stop.
   assert.equal(traceEvidenceRecordability("CHAT_REQUEST_CANCELLED", 499).record, false);
   assert.deepEqual(sent.outcomes, ["cancelled"]);
+  assert.ok(sent.errorEvents.includes("chat_cancelled_before_dispatch"));
+  assert.ok(!sent.errorEvents.includes("ai_request_failed"), "a Stop is not an AI request failure");
 };
 
 test("a browser that leaves before any provider call is a cancellation, not an application failure", async () => {
