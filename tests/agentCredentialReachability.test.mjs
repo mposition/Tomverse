@@ -853,7 +853,10 @@ const anonymise = (value) => createHash("sha256").update(value).digest("hex").sl
 // the notary key), behind vars.CLI_MACOS_SIGNING and workflow_dispatch only,
 // restoring no cache. No reason and no path rule changes; only the
 // credentialed-job portion of this digest moves.
-const POSTURE_DIGEST = "c8c401037e24";
+// 2026-12-06 Production Deploy Recovery (.github/workflows/production-deploy-recovery.yml):
+// one credentialed job in the `production-deploy-recovery` environment (Railway
+// project token), main only, default off, restoring no cache.
+const POSTURE_DIGEST = "3a3301142406";
 
 test("no owner-reviewed exclusion is left, and the committed workflows need none", () => {
   // The last one was the feedback auto-fix promotion workflow, deleted 2026-11-05.
