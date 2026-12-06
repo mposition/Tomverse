@@ -9,6 +9,7 @@ import { scoutLlmFor } from "./productResearchScoutLlm";
 import { recentSuggestionTitles } from "./productResearchScoutStore";
 import {
   SETTLEMENT_FAILURE_SUBJECT,
+  SETTLEMENT_SYSTEM_PROMPT,
   groupSettlementFailures,
   previousBrisbaneDay,
   settlementFailureInput,
@@ -30,7 +31,7 @@ export const SETTLEMENT_FAILURE_READ_MAX = 5000;
 
 /**
  * The failed settlements of the previous Brisbane day, read-only. Selected by
- * when they settled or were reconciled, not when they were reserved: a turn
+ * when they settled (a reconciliation settles too), not when they were reserved: a turn
  * reserved before midnight that fails after it, or one the sweep reconciles
  * days later, lands in the day it ended and is never skipped.
  */
@@ -42,7 +43,9 @@ export async function readSettlementFailures(
     where: {
       OR: [{ outcome: null }, { outcome: { not: "cancelled" } }],
       AND: [
-        { OR: [{ settledAt: during }, { reconciledAt: during }] },
+        // Settled in the window. A row only marked reconciled (a guest hold
+        // whose outcome is unknown) still holds its credits: not a settlement.
+        { settledAt: during },
         {
           OR: [
             { status: "refunded" },
@@ -54,11 +57,7 @@ export async function readSettlementFailures(
     },
     // In the order they ended, the same clock the window uses: past the bound
     // the day's last failures are the ones left out.
-    orderBy: [
-      { settledAt: { sort: "asc", nulls: "last" } },
-      { reconciledAt: "asc" },
-      { id: "asc" },
-    ],
+    orderBy: [{ settledAt: "asc" }, { id: "asc" }],
     take: SETTLEMENT_FAILURE_READ_MAX + 1,
     select: {
       traceId: true,
@@ -148,7 +147,7 @@ export async function proposeSettlementFailureFixes(now = new Date()) {
     onceForSubject: true,
   });
   if ("refused" in grant) return { judged: false, reason: grant.refused, day };
-  const judgement = await llm.judge(submission, existing);
+  const judgement = await llm.judge(submission, existing, SETTLEMENT_SYSTEM_PROMPT);
   if (!judgement.suggestions) {
     await settleScoutCall(grant.id, {
       ok: false,

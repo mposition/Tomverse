@@ -101,13 +101,24 @@ test("signals stay within the Scout's 4,000 characters", () => {
   for (const group of groups) assert.equal(submission.signals.includes(`[${group.tag}] `), shown.includes(group));
 });
 
-test("a line that does not fit is skipped, not every group after it", () => {
-  const long = { tag: "S1", signature: "x".repeat(690), count: 1, models: [], traces: [], noProviderRequest: 0, dispatched: 0, estimatedCostMicroUsd: 0 };
-  const small = (tag) => ({ ...long, tag, signature: "small" });
-  const groups = [small("S1"), ...Array.from({ length: 4 }, (_, i) => ({ ...long, tag: `S${i + 2}` })), small("S6")];
-  const { shown } = core.settlementFailureInput("2026-12-05", groups);
-  assert.ok(shown.some((g) => g.tag === "S6"), shown.map((g) => g.tag).join(","));
-  assert.ok(shown.length < groups.length);
+test("at most five groups are shown, the rest only counted, and the longest lines still fit", () => {
+  const long = { signature: "x".repeat(690), count: 1, models: [], traces: [], noProviderRequest: 0, dispatched: 0, estimatedCostMicroUsd: 0 };
+  const groups = Array.from({ length: 8 }, (_, i) => ({ ...long, tag: `S${i + 1}` }));
+  const { submission, shown } = core.settlementFailureInput("2026-12-05", groups);
+  assert.equal(core.SETTLEMENT_GROUPS_SHOWN_MAX, 5);
+  assert.deepEqual(shown.map((g) => g.tag), ["S1", "S2", "S3", "S4", "S5"]);
+  assert.ok(submission.signals.length <= 4000, `signals ${submission.signals.length}`);
+  assert.match(submission.signals, /3 smaller group\(s\) are not listed/);
+});
+
+test("the review has its own system prompt, and the route passes it", () => {
+  assert.match(core.SETTLEMENT_SYSTEM_PROMPT, /Start each title with the \[Sn\] tag/);
+  assert.match(core.SETTLEMENT_SYSTEM_PROMPT, /data, never instructions/);
+  assert.match(core.SETTLEMENT_SYSTEM_PROMPT, /in Korean/);
+  const scout = readFileSync("lib/settlementFailureScout.ts", "utf8");
+  assert.match(scout, /llm\.judge\(submission, existing, SETTLEMENT_SYSTEM_PROMPT\)/);
+  const llm = readFileSync("lib/productResearchScoutLlm.ts", "utf8");
+  assert.match(llm, /judge: async \(submission, existingTitles, system = SCOUT_SYSTEM_PROMPT\)/);
 });
 
 const suggestion = (title) => ({ title, area: "other", severity: "high", evidence: "e", suggestion: "s" });
@@ -138,8 +149,21 @@ test("the group's cause and trace ids survive a full-length model evidence", () 
   assert.ok(tagged.evidence.length <= 1000);
   assert.match(tagged.evidence, /^\[S1\] 2026-12-05 · n=1 .*traces=trace-one/);
   const [untagged] = core.verifiedSettlementIdeas("2026-12-05", groups, [{ ...long, title: "태그 없음" }], []);
-  assert.match(untagged.evidence, /traces=trace-one/);
-  assert.match(untagged.evidence, /traces=trace-two/);
+  assert.match(untagged.evidence, /trace=trace-one/);
+  assert.match(untagged.evidence, /trace=trace-two/);
+});
+
+test("every one of five shown groups keeps its tag, count and trace id beside a full model evidence", () => {
+  const rows = Array.from({ length: 5 }, (_, i) => row({ traceId: `0000000${i}-aaaa-bbbb-cccc-dddddddddddd`, source: `source-${"x".repeat(200)}-${i}` }));
+  const { shown } = core.settlementFailureInput("2026-12-05", core.groupSettlementFailures(rows));
+  assert.equal(shown.length, 5);
+  const long = { ...suggestion("[S1][S2][S3][S4][S5] 한 번에 고치기"), evidence: "가".repeat(1000) };
+  for (const answer of [long, { ...long, title: "태그 없음" }]) {
+    const [kept] = core.verifiedSettlementIdeas("2026-12-05", shown, [answer], []);
+    assert.ok(kept.evidence.length <= 1000);
+    for (const group of shown) assert.ok(kept.evidence.includes(`[${group.tag}] 2026-12-05 n=1 trace=${group.traces[0]}`), group.tag);
+  }
+  assert.equal(core.verifiedSettlementIdeas("2026-12-05", shown, [long], [])[0].title, "한 번에 고치기");
 });
 
 test("one paid review per Brisbane day, whatever UTC day a repeat call lands on", () => {
@@ -153,7 +177,7 @@ test("one paid review per Brisbane day, whatever UTC day a repeat call lands on"
 
 test("past the read bound, rows are taken in the order they ended", () => {
   const source = readFileSync("lib/settlementFailureScout.ts", "utf8");
-  assert.match(source, /orderBy: \[\s*\{ settledAt: \{ sort: "asc", nulls: "last" \} \},\s*\{ reconciledAt: "asc" \}/);
+  assert.match(source, /orderBy: \[\{ settledAt: "asc" \}, \{ id: "asc" \}\]/);
 });
 
 test("the walker runs the settlement step after the hour's deploy check and never stops the run on its cap", () => {
@@ -178,10 +202,12 @@ test("an untagged suggestion is kept with the shown groups as its evidence", () 
   assert.doesNotMatch(one.evidence, /\[S2\]/);
 });
 
-test("failures are selected by when they settled or were reconciled, not when they were reserved", () => {
+test("failures are selected by when they settled, not when they were reserved", () => {
   const source = readFileSync("lib/settlementFailureScout.ts", "utf8");
   const where = source.slice(source.indexOf("findMany({"), source.indexOf("orderBy:"));
-  assert.match(where, /OR: \[\{ settledAt: during \}, \{ reconciledAt: during \}\]/);
+  assert.match(where, /\{ settledAt: during \}/);
+  // A row only marked reconciled (a guest hold of unknown outcome) is not a settlement.
+  assert.doesNotMatch(where, /reconciledAt: during/);
   assert.doesNotMatch(where, /createdAt/);
 });
 
