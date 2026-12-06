@@ -6,6 +6,9 @@ import {
   acquireChatAccess,
   extendChatReservationExpiry,
   getChatCostGuardrails,
+  CHAT_RESERVATION_HEARTBEAT_SECONDS,
+  chatHeartbeatIntervalMs,
+  heartbeatChatAccess,
   preflightChatComparisonAccess,
   publicChatErrorDetails,
   reconcileExpiredChatCreditReservations,
@@ -328,6 +331,148 @@ test("extendChatReservationExpiry heartbeats a reserved row but leaves a settled
   await releaseChatAccess(acquired.leaseId);
 });
 
+test("extendChatReservationExpiry never pulls a longer expiry in", async () => {
+  const user = await createUser();
+  const acquired = await acquireChatAccess(
+    chatAccess(user, 100),
+    chatBudget({ credits: 5, inputRate: 1, outputRate: 1 })
+  );
+  const reservationId = acquired.usageReservation.reservationId;
+  const longExpiry = new Date(Date.now() + 30 * 60 * 1000);
+  await prisma.chatCreditReservation.update({
+    where: { id: reservationId },
+    data: { expiresAt: longExpiry },
+  });
+
+  await extendChatReservationExpiry(reservationId, 300);
+
+  const after = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(after.expiresAt.getTime(), longExpiry.getTime());
+  await releaseChatAccess(acquired.leaseId);
+});
+
+test("a stream heartbeat renews its open reservation so the expiry sweep leaves a running turn alone", async () => {
+  const user = await createUser();
+  const acquired = await acquireChatAccess(
+    chatAccess(user, 100),
+    chatBudget({ credits: 5, inputRate: 1, outputRate: 1 })
+  );
+  const reservationId = acquired.usageReservation.reservationId;
+  // The turn has run past the reservation's own TTL (production: a first
+  // token after six minutes against a 300 s reservation).
+  const lapsed = new Date(Date.now() - 1_000);
+  await prisma.chatCreditReservation.update({
+    where: { id: reservationId },
+    data: { expiresAt: lapsed },
+  });
+
+  // A lease-only heartbeat (the external API and image paths) leaves it as is.
+  assert.equal(await heartbeatChatAccess(acquired.leaseId), true);
+  const leaseOnly = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(leaseOnly.expiresAt.getTime(), lapsed.getTime());
+
+  assert.equal(await heartbeatChatAccess(acquired.leaseId, reservationId), true);
+  const renewed = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.ok(renewed.expiresAt.getTime() > Date.now(), "the heartbeat renews the reservation");
+
+  await reconcileExpiredChatCreditReservations(new Date());
+  const afterSweep = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(afterSweep.status, "reserved", "a renewed turn is not swept as abandoned");
+  assert.equal(afterSweep.reconciledAt, null);
+
+  // The turn then finishes and is charged, which the sweep used to prevent.
+  await settleChatUsage(acquired.usageReservation, {
+    inputTokens: 100,
+    outputTokens: 900,
+    outcome: "completed",
+  });
+  const settled = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(settled.status, "settled");
+  assert.equal(settled.settledCredits, 5);
+  await releaseChatAccess(acquired.leaseId);
+});
+
+test("a long lease TTL does not space stream heartbeats past the reservation renewal", () => {
+  const previous = process.env.CHAT_LEASE_TTL_SECONDS;
+  process.env.CHAT_LEASE_TTL_SECONDS = "1800";
+  try {
+    // Several beats fit in one renewal window, so a missed beat is survivable.
+    assert.ok(chatHeartbeatIntervalMs() * 2 <= CHAT_RESERVATION_HEARTBEAT_SECONDS * 1000);
+  } finally {
+    if (previous === undefined) delete process.env.CHAT_LEASE_TTL_SECONDS;
+    else process.env.CHAT_LEASE_TTL_SECONDS = previous;
+  }
+});
+
+test("the expiry sweep re-reads the expiry under the settlement lock", async () => {
+  const user = await createUser();
+  const acquired = await acquireChatAccess(
+    chatAccess(user, 100),
+    chatBudget({ credits: 5, inputRate: 1, outputRate: 1 })
+  );
+  const reservationId = acquired.usageReservation.reservationId;
+  // The sweep selected this row as expired at `sweptAt`; a heartbeat then
+  // renewed it before the sweep's settlement took the lock.
+  const sweptAt = new Date(Date.now() - 30_000);
+  assert.equal(await heartbeatChatAccess(acquired.leaseId, reservationId), true);
+
+  const result = await settleChatUsage(
+    acquired.usageReservation,
+    { inputTokens: 0, outputTokens: 0, outcome: "failed" },
+    { reconciled: true, reason: "reservation_expired", onlyIfExpiredAt: sweptAt }
+  );
+  assert.equal(result.applied, false);
+  assert.equal(result.status, "reserved");
+  const row = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(row.status, "reserved", "a renewed turn is not refunded by a stale sweep");
+  assert.equal(row.reconciledAt, null);
+
+  // The same guard still settles a row that really is past its expiry.
+  await prisma.chatCreditReservation.update({
+    where: { id: reservationId },
+    data: { expiresAt: new Date(sweptAt.getTime() - 1_000) },
+  });
+  const expired = await settleChatUsage(
+    acquired.usageReservation,
+    { inputTokens: 0, outputTokens: 0, outcome: "failed" },
+    { reconciled: true, reason: "reservation_expired", onlyIfExpiredAt: sweptAt }
+  );
+  assert.equal(expired.applied, true);
+  assert.equal(expired.status, "refunded");
+  await releaseChatAccess(acquired.leaseId);
+});
+
+test("a heartbeat on a released lease does not renew the reservation", async () => {
+  const user = await createUser();
+  const acquired = await acquireChatAccess(
+    chatAccess(user, 100),
+    chatBudget({ credits: 5, inputRate: 1, outputRate: 1 })
+  );
+  const reservationId = acquired.usageReservation.reservationId;
+  const before = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  await releaseChatAccess(acquired.leaseId);
+
+  assert.equal(await heartbeatChatAccess(acquired.leaseId, reservationId), false);
+  const after = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(after.expiresAt.getTime(), before.expiresAt.getTime());
+});
+
 test("stores Mistral cached-token usage and the request-time pricing snapshot", async () => {
   const user = await createUser();
   const acquired = await acquireChatAccess(
@@ -631,6 +776,7 @@ test("refunds an expired durable reservation and restores add-on credits", async
     examined: 1,
     refunded: 1,
     alreadyFinalized: 0,
+    stillRunning: 0,
     failed: 0,
     // An ordinary stuck turn carries no deep research handoff, so the sweep
     // refunds it exactly as it always has. The count is here rather than

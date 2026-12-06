@@ -331,10 +331,9 @@ import {
     isChatAccessError,
     linkChatReservationProviderRequest,
     readChatJsonBody,
+    chatHeartbeatIntervalMs,
     heartbeatChatAccess,
-    leaseHeartbeatIntervalMs,
     releaseChatAccess,
-    resolveLeaseTtlSeconds,
     settleChatUsage,
     releaseAttemptProviderBudget,
     reserveAttemptProviderBudget,
@@ -7306,6 +7305,17 @@ async function handleChatPost(
                           : {}
                 : null;
         await recordDispatchStarted(dispatchRecord);
+        // Checked again at the call itself, after the last await before it:
+        // the continuation read and the dispatch write above both wait, and a
+        // browser that left during them must reach the failure path as a
+        // cancellation before any provider call, not after `beginProviderCall`
+        // has marked the turn as dispatched.
+        if (req.signal.aborted) {
+            throw req.signal.reason ?? new DOMException(
+                "request aborted before provider dispatch",
+                "AbortError"
+            );
+        }
         if (hasContinuation) void recordContinuationSeedOutcome(finalContinuation.outcome);
         latency.provider();
         if (continuation.receipt && continuationSeed) continuation.receipt.status = "unknown";
@@ -8030,10 +8040,16 @@ async function handleChatPost(
         // on a TTL big enough for the worst case. Production saw a stream still
         // writing at 125s under a flat 120s lease -- with a renewal, a legit
         // ten-minute answer is as safe as a ten-second one, and a process that
-        // dies stops renewing so its slot frees within one TTL.
+        // dies stops renewing so its slot frees within one TTL. The credit
+        // reservation is renewed with it while it is still open, so a turn
+        // running past the reservation's own TTL is not refunded as abandoned
+        // by the expiry sweep (lib/chatSecurity.ts heartbeatChatAccess).
         let heartbeat: ReturnType<typeof setInterval> | null = setInterval(
             () => {
-                void heartbeatChatAccess(activeLeaseId).then((alive) => {
+                void heartbeatChatAccess(
+                    activeLeaseId,
+                    usageReservation?.reservationId ?? null
+                ).then((alive) => {
                     if (alive || !heartbeat) return;
                     clearInterval(heartbeat);
                     heartbeat = null;
@@ -8046,7 +8062,7 @@ async function handleChatPost(
                     );
                 });
             },
-            leaseHeartbeatIntervalMs(resolveLeaseTtlSeconds())
+            chatHeartbeatIntervalMs()
         );
         // Node keeps the process alive for pending timers; this one must never
         // be the reason a worker stays up after its request is done.
@@ -10757,6 +10773,14 @@ async function handleChatPost(
                     { cause: error, storageStatus: storageErrorStatus(error) }
                 )
               : null;
+        // The browser left before any provider call: the user stopped a turn
+        // that had not started, which is a cancellation, not an application
+        // fault. Recording it as `application/request_failed` filed every
+        // early Stop as a failed turn in the attempt record and the daily
+        // failed-settlement review. Nothing is charged either way: a
+        // cancelled turn with no output settles at zero credits.
+        const clientGaveUp =
+            req.signal.aborted && !providerCall && !localFailure;
         stopLeaseHeartbeat?.();
         const orphanedLease = chatLeaseToReleaseOnUnwind(leaseOwnership);
         if (orphanedLease) {
@@ -10814,14 +10838,18 @@ async function handleChatPost(
                     assistantMessageId: durableAttempt.assistantMessageId,
                     ownerId: durableAttempt.ownerId,
                     expectedRevision: checkpoint.revision,
-                    status: "failed",
+                    // An early Stop ends the saved attempt as cancelled too,
+                    // matching its reservation and routing attempt.
+                    status: clientGaveUp ? "cancelled" : "failed",
                     finalContent: checkpoint.partialContent,
                     actualModelId: dispatchModelIdForLog ?? null,
                     provider: dispatchProviderForLog ?? null,
-                    finishReason: "error",
-                    failureCode: providerCall
-                        ? "provider_unavailable"
-                        : "request_refused",
+                    finishReason: clientGaveUp ? "cancelled" : "error",
+                    failureCode: clientGaveUp
+                        ? null
+                        : providerCall
+                          ? "provider_unavailable"
+                          : "request_refused",
                 });
             } catch (attemptError) {
                 logRequestError(
@@ -10864,7 +10892,10 @@ async function handleChatPost(
         }
         if ((dispatchRecord || usageReservation) && !turnTimingLogged) {
             turnTimingLogged = true;
-            latency.finish("failed_before_stream", dispatchModelIdForLog ?? null, dispatchProviderForLog ?? null);
+            // An early Stop is a cancelled turn, not a failed one, in the
+            // latency samples as everywhere else.
+            const beforeStreamOutcome = clientGaveUp ? "cancelled" : "failed_before_stream";
+            latency.finish(beforeStreamOutcome, dispatchModelIdForLog ?? null, dispatchProviderForLog ?? null);
             logChatTurnTiming({
                 search: searchObservation?.summary(null),
                 presearchPreparationArm,
@@ -10872,11 +10903,18 @@ async function handleChatPost(
                 modelId: dispatchModelIdForLog ?? null,
                 provider: dispatchProviderForLog ?? null,
                 mode: latency.dimensions.mode,
-                outcome: "failed_before_stream",
+                outcome: beforeStreamOutcome,
                 requestReceivedAt,
                 firstVisibleChunkAt: null,
                 endedAt: Date.now(),
             });
+        }
+        if (dispatchRecord && clientGaveUp) {
+            await completeInstrumentedDispatch(dispatchRecord, {
+                outcome: "cancelled",
+                settlementOutcome: "cancelled",
+            });
+            dispatchRecord = null;
         }
         if (dispatchRecord) {
             await completeInstrumentedDispatch(dispatchRecord, {
@@ -10910,7 +10948,7 @@ async function handleChatPost(
                 await settleChatUsage(usageReservation, {
                     inputTokens: 0,
                     outputTokens: 0,
-                    outcome: "failed",
+                    outcome: clientGaveUp ? "cancelled" : "failed",
                     ...(presearchSnapshot && presearchSnapshot.backendRequestCount > 0 ? {
                         searchBackendRequestCount: presearchSnapshot.succeededRequestCount,
                         // Successful responses have exact cost. A thrown/aborted
@@ -11241,12 +11279,16 @@ async function handleChatPost(
         }
 
         const providerError = isProviderRequestFailure(error) ? error.reason : error;
-        logRequestError(
-            "ai_request_failed",
-            traceId,
-            providerError,
-            dispatchModelIdForLog
-        );
+        // An early Stop writes only its own `chat_cancelled_before_dispatch`
+        // line below; it is not an AI request failure.
+        if (!clientGaveUp) {
+            logRequestError(
+                "ai_request_failed",
+                traceId,
+                providerError,
+                dispatchModelIdForLog
+            );
+        }
         if (providerCall) {
             try {
                 const errorMetadata = safeErrorMetadata(providerError);
@@ -11291,12 +11333,31 @@ async function handleChatPost(
               down" are different claims and only one of them is true here.
             */
             logRequestError(
-                "chat_unclassified_local_failure",
+                clientGaveUp ? "chat_cancelled_before_dispatch" : "chat_unclassified_local_failure",
                 traceId,
                 providerError,
                 dispatchModelIdForLog,
-                { failureLayer: "application", phase: "request" }
+                { failureLayer: clientGaveUp ? "none" : "application", phase: "request" }
             );
+            if (clientGaveUp) {
+                // Nobody is reading this; it exists so the trace does not
+                // claim an application fault. A 499 code outside the
+                // recordable set writes no TraceErrorEvidence or Sentry event.
+                return withoutRejectionLine(tracedJsonError(
+                    "The request was cancelled.",
+                    "CHAT_REQUEST_CANCELLED",
+                    499,
+                    traceId,
+                    undefined,
+                    {
+                        phase: "request",
+                        failureLayer: null,
+                        provider: dispatchProviderForLog,
+                        modelId: dispatchModelIdForLog,
+                        retryable: false,
+                    }
+                ));
+            }
             return withoutRejectionLine(tracedJsonError(
                 "The request could not be processed.",
                 "CHAT_APPLICATION_ERROR",

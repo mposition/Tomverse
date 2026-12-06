@@ -84,6 +84,9 @@ export async function readSettlementFailures(
       },
       pricingSnapshot: true,
       reconciledAt: true,
+      // An external API request records why it failed on its receipt, not on
+      // the reservation (lib/externalApiInference.ts recordReceipt).
+      externalApiRequest: { select: { errorCode: true } },
     },
   });
   const readLimited = reservations.length > SETTLEMENT_FAILURE_READ_MAX;
@@ -122,7 +125,7 @@ export async function readSettlementFailures(
     modelId: r.modelId,
     status: r.status,
     outcome: r.outcome,
-    lastError: r.lastError,
+    lastError: r.lastError ?? r.externalApiRequest?.errorCode ?? null,
     hasProviderRequest: r.providerRequestId !== null,
     providerCosts: r.attemptUsage.length
       ? r.attemptUsage.map((a) => ({
