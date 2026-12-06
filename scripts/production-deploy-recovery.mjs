@@ -203,7 +203,14 @@ try {
         // landed meanwhile must not be overwritten by this older one, nor
         // leave the services split between the two.
         if ((await mainHead()) !== sha) {
-          decision = { action: "report", reason: "main_moved_during_recovery", services: services.slice(index) };
+          // Name every service still needing a person: the ones not reached
+          // and any whose start already failed.
+          const failedEarlier = results.filter((r) => r.ok !== true && r.leftAlone !== true);
+          decision = {
+            action: "report",
+            reason: "main_moved_during_recovery",
+            services: [...failedEarlier.map(({ serviceId, serviceName }) => ({ serviceId, serviceName })), ...services.slice(index)],
+          };
           console.log("main moved to a newer commit; no further deployment started.");
           break;
         }

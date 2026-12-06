@@ -244,7 +244,10 @@ test("a deployment still WAITING is left for a person, never deployed over", () 
   assert.equal(decision.reason, "deployment_waiting");
   assert.deepEqual(decision.services.map((s) => s.serviceName), ["Tomverse"]);
   const text = buildRecoveryMessage({ decision, sha: SHA, classified: classifyCommitRuns(releaseRuns) });
-  assert.match(text, /WAITING/);
+  assert.match(text, /WAITING for: Tomverse/);
+  const voiceWaiting = deployments.map((d) => (d.serviceId === "voice" ? { ...d, status: "WAITING" } : d));
+  const voiceDecision = decide({ deployments: voiceWaiting });
+  assert.match(buildRecoveryMessage({ decision: voiceDecision, sha: SHA, classified: classifyCommitRuns(releaseRuns) }), /WAITING for: Voice Recovery/);
 });
 
 test("when main moves mid-recovery the message says what was already started", () => {
@@ -287,4 +290,11 @@ test("the workflow cannot skip the deployment it watches, and deploys only behin
   assert.doesNotMatch(script, /process\.exit\(1\)/);
   // One serviceInstanceDeployV2 call site, inside the deploy branch.
   assert.equal(script.match(/serviceInstanceDeployV2\(/g)?.length, 1);
+});
+
+test("when main moves mid-recovery, a service whose start already failed is still named", () => {
+  const script = readFileSync(new URL("../scripts/production-deploy-recovery.mjs", import.meta.url), "utf8");
+  const moved = script.slice(script.indexOf('reason: "main_moved_during_recovery"') - 400, script.indexOf('reason: "main_moved_during_recovery"') + 200);
+  assert.match(moved, /failedEarlier/);
+  assert.match(moved, /services\.slice\(index\)/);
 });

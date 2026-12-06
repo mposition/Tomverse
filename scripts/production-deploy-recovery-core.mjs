@@ -217,7 +217,9 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
       );
     } else {
       lines.push(
-        decision.services.length > 0 && decision.reason !== "deployment_waiting"
+        decision.reason === "deployment_waiting"
+          ? `:large_orange_circle: A Dependabot run failed on ${shortSha} and every other run on the commit passed, but Railway still shows the deployment as WAITING for: ${names}. Not redeployed automatically. Check those services and press Deploy Latest Commit if a row turns SKIPPED.`
+          : decision.services.length > 0
           ? `:large_orange_circle: Production deployment of ${shortSha} was skipped only because of Dependabot runs (every other run on the commit passed). Not redeployed automatically: ${why}. Press Deploy Latest Commit on: ${names}.`
           : `:large_orange_circle: A Dependabot run failed on ${shortSha} and every other run on the commit passed, so Railway has most likely skipped the Tomverse web deployment (Wait for CI counts Dependabot's runs). Not checked or redeployed automatically: ${why}. Check the Tomverse service and press Deploy Latest Commit if its row is SKIPPED.`
       );
