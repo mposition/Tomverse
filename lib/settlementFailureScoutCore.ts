@@ -54,6 +54,8 @@ export type SettlementFailureRow = {
     readonly outcome: string;
     readonly failureLayer: string;
     readonly errorClass: string | null;
+    /** The durable dispatch boundary was entered (dispatchStartedAt or dispatchedAt). */
+    readonly dispatched: boolean;
   }>;
 };
 
@@ -64,8 +66,15 @@ export type SettlementFailureGroup = {
   readonly models: string[];
   readonly traces: string[];
   readonly noProviderRequest: number;
-  /** Cost settled on turns with no provider request and no provider usage. */
-  readonly phantomCostMicroUsd: number;
+  /** Turns whose routing attempts entered the dispatch boundary. */
+  readonly dispatched: number;
+  /**
+   * Cost settled from the reservation estimate: no provider usage and no
+   * provider request id. Not proof that no call went out -- `dispatched` and
+   * the attempt layer say that -- only that the provider's own figure is
+   * missing from what was booked.
+   */
+  readonly estimatedCostMicroUsd: number;
 };
 
 /** A fixed code from the stored reason; free text never reaches the model. */
@@ -84,7 +93,7 @@ export const isSettlementFailure = (row: SettlementFailureRow) =>
     row.outcome === "empty" ||
     row.reconciled);
 
-const phantomCost = (row: SettlementFailureRow) =>
+const estimatedCost = (row: SettlementFailureRow) =>
   !row.hasProviderRequest && row.usageSource !== "provider_usage_metadata"
     ? Number(row.settledCostMicroUsd)
     : 0;
@@ -105,25 +114,25 @@ export function signatureOf(row: SettlementFailureRow) {
     .join(" · ");
 }
 
-/** The day's failures by cause, the largest and the costly first. */
+/** The day's failures by cause, those with estimate-settled cost and the largest first. */
 export function groupSettlementFailures(
   rows: readonly SettlementFailureRow[],
 ): SettlementFailureGroup[] {
   const groups = new Map<
     string,
-    { rows: SettlementFailureRow[]; phantom: number }
+    { rows: SettlementFailureRow[]; estimated: number }
   >();
   for (const row of rows.filter(isSettlementFailure)) {
     const key = signatureOf(row);
-    const group = groups.get(key) ?? { rows: [], phantom: 0 };
+    const group = groups.get(key) ?? { rows: [], estimated: 0 };
     group.rows.push(row);
-    group.phantom += phantomCost(row);
+    group.estimated += estimatedCost(row);
     groups.set(key, group);
   }
   return [...groups.entries()]
     .sort(
       ([, a], [, b]) =>
-        Number(b.phantom > 0) - Number(a.phantom > 0) ||
+        Number(b.estimated > 0) - Number(a.estimated > 0) ||
         b.rows.length - a.rows.length,
     )
     .map(([signature, group], index) => ({
@@ -133,58 +142,96 @@ export function groupSettlementFailures(
       models: [...new Set(group.rows.map((r) => r.modelId))].sort(),
       traces: group.rows.slice(0, SAMPLE_TRACES).map((r) => r.traceId),
       noProviderRequest: group.rows.filter((r) => !r.hasProviderRequest).length,
-      phantomCostMicroUsd: group.phantom,
+      dispatched: group.rows.filter((r) => r.attempts.some((a) => a.dispatched)).length,
+      estimatedCostMicroUsd: group.estimated,
     }));
 }
 
 const usd = (micro: number) => `$${(micro / 1_000_000).toFixed(2)}`;
+const MODELS_SHOWN = 6;
+const LINE_MAX = 700;
 
 export const groupEvidence = (day: string, g: SettlementFailureGroup) =>
-  `[${g.tag}] ${day} · n=${g.count} · ${g.signature} · models=${g.models.join(",")} · no provider request=${g.noProviderRequest}${g.phantomCostMicroUsd > 0 ? ` · provider cost settled without a provider call=${usd(g.phantomCostMicroUsd)}` : ""} · traces=${g.traces.join(",")}`;
+  [
+    `[${g.tag}] ${day}`,
+    `n=${g.count}`,
+    g.signature,
+    `models=${g.models.slice(0, MODELS_SHOWN).join(",")}${g.models.length > MODELS_SHOWN ? ` +${g.models.length - MODELS_SHOWN}` : ""}`,
+    `no provider request id=${g.noProviderRequest}`,
+    `dispatch boundary entered=${g.dispatched}`,
+    g.estimatedCostMicroUsd > 0
+      ? `provider cost settled on the reservation estimate (no provider usage, no request id)=${usd(g.estimatedCostMicroUsd)}`
+      : "",
+    `traces=${g.traces.join(",")}`,
+  ]
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, LINE_MAX);
 
+const untagged = (title: string) =>
+  title.replace(/^\[S\d+\]\s*/, "").replace(/\s+/g, " ").trim().toLowerCase();
+
+const HEAD = (day: string, readLimited: boolean) => [
+  `Settlement review of ${day} (Brisbane day), NOT a page: chat turns whose credit reservation was refunded or settled in an error state, grouped by cause. Cancelled turns are excluded.${readLimited ? " Only the day's first rows were read; counts are a lower bound." : ""}`,
+  "Each [Sn] line is one cause: source, settlement outcome and status, the stored reason code, the last failed routing attempt as failureLayer/errorClass, the models, how many turns entered the dispatch boundary, and sample trace ids an engineer can look up.",
+  "A cost settled on the reservation estimate means the provider budget was charged without the provider's own usage figure. Whether a call actually went out is shown by the dispatch count and the attempt layer (billing, process or application are our side): judge from those, not from the missing request id alone.",
+  "For each group that points at a product or code defect (a guard refusing turns it should allow, an error filed under the wrong layer, provider budget charged for a call that never went out, a repeated provider failure the product could avoid), give a concrete code-level fix and how to verify it. Use area other unless another fits. Prefix each Korean title with the exact [Sn] tag of the group it is about. Skip groups that are expected behaviour.",
+];
+
+/**
+ * The submission and the groups it actually shows. A line that does not fit is
+ * skipped, not the rest; only the shown groups may be named by a suggestion.
+ */
 export function settlementFailureInput(
   day: string,
   groups: readonly SettlementFailureGroup[],
-): ScoutSubmission {
-  const head = [
-    `Settlement review of ${day} (Brisbane day), NOT a page: chat turns whose credit reservation was refunded or settled in an error state, grouped by cause. Cancelled turns are excluded.`,
-    "Each [Sn] line is one cause: source, settlement outcome and status, the stored reason code, the last failed routing attempt as failureLayer/errorClass, the models, and sample trace ids an engineer can look up.",
-    "For each group that points at a product or code defect (a guard refusing turns it should allow, an error classified as the wrong layer, a provider cost booked when no provider call was made, a repeated provider failure the product could avoid), give a concrete code-level fix and how to verify it. A provider cost settled without a provider call is high severity. Use area other unless another fits. Prefix each Korean title with the exact [Sn] tag of the group it is about. Skip groups that are expected behaviour.",
-  ];
-  const lines = [...head];
-  let size = head.join("\n").length;
+  readLimited = false,
+): { submission: ScoutSubmission; shown: SettlementFailureGroup[] } {
+  const lines = HEAD(day, readLimited);
+  let size = lines.join("\n").length;
+  const shown: SettlementFailureGroup[] = [];
   for (const group of groups) {
     const line = groupEvidence(day, group);
-    if (size + line.length + 1 > SIGNALS_MAX) break;
+    if (size + line.length + 1 > SIGNALS_MAX) continue;
     lines.push(line);
+    shown.push(group);
     size += line.length + 1;
   }
   return {
-    kind: "catalogue",
-    subject: SETTLEMENT_FAILURE_SUBJECT,
-    language: null,
-    images: [],
-    signals: lines.join("\n"),
+    shown,
+    submission: {
+      kind: "catalogue",
+      subject: SETTLEMENT_FAILURE_SUBJECT,
+      language: null,
+      images: [],
+      signals: lines.join("\n"),
+    },
   };
 }
 
-/** Suggestions tied to a group the model was shown; anything else is dropped. */
+/**
+ * Suggestions tied to a group the model was shown; anything else is dropped.
+ * The [Sn] tag is that day's rank, so it is taken off the stored title and
+ * left out of the duplicate check: the same defect under another tag tomorrow
+ * is still a duplicate.
+ */
 export function verifiedSettlementIdeas(
   day: string,
-  groups: readonly SettlementFailureGroup[],
+  shown: readonly SettlementFailureGroup[],
   suggestions: readonly ScoutSuggestion[],
   existing: readonly string[],
 ) {
-  const seen = new Set(existing.map((t) => t.trim().toLowerCase()));
+  const seen = new Set(existing.map(untagged));
   return suggestions.flatMap((s) => {
     const tag = /^\[(S\d+)\]\s+\S/.exec(s.title)?.[1];
-    const group = groups.find((g) => g.tag === tag);
-    const title = s.title.trim().toLowerCase();
-    if (!group || seen.has(title)) return [];
-    seen.add(title);
+    const group = shown.find((g) => g.tag === tag);
+    const key = untagged(s.title);
+    if (!group || !key || seen.has(key)) return [];
+    seen.add(key);
     return [
       {
         ...s,
+        title: s.title.replace(/^\[S\d+\]\s*/, "").trim(),
         evidence: [groupEvidence(day, group), s.evidence]
           .join("\n")
           .slice(0, 1000),

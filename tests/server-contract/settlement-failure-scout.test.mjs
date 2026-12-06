@@ -28,7 +28,7 @@ const row = (over = {}) => ({
   settledCostMicroUsd: 8_670_000n,
   usageSource: "fallback_estimator",
   reconciled: false,
-  attempts: [{ outcome: "failed_pre_token", failureLayer: "provider", errorClass: "provider_unknown" }],
+  attempts: [{ outcome: "failed_pre_token", failureLayer: "provider", errorClass: "provider_unknown", dispatched: false }],
   ...over,
 });
 
@@ -54,11 +54,11 @@ test("cancelled turns and clean settlements are not failures", () => {
   assert.equal(core.isSettlementFailure(row({ status: "settled", outcome: "completed", reconciled: true })), true);
 });
 
-test("failures group by cause, with provider cost booked without a provider call first", () => {
+test("failures group by cause, estimate-settled provider cost first", () => {
   const groups = core.groupSettlementFailures([
-    row({ outcome: "failed", status: "settled", settledCostMicroUsd: 0n, attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted" }] }),
-    row({ outcome: "failed", status: "settled", settledCostMicroUsd: 0n, attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted" }] }),
-    row({ outcome: "failed", status: "settled", settledCostMicroUsd: 0n, attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted" }] }),
+    row({ outcome: "failed", status: "settled", settledCostMicroUsd: 0n, attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted", dispatched: true }] }),
+    row({ outcome: "failed", status: "settled", settledCostMicroUsd: 0n, attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted", dispatched: true }] }),
+    row({ outcome: "failed", status: "settled", settledCostMicroUsd: 0n, attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted", dispatched: true }] }),
     row(),
     row({ modelId: "gemini-carbon" }),
     row({ outcome: "cancelled" }),
@@ -67,42 +67,73 @@ test("failures group by cause, with provider cost booked without a provider call
   assert.equal(groups[0].tag, "S1");
   assert.equal(groups[0].count, 2);
   assert.deepEqual(groups[0].models, ["claude-fable-5-2", "gemini-carbon"]);
-  assert.equal(groups[0].phantomCostMicroUsd, 17_340_000);
+  assert.equal(groups[0].estimatedCostMicroUsd, 17_340_000);
+  assert.equal(groups[0].dispatched, 0);
   assert.match(groups[0].signature, /attempt=provider\/provider_unknown/);
   assert.equal(groups[1].count, 3);
-  assert.equal(groups[1].phantomCostMicroUsd, 0);
-  // Cost settled on the provider's own usage is not phantom.
-  assert.equal(core.groupSettlementFailures([row({ usageSource: "provider_usage_metadata" })])[0].phantomCostMicroUsd, 0);
+  assert.equal(groups[1].estimatedCostMicroUsd, 0);
+  assert.equal(groups[1].dispatched, 3);
+  // Cost settled on the provider's own usage is not an estimate.
+  assert.equal(core.groupSettlementFailures([row({ usageSource: "provider_usage_metadata" })])[0].estimatedCostMicroUsd, 0);
 });
 
 test("the model sees codes and trace ids, never free text from the stored reason", () => {
   const groups = core.groupSettlementFailures([row({ lastError: "reconcile_failed:user wrote my secret plan here" })]);
-  const input = core.settlementFailureInput("2026-12-05", groups);
+  const input = core.settlementFailureInput("2026-12-05", groups).submission;
   assert.equal(input.kind, "catalogue");
   assert.equal(input.subject, core.SETTLEMENT_FAILURE_SUBJECT);
   assert.match(input.signals, /reason=reconcile_failed/);
   assert.doesNotMatch(input.signals, /secret plan/);
-  assert.match(input.signals, /provider cost settled without a provider call=\$8\.67/);
+  // A missing request id is reported as an estimate, not as proof no call went out.
+  assert.match(input.signals, /settled on the reservation estimate \(no provider usage, no request id\)=\$8\.67/);
+  assert.match(input.signals, /dispatch boundary entered=0/);
+  assert.doesNotMatch(input.signals, /without a provider call=/);
 });
 
 test("signals stay within the Scout's 4,000 characters", () => {
   const rows = Array.from({ length: 400 }, (_, i) => row({ modelId: `model-${i}`, source: `source-${i}` }));
-  const input = core.settlementFailureInput("2026-12-05", core.groupSettlementFailures(rows));
-  assert.ok(input.signals.length <= 4000, `signals ${input.signals.length}`);
-  assert.match(input.signals, /\[S1\]/);
+  const groups = core.groupSettlementFailures(rows);
+  const { submission, shown } = core.settlementFailureInput("2026-12-05", groups, true);
+  assert.ok(submission.signals.length <= 4000, `signals ${submission.signals.length}`);
+  assert.match(submission.signals, /\[S1\]/);
+  assert.match(submission.signals, /lower bound/);
+  assert.ok(shown.length > 0 && shown.length < groups.length);
+  for (const group of groups) assert.equal(submission.signals.includes(`[${group.tag}] `), shown.includes(group));
 });
 
+test("a line that does not fit is skipped, not every group after it", () => {
+  const long = { tag: "S1", signature: "x".repeat(690), count: 1, models: [], traces: [], noProviderRequest: 0, dispatched: 0, estimatedCostMicroUsd: 0 };
+  const small = (tag) => ({ ...long, tag, signature: "small" });
+  const groups = [small("S1"), ...Array.from({ length: 4 }, (_, i) => ({ ...long, tag: `S${i + 2}` })), small("S6")];
+  const { shown } = core.settlementFailureInput("2026-12-05", groups);
+  assert.ok(shown.some((g) => g.tag === "S6"), shown.map((g) => g.tag).join(","));
+  assert.ok(shown.length < groups.length);
+});
+
+const suggestion = (title) => ({ title, area: "other", severity: "high", evidence: "e", suggestion: "s" });
+
 test("only suggestions tagged with a group shown to the model are kept", () => {
-  const groups = core.groupSettlementFailures([row()]);
-  const suggestion = (title) => ({ title, area: "other", severity: "high", evidence: "e", suggestion: "s" });
+  const groups = core.groupSettlementFailures([row(), row({ outcome: "failed" })]);
   const kept = core.verifiedSettlementIdeas(
     "2026-12-05",
-    groups,
-    [suggestion("[S1] 도구 단계 거절이 공급자 비용으로 정산됨"), suggestion("[S9] 없는 그룹"), suggestion("태그 없음"), suggestion("[S1] 이미 있음")],
-    ["[S1] 이미 있음"],
+    groups.slice(0, 1),
+    [suggestion("[S1] 도구 단계 거절이 공급자 비용으로 정산됨"), suggestion("[S2] 보여 주지 않은 그룹"), suggestion("[S9] 없는 그룹"), suggestion("태그 없음")],
+    [],
   );
   assert.equal(kept.length, 1);
+  assert.equal(kept[0].title, "도구 단계 거절이 공급자 비용으로 정산됨");
   assert.match(kept[0].evidence, /^\[S1\] 2026-12-05 · n=1/);
+});
+
+test("the same defect under another day's tag is still a duplicate", () => {
+  const groups = core.groupSettlementFailures([row(), row({ outcome: "failed" })]);
+  const kept = core.verifiedSettlementIdeas(
+    "2026-12-06",
+    groups,
+    [suggestion("[S2] 도구 단계 거절이 공급자 비용으로 정산됨"), suggestion("[S1]  도구 단계 거절이  공급자 비용으로 정산됨")],
+    ["도구 단계 거절이 공급자 비용으로 정산됨"],
+  );
+  assert.equal(kept.length, 0);
 });
 
 test("the route sits behind the Scout's switch and secret", () => {

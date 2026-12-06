@@ -21,10 +21,17 @@ const usageSourceOf = (snapshot: unknown) =>
     ? String((snapshot as { usageSource: unknown }).usageSource)
     : null;
 
+/**
+ * Rows read per day. A bound on one route call (120 s, one query's parameter
+ * list), not on what is worth knowing: a day past it is reported as a lower
+ * bound, and a day that large is an incident the groups already show.
+ */
+export const SETTLEMENT_FAILURE_READ_MAX = 5000;
+
 /** The previous Brisbane day's failed settlements, read-only. */
 export async function readSettlementFailures(
   window: { start: Date; end: Date },
-): Promise<SettlementFailureRow[]> {
+): Promise<{ rows: SettlementFailureRow[]; readLimited: boolean }> {
   const reservations = await prisma.chatCreditReservation.findMany({
     where: {
       createdAt: { gte: window.start, lt: window.end },
@@ -40,6 +47,7 @@ export async function readSettlementFailures(
       ],
     },
     orderBy: { createdAt: "asc" },
+    take: SETTLEMENT_FAILURE_READ_MAX + 1,
     select: {
       traceId: true,
       source: true,
@@ -54,14 +62,22 @@ export async function readSettlementFailures(
       reconciledAt: true,
     },
   });
-  if (!reservations.length) return [];
+  const readLimited = reservations.length > SETTLEMENT_FAILURE_READ_MAX;
+  if (readLimited) reservations.length = SETTLEMENT_FAILURE_READ_MAX;
+  if (!reservations.length) return { rows: [], readLimited };
   const runs = await prisma.routingRun.findMany({
     where: { traceId: { in: [...new Set(reservations.map((r) => r.traceId))] } },
     select: {
       traceId: true,
       routingAttempts: {
         orderBy: { attemptIndex: "asc" },
-        select: { outcome: true, failureLayer: true, errorClass: true },
+        select: {
+          outcome: true,
+          failureLayer: true,
+          errorClass: true,
+          dispatchStartedAt: true,
+          dispatchedAt: true,
+        },
       },
     },
   });
@@ -69,9 +85,14 @@ export async function readSettlementFailures(
   for (const run of runs)
     attemptsByTrace.set(run.traceId, [
       ...(attemptsByTrace.get(run.traceId) ?? []),
-      ...run.routingAttempts,
+      ...run.routingAttempts.map((a) => ({
+        outcome: a.outcome,
+        failureLayer: a.failureLayer,
+        errorClass: a.errorClass,
+        dispatched: a.dispatchStartedAt !== null || a.dispatchedAt !== null,
+      })),
     ]);
-  return reservations.map((r) => ({
+  const rows = reservations.map((r) => ({
     traceId: r.traceId,
     source: r.source,
     modelId: r.modelId,
@@ -85,6 +106,7 @@ export async function readSettlementFailures(
     reconciled: r.reconciledAt !== null,
     attempts: attemptsByTrace.get(r.traceId) ?? [],
   }));
+  return { rows, readLimited };
 }
 
 /**
@@ -96,10 +118,13 @@ export async function proposeSettlementFailureFixes(now = new Date()) {
   const { day, start, end } = previousBrisbaneDay(now);
   const { modelId } = await readScoutSettings();
   if (!modelId) return { judged: false, reason: "model_off" as const, day };
-  const groups = groupSettlementFailures(
-    await readSettlementFailures({ start, end }),
+  const { rows, readLimited } = await readSettlementFailures({ start, end });
+  const { submission, shown } = settlementFailureInput(
+    day,
+    groupSettlementFailures(rows),
+    readLimited,
   );
-  if (!groups.length)
+  if (!shown.length)
     return { judged: false, reason: "nothing_to_triage" as const, day };
   const llm = await scoutLlmFor(modelId);
   if (!llm) return { judged: false, reason: "model_off" as const, day };
@@ -110,7 +135,7 @@ export async function proposeSettlementFailureFixes(now = new Date()) {
     onceOnUtcDay: now.toISOString().slice(0, 10),
   });
   if ("refused" in grant) return { judged: false, reason: grant.refused, day };
-  const judgement = await llm.judge(settlementFailureInput(day, groups), existing);
+  const judgement = await llm.judge(submission, existing);
   if (!judgement.suggestions) {
     await settleScoutCall(grant.id, {
       ok: false,
@@ -120,7 +145,7 @@ export async function proposeSettlementFailureFixes(now = new Date()) {
     });
     return { judged: false, reason: "model_failed" as const, day };
   }
-  const ideas = verifiedSettlementIdeas(day, groups, judgement.suggestions, existing);
+  const ideas = verifiedSettlementIdeas(day, shown, judgement.suggestions, existing);
   const stored = await prisma.$transaction(async (tx) => {
     if (ideas.length)
       await tx.productResearchSuggestion.createMany({
@@ -142,5 +167,5 @@ export async function proposeSettlementFailureFixes(now = new Date()) {
     });
     return ideas.length;
   });
-  return { judged: true, stored, groups: groups.length, day };
+  return { judged: true, stored, groups: shown.length, readLimited, day };
 }

@@ -393,7 +393,7 @@ Chromium sandbox가 떴는지(`on`), 재시도로 sandbox 없이 떴는지(`off`
   열리고, 이메일 수신 동의는 끈 채로(대화상자 기본값) 보내므로 나가는 메일은 모든 신고가 보내는 지원 알림 하나입니다. walker 자신의 쓰기 규칙이
   그 턴 동안 막은 쓰기가 있으면 walker의 실패일 수 있어 신고하지 않습니다(동선의 앞 단계에서 막힌 쓰기는 뒤 턴의 신고를 막지 않습니다). 실행 줄의 `turnFailures`·`reported`가 그 수입니다.
 - **배포 직후 점검**(`generated.deploy-check`, 앱 변수 `PRODUCT_RESEARCH_SCOUT_DEPLOY_CHECK_ENABLED`로 기본 꺼짐). walker는 매시 정각에 돌고,
-  18:00 UTC가 아닌 실행은 이 점검만 합니다(`scoutRunMode`). 작은 CSV를 붙인 실제 턴 한 번이며, 허가 원장의 subject에 앱의 build commit이 들어가
+  18:00 UTC가 아닌 실행은 이 점검만 합니다(`scoutRunMode`). 예외로 14:00 UTC(00:00 브리즈번) 실행은 먼저 전날 브리즈번 하루의 실패 정산 검토(`settlement-failures`, 모델 호출 하루 1회, 같은 하루 상한)를 합니다(`scoutSettlementHour`, 운영자 결정 2026-12-06). 작은 CSV를 붙인 실제 턴 한 번이며, 허가 원장의 subject에 앱의 build commit이 들어가
   같은 build는 한 번만 점검합니다(`scoutGenerationPermitSubject`). 새 build가 없으면 허가가 나가지 않아 비용이 없습니다. 정상이면 판정 호출도 쓰지
   않고, 실패하면 위처럼 신고하고 판정에 넘깁니다. 답을 받기 전 단계(업로드, 초안 복원)에서 멈춘 점검도 실패로 판정에 넘깁니다. 하루 횟수 안에서 다른 생성보다 먼저 나갑니다. 2026-11-16에는 21:01 AEST에 배포된 release가
   답을 깨뜨렸는데 다음 일일 실행까지 7시간이 걸렸습니다.
