@@ -67,8 +67,16 @@ export async function readSettlementFailures(
       outcome: true,
       lastError: true,
       providerRequestId: true,
-      reservedCostMicroUsd: true,
       settledCostMicroUsd: true,
+      // Provider cost is every attempt, at its own rates (routing policy §7).
+      attemptUsage: {
+        select: {
+          costMicroUsd: true,
+          usageSource: true,
+          costSource: true,
+          adjustments: { select: { costDeltaMicroUsd: true } },
+        },
+      },
       pricingSnapshot: true,
       reconciledAt: true,
     },
@@ -111,9 +119,21 @@ export async function readSettlementFailures(
     outcome: r.outcome,
     lastError: r.lastError,
     hasProviderRequest: r.providerRequestId !== null,
-    reservedCostMicroUsd: r.reservedCostMicroUsd,
-    settledCostMicroUsd: r.settledCostMicroUsd,
-    usageSource: usageSourceOf(r.pricingSnapshot),
+    providerCosts: r.attemptUsage.length
+      ? r.attemptUsage.map((a) => ({
+          costMicroUsd:
+            Number(a.costMicroUsd) +
+            a.adjustments.reduce((sum, d) => sum + Number(d.costDeltaMicroUsd), 0),
+          usageSource: a.usageSource,
+          costSource: a.costSource,
+        }))
+      : [
+          {
+            costMicroUsd: Number(r.settledCostMicroUsd),
+            usageSource: usageSourceOf(r.pricingSnapshot),
+            costSource: "reservation_settlement",
+          },
+        ],
     reconciled: r.reconciledAt !== null,
     attempts: attemptsByTrace.get(r.traceId) ?? [],
   }));

@@ -637,7 +637,9 @@ export const AGENT_RUNNER_SERVICES: readonly AgentRunnerService[] = [
     // turn, scoutRunMode in lib/productResearchScoutBrowserPolicy.mjs); once a
     // day at 18:00 UTC (04:00 Brisbane) it also captures the public pages, generated
     // files and catalogue and posts each to its environment's app, which asks
-    // the model. Its first run is also the check that Chromium keeps its
+    // the model; and at 14:00 UTC (00:00 Brisbane), after that hour's build
+    // check, it asks the app to review the previous Brisbane day's failed
+    // settlements (scoutSettlementHour). Its first run is also the check that Chromium keeps its
     // sandbox in a Railway container. dev first, where it sends to the dev
     // app; production once main carries it. Not staging, which builds from
     // `test` (docs/ops/dev-test-lanes.md).

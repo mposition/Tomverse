@@ -24,9 +24,7 @@ const row = (over = {}) => ({
   outcome: "empty",
   lastError: null,
   hasProviderRequest: false,
-  reservedCostMicroUsd: 8_840_000n,
-  settledCostMicroUsd: 8_670_000n,
-  usageSource: "fallback_estimator",
+  providerCosts: [{ costMicroUsd: 8_670_000, usageSource: "fallback_estimator", costSource: "reservation_settlement" }],
   reconciled: false,
   attempts: [{ outcome: "failed_pre_token", failureLayer: "provider", errorClass: "provider_unknown", dispatched: false }],
   ...over,
@@ -56,9 +54,9 @@ test("cancelled turns and clean settlements are not failures", () => {
 
 test("failures group by cause, estimate-settled provider cost first", () => {
   const groups = core.groupSettlementFailures([
-    row({ outcome: "failed", status: "settled", settledCostMicroUsd: 0n, attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted", dispatched: true }] }),
-    row({ outcome: "failed", status: "settled", settledCostMicroUsd: 0n, attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted", dispatched: true }] }),
-    row({ outcome: "failed", status: "settled", settledCostMicroUsd: 0n, attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted", dispatched: true }] }),
+    row({ outcome: "failed", status: "settled", providerCosts: [], attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted", dispatched: true }] }),
+    row({ outcome: "failed", status: "settled", providerCosts: [], attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted", dispatched: true }] }),
+    row({ outcome: "failed", status: "settled", providerCosts: [], attempts: [{ outcome: "failed_post_token", failureLayer: "stream", errorClass: "stream_aborted", dispatched: true }] }),
     row(),
     row({ modelId: "gemini-carbon" }),
     row({ outcome: "cancelled" }),
@@ -74,7 +72,33 @@ test("failures group by cause, estimate-settled provider cost first", () => {
   assert.equal(groups[1].estimatedCostMicroUsd, 0);
   assert.equal(groups[1].dispatched, 3);
   // Cost settled on the provider's own usage is not an estimate.
-  assert.equal(core.groupSettlementFailures([row({ usageSource: "provider_usage_metadata" })])[0].estimatedCostMicroUsd, 0);
+  assert.equal(core.groupSettlementFailures([row({ providerCosts: [{ costMicroUsd: 500, usageSource: "provider_usage_metadata", costSource: "provider_usage" }] })])[0].estimatedCostMicroUsd, 0);
+});
+
+/*
+ * Provider cost accounting is every attempt at its own rates (routing policy
+ * §7), not the one attempt the user paid for: a fallback turn's primary is a
+ * real provider charge too.
+ */
+test("provider cost is every attempt, with the part priced without provider usage apart", () => {
+  const fallback = row({
+    providerCosts: [
+      { costMicroUsd: 2_000_000, usageSource: "fallback_estimator", costSource: "reserved_upper_bound" },
+      { costMicroUsd: 300_000, usageSource: "provider_usage_metadata", costSource: "provider_usage" },
+    ],
+  });
+  const [group] = core.groupSettlementFailures([fallback]);
+  assert.equal(group.providerCostMicroUsd, 2_300_000);
+  assert.equal(group.estimatedCostMicroUsd, 2_000_000);
+  assert.deepEqual(group.costSources, ["fallback_estimator/reserved_upper_bound", "provider_usage_metadata/provider_usage"]);
+  const line = core.groupEvidence("2026-12-05", group);
+  assert.match(line, /provider cost booked, all attempts=\$2\.30 \(without provider usage=\$2\.00; usage\/cost source=fallback_estimator\/reserved_upper_bound,provider_usage_metadata\/provider_usage\)/);
+});
+
+test("the attempt rows and their adjustments are what the read uses", () => {
+  const source = readFileSync("lib/settlementFailureScout.ts", "utf8");
+  assert.match(source, /attemptUsage: \{\s*select: \{\s*costMicroUsd: true,\s*usageSource: true,\s*costSource: true,\s*adjustments: \{ select: \{ costDeltaMicroUsd: true \} \}/);
+  assert.match(source, /Number\(a\.costMicroUsd\) \+\s*a\.adjustments\.reduce/);
 });
 
 test("the model sees codes and trace ids, never free text from the stored reason", () => {
@@ -85,7 +109,7 @@ test("the model sees codes and trace ids, never free text from the stored reason
   assert.match(input.signals, /reason=reconcile_failed/);
   assert.doesNotMatch(input.signals, /secret plan/);
   // A missing request id is reported as an estimate, not as proof no call went out.
-  assert.match(input.signals, /settled on the reservation estimate \(no provider usage, no request id\)=\$8\.67/);
+  assert.match(input.signals, /provider cost booked, all attempts=\$8\.67 \(without provider usage=\$8\.67;/);
   assert.match(input.signals, /dispatch boundary entered=0/);
   assert.doesNotMatch(input.signals, /without a provider call=/);
 });
@@ -102,7 +126,7 @@ test("signals stay within the Scout's 4,000 characters", () => {
 });
 
 test("at most five groups are shown, the rest only counted, and the longest lines still fit", () => {
-  const long = { signature: "x".repeat(690), count: 1, models: [], traces: [], noProviderRequest: 0, dispatched: 0, estimatedCostMicroUsd: 0 };
+  const long = { signature: "x".repeat(690), count: 1, models: [], traces: [], noProviderRequest: 0, dispatched: 0, providerCostMicroUsd: 0, estimatedCostMicroUsd: 0, costSources: [] };
   const groups = Array.from({ length: 8 }, (_, i) => ({ ...long, tag: `S${i + 1}` }));
   const { submission, shown } = core.settlementFailureInput("2026-12-05", groups);
   assert.equal(core.SETTLEMENT_GROUPS_SHOWN_MAX, 5);

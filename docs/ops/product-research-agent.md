@@ -341,7 +341,7 @@ walker는 page origin과 `PRODUCT_RESEARCH_SCOUT_INGEST_URL`의 origin이 같을
    | Source | GitHub `mposition/Tomverse`, branch `develop`(dev) 또는 `main`(production), Root directory 비움 |
    | Build → Builder | **Dockerfile**, 경로 `docker/product-research-scout.Dockerfile`(앞에 `/` 없이) |
    | Deploy → Start command | `npm run agent:product-research-scout` |
-   | Deploy → Cron schedule | `0 * * * *` (매시; 18:00 UTC만 전체 실행, 나머지는 배포 점검) |
+   | Deploy → Cron schedule | `0 * * * *` (매시; 18:00 UTC만 전체 실행, 나머지는 배포 점검, 14:00 UTC는 배포 점검 뒤 전날 실패 정산 검토) |
    | Deploy → Restart policy | **Never** |
    | Region | `asia-southeast1-eqsg3a`, replica 1 |
    | Networking | 공개 domain을 만들지 않음 |
@@ -372,9 +372,9 @@ walker는 page origin과 `PRODUCT_RESEARCH_SCOUT_INGEST_URL`의 origin이 같을
 
 별도 스위치가 없습니다. Scout 스위치(`PRODUCT_RESEARCH_SCOUT_ENABLED`)·secret·선택 모델이 켜져 있으면, 매시 walker 중
 14:00 UTC(00:00 브리즈번) 회차가 그 시각의 배포 점검 뒤 마지막으로 `/api/internal/product-research/scout/settlement-failures`를 부릅니다(운영자 결정
-2026-12-06). 앱은 전날 브리즈번 하루에 정산되거나 재정산된(예약 시각이 아니라 끝난 시각 기준) Chat 예약 중 Refunded, outcome `failed`·`empty`, 또는 재정산된 것을 읽기만 하고
+2026-12-06). 앱은 전날 브리즈번 하루에 정산되거나 재정산된(예약 시각이 아니라 끝난 시각 기준) 크레딧 예약(`ChatCreditReservation`: Chat·음성·외부 API·검토, source로 구분) 중 Refunded, outcome `failed`·`empty`, 또는 재정산된 것을 읽기만 하고
 (사용자가 멈춘 `cancelled`는 제외) 원인별로 묶습니다: source, outcome·status, 저장된 사유 코드, 마지막 실패 routing attempt의
-`failureLayer/errorClass`. 예약 추정치로 공급자 비용이 정산된 그룹이 맨 앞이고, 하루에 우선순위 상위 5개 그룹만 모델에 보입니다(나머지는 개수만). 판정은 정산 검토 전용 시스템 프롬프트로 합니다. 모델에는 집계와 trace id만 가고
+`failureLayer/errorClass`. 공급자 비용은 사용자 정산에 쓰인 시도만이 아니라 모든 시도의 비용 원장(`ChatAttemptUsage`와 조정분)으로 합산하고, 그중 공급자 사용량 없이 추정으로 매겨진 비용이 있는 그룹이 맨 앞이며, 하루에 우선순위 상위 5개 그룹만 모델에 보입니다(나머지는 개수만). 판정은 정산 검토 전용 시스템 프롬프트로 합니다. 모델에는 집계와 trace id만 가고
 사용자 id·이메일·대화 내용은 가지 않습니다.
 
 모델 호출은 브리즈번 날짜마다 1회이고 Scout의 같은 하루 호출 상한에서 차감됩니다(실패가 없으면 호출하지 않습니다). 결과는 대상
