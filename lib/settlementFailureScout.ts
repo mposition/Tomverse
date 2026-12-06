@@ -73,7 +73,7 @@ export async function readSettlementFailures(
       lastError: true,
       providerRequestId: true,
       settledCostMicroUsd: true,
-      // Provider cost is every attempt, at its own rates (routing policy §7).
+      // Provider cost is every attempt, at its own rates (docs/policy/tomverse-chat-routing.md §7).
       attemptUsage: {
         select: {
           costMicroUsd: true,

@@ -76,9 +76,9 @@ test("failures group by cause, estimate-settled provider cost first", () => {
 });
 
 /*
- * Provider cost accounting is every attempt at its own rates (routing policy
- * §7), not the one attempt the user paid for: a fallback turn's primary is a
- * real provider charge too.
+ * Provider cost accounting is every attempt at its own rates
+ * (docs/policy/tomverse-chat-routing.md §7), not the one attempt the user paid
+ * for: a fallback turn's primary is a real provider charge too.
  */
 test("provider cost is every attempt, with the part priced without provider usage apart", () => {
   const fallback = row({
