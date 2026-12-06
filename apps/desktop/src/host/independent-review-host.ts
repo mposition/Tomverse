@@ -16,10 +16,11 @@ type ReviewInput = Extract<IndependentReviewCandidate, { diff: string }>;
 type ReviewResult = { result: ReviewModelResult } | { reason: IndependentReviewReason };
 /**
  * stage: "publish" for the review before a pull request, "finish" for the one when the run ends. apiSent: a Tomverse API request (a
- * charge) went out for this entry, or for the review before the pull request of the same run.
+ * charge) went out for this entry, or for the review before the pull request of the same run. place: where the task's final view is
+ * saved, set once the run has ended with this entry as its review.
  */
 type Entry = { owner: string; taskId: string; root: string; input?: ReviewInput; view: IndependentReviewView;
-  signal: AbortSignal; apiUnconfirmed?: true; apiSent?: true; diffHash?: string; stage: "publish" | "finish"; pending?: Promise<void> };
+  signal: AbortSignal; apiUnconfirmed?: true; apiSent?: true; diffHash?: string; stage: "publish" | "finish"; pending?: Promise<void>; place?: string };
 const reviewTimeout = 5 * 60_000;
 const maxEntries = 40;
 
@@ -27,6 +28,8 @@ export function createIndependentReviews(deps: {
   owner(): string;
   changed(): void;
   run(input: ReviewInput, signal: AbortSignal, reviewer: (name: string) => void): Promise<ReviewResult>;
+  /** Keeps the task's final view where the run's end said to, so it is still there after the app restarts. */
+  save?(place: string, owner: string, taskId: string, root: string, view: IndependentReviewView): void;
 }) {
   const entries = new Map<string, Entry>();
   /** Tasks with a Tomverse API review whose charge is unresolved: kept apart from the entries, which a stopped run deletes. */
@@ -45,6 +48,13 @@ export function createIndependentReviews(deps: {
 
   const current = (entry: Entry) => !entry.signal.aborted && deps.owner() === entry.owner &&
     entries.get(key(entry.owner, entry.taskId, entry.root)) === entry;
+
+  /** The view the task shows once its run has ended, saved when it is final and still the task's for the same account. */
+  function settle(entry: Entry) {
+    if (!entry.place || entry.view.status === "running" || !current(entry)) return;
+    try { deps.save?.(entry.place, entry.owner, entry.taskId, entry.root, entry.view); }
+    catch { /* The view stays in memory for this session when the local store is unavailable. */ }
+  }
 
   /** Starts the entry's review and keeps its promise, so a caller that reuses the entry while it runs can wait for its end. */
   function launch(entry: Entry) {
@@ -98,6 +108,7 @@ export function createIndependentReviews(deps: {
       if (!canRetry) entry.input = undefined;
       entry.view = { status: "failed", route: input.route, reason: report.reason, reviewer, canRetry, canSwitch: canRetry && !entry.apiUnconfirmed };
     }
+    settle(entry);
     deps.changed();
   }
 
@@ -132,14 +143,21 @@ export function createIndependentReviews(deps: {
   }
 
   return {
-    finish(taskId: string, root: string, candidate: IndependentReviewCandidate, signal: AbortSignal) {
+    /** place: where the final view is saved for the task (its display data), so it outlives the app. */
+    finish(taskId: string, root: string, candidate: IndependentReviewCandidate, signal: AbortSignal, place?: string) {
       const opened = open(taskId, root, candidate, signal, "finish");
       // The run has ended: whatever it sent before its pull request no longer counts for the next run.
       sentThisRun.delete(key(deps.owner(), taskId, root));
-      if (!opened?.fresh) return;
+      if (!opened) return;
       const { entry } = opened;
+      if (place) entry.place = place;
+      // The review before the pull request covered these changes: its final view is the task's (one still running saves at its end).
+      if (!opened.fresh) return settle(entry);
       if (entry.input && entry.view.status === "running") void launch(entry);
-      else deps.changed();
+      else {
+        settle(entry);
+        deps.changed();
+      }
     },
 
     /**
@@ -162,6 +180,11 @@ export function createIndependentReviews(deps: {
       return current(entry) ? entry.view : undefined;
     },
 
+    /** A deleted task: its reviews end here, so one still running never saves its view back for the task. */
+    forget(taskId: string) {
+      for (const [id, entry] of entries) if (entry.taskId === taskId) entries.delete(id);
+    },
+
     view(taskId: string, root: string) {
       const entry = entries.get(key(deps.owner(), taskId, root));
       return entry && current(entry) ? entry.view : undefined;
@@ -179,6 +202,7 @@ export function createIndependentReviews(deps: {
       } else {
         entry.input = undefined;
         entry.view = { status: "skipped", route: entry.view.route };
+        settle(entry);
         deps.changed();
       }
       return true;

@@ -1,18 +1,34 @@
 import { z } from "zod";
-import type { ReviewModelResult } from "./review-contract";
+import { reviewFinding, type ReviewModelResult } from "./review-contract";
 
 export const independentReviewRoute = z.enum(["cli", "api"]);
 export type IndependentReviewRoute = z.infer<typeof independentReviewRoute>;
 
-export type IndependentReviewReason =
-  | "workspace" | "dirty" | "diff" | "secret" | "no-checks" | "author"
-  | "no-cli" | "no-api" | "api-unconfirmed" | "api-again" | "timeout" | "provider" | "reviewer-independence" | "output" | "interrupted";
+export const independentReviewReason = z.enum(["workspace", "dirty", "diff", "secret", "no-checks", "author",
+  "no-cli", "no-api", "api-unconfirmed", "api-again", "timeout", "provider", "reviewer-independence", "output", "interrupted"]);
+export type IndependentReviewReason = z.infer<typeof independentReviewReason>;
 
+/**
+ * saved: the final view of an earlier session, read back from the task's saved display data. It is read-only: its review input is
+ * gone with that session, so nothing can be retried or sent again (a paid review never goes out on its own after a restart).
+ */
 export type IndependentReviewView =
   | { status: "running"; route: IndependentReviewRoute; reviewer?: string }
-  | { status: "done"; route: IndependentReviewRoute; reviewer: string; result: ReviewModelResult }
-  | { status: "failed"; route: IndependentReviewRoute; reason: IndependentReviewReason; canRetry: boolean; canSwitch?: boolean; reviewer?: string }
-  | { status: "skipped"; route: IndependentReviewRoute };
+  | { status: "done"; route: IndependentReviewRoute; reviewer: string; result: ReviewModelResult; saved?: true }
+  | { status: "failed"; route: IndependentReviewRoute; reason: IndependentReviewReason; canRetry: boolean; canSwitch?: boolean; reviewer?: string; saved?: true }
+  | { status: "skipped"; route: IndependentReviewRoute; saved?: true };
+
+const savedText = (max: number) => z.string().max(max);
+/** The final view as the task's display data keeps it: no charge details, no retry, and always read back as saved. */
+export const savedIndependentReview = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("done"), route: independentReviewRoute, reviewer: savedText(200), result: z.object({
+    modelId: savedText(200), modelName: savedText(200), status: z.enum(["ok", "failed", "unparseable", "cancelled"]),
+    summary: savedText(4_000).optional(), findings: z.array(reviewFinding).max(100), dropped: z.int().nonnegative().max(10_000).optional(),
+  }).strict() }).strict(),
+  z.object({ status: z.literal("failed"), route: independentReviewRoute, reason: independentReviewReason, reviewer: savedText(200).optional() }).strict(),
+  z.object({ status: z.literal("skipped"), route: independentReviewRoute }).strict(),
+]);
+export type SavedIndependentReview = z.infer<typeof savedIndependentReview>;
 
 export type IndependentReviewCandidate =
   | { route: IndependentReviewRoute; reason: IndependentReviewReason }

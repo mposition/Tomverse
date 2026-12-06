@@ -3,7 +3,7 @@ import { desktopResearchAnswerId } from "../../../../lib/desktopResearchAnswerId
 import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, nativeImage, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess, WebContentsView } from "electron";
 import { createHash, randomUUID } from "node:crypto";
-import { addTaskPull, readCodeHistoryDisplay, saveTaskPull, writeCodeHistoryDisplay } from "./code-history-display";
+import { addTaskPull, readCodeHistoryDisplay, readTaskReview, saveTaskPull, saveTaskReview, taskReviewOwner, writeCodeHistoryDisplay } from "./code-history-display";
 import { snapshotCodeTask } from "./code-history-share";
 import { codeTaskShareManagement } from "../../../../lib/codeTaskShareContract";
 import { CODE_GITHUB_PROMPT_CONTEXT, CODE_TASK_TITLE_INPUT_LIMIT } from "../../../../lib/codeTaskTitleContract";
@@ -93,8 +93,9 @@ import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopProviderCliScanCopy } from "../../../../locales/desktopProviderCliScan";
 import { cliPathStillMatches, inspectCliPath, releaseArchiveName, supportsCliPath, applyCliReleaseFixture, watchVerifiedCliPath } from "./provider-cli-path";
 import { createProviderCliHost } from "./provider-cli-host";
+import { restoreIndependentReview, saveIndependentReview } from "./independent-review-core";
 import { createIndependentReviews, gateAgentGit, reviewThroughApi, reviewThroughCli } from "./independent-review-host";
-import { independentReviewDecision, type IndependentReviewCandidate } from "../independent-review-contract";
+import { independentReviewDecision, type IndependentReviewCandidate, type IndependentReviewView } from "../independent-review-contract";
 import { desktopIndependentReviewCopy } from "../../../../locales/desktopIndependentReview";
 import { readProviderCliModels, runtimeProcessEnvironment } from "./provider-cli-exec";
 import { readGrantedValues } from "./env-grant";
@@ -724,7 +725,7 @@ async function changeCodeHistory(input: z.infer<typeof codeHistoryAction>) {
   const previous = display[row.id];
   const title = input.action === "rename" ? cleanText(input.title, codeConnection()?.key) : previous?.title;
   const pinnedAt = input.action === "pin" ? (input.pinned ? Date.now() : undefined) : previous?.pinnedAt;
-  if (title || pinnedAt || previous?.titleRequested || previous?.pulls?.length) display[row.id] = { ...previous, title, pinnedAt };
+  if (title || pinnedAt || previous?.titleRequested || previous?.pulls?.length || previous?.independentReview) display[row.id] = { ...previous, title, pinnedAt };
   else delete display[row.id];
   writeCodeHistoryDisplay(file, display);
   state.history = state.history.map((entry) => entry.id === row.id ? { ...entry, title: title ?? row.title, pinnedAt } : entry);
@@ -974,9 +975,17 @@ function refreshParallel() {
 const reviewAuthorizations = new Set<string>();
 const reviewOwner = () => state.account.stage === "connected" ? state.account.draftNamespace
   : codeConnection() ? createHash("sha256").update(codeConnection()!.key).digest("hex") : "local";
+/** The last saved review read for the selected task, so a broadcast does not read the display data again. */
+let savedReviewRead: { key: string; view: IndependentReviewView | undefined } | null = null;
 const independentReviews = createIndependentReviews({
   owner: reviewOwner,
   changed: broadcast,
+  save(place, owner, taskId, root, view) {
+    const clean = (text: string) => cleanText(cleanText(text, codeConnection()?.key), zaiKey ?? undefined);
+    const saved = saveIndependentReview(view, clean);
+    if (saved) saveTaskReview(place, taskId, { owner: taskReviewOwner(owner), root, view: saved });
+    savedReviewRead = null;
+  },
   async run(input, signal, reviewer) {
     if (signingOut || closing) return { reason: "interrupted" };
     const connection = codeConnection();
@@ -1009,17 +1018,28 @@ const independentReviews = createIndependentReviews({
   },
 });
 
-function finishIndependentReview(task: Task | null, input?: IndependentReviewCandidate, owner = chatSession.signal) {
+function finishIndependentReview(task: Task | null, input?: IndependentReviewCandidate, owner = chatSession.signal, source = projectRoot) {
   if (task?.id && task.status === "completed" && input && owner === chatSession.signal && !owner.aborted && !closing && !signingOut) {
-    independentReviews.finish(task.id, task.root, input, owner);
+    // A saved task keeps the final view with its display data; one not saved locally keeps it for this session only.
+    independentReviews.finish(task.id, task.root, input, owner, task.savedLocally === false ? undefined : codeHistoryDisplayFile(source) ?? undefined);
   }
+}
+
+/** The final review an earlier session saved for the task, read-only, for the same account and folder only. */
+function savedIndependentReview(task: Task & { id: string }) {
+  const file = task.savedLocally === false ? null : codeHistoryDisplayFile();
+  if (!file) return undefined;
+  const owner = reviewOwner();
+  const key = JSON.stringify([file, task.id, task.root, taskReviewOwner(owner)]);
+  if (savedReviewRead?.key !== key) savedReviewRead = { key, view: restoreIndependentReview(readTaskReview(file, task.id, owner, task.root)) };
+  return savedReviewRead.view;
 }
 
 function broadcast() {
   state.codeProjects = codeProjectHost.view();
   refreshParallel();
   if (state.task) state.task.independentReview = state.task.id && state.task.status === "completed"
-    ? independentReviews.view(state.task.id, state.task.root) : undefined;
+    ? independentReviews.view(state.task.id, state.task.root) ?? savedIndependentReview({ ...state.task, id: state.task.id }) : undefined;
   refreshWorktreeDraft();
   if (codePluginScope && !currentCodePlugin(codePluginScope)) revokeCodePlugin();
   const scope = currentBrowserScope();
@@ -5409,7 +5429,7 @@ const parallel = createParallelHost({
       }
       if (!live.owner.aborted) {
         notifyCodeResult(task?.status ?? "unknown");
-        finishIndependentReview(task, review?.candidate, live.owner);
+        finishIndependentReview(task, review?.candidate, live.owner, live.source);
       }
       if (browserSession && !fixture && codeConnectionSwitchPending()) syncCodeConnection(browserSession);
     } else if (review?.keyIdentity) {
@@ -6304,6 +6324,7 @@ function registerIpc() {
     const id = sessionId.parse(value);
     const file = codeHistoryDisplayFile();
     const result = await deleteHistoryTask(id);
+    if (result === "deleted") independentReviews.forget(id);
     if (result === "deleted" && file) {
       const display = readCodeHistoryDisplay(file);
       if (display[id]) {

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
 import type { AgentGitResult, AgentReviewNote, AgentReviewRequest } from "../git-actions-contract";
-import type { IndependentReviewCandidate, IndependentReviewRoute, IndependentReviewView } from "../independent-review-contract";
+import { savedIndependentReview, type IndependentReviewCandidate, type IndependentReviewRoute, type IndependentReviewView,
+  type SavedIndependentReview } from "../independent-review-contract";
 import { liveCliCatalogProvider, type LiveCliProvider } from "../provider-cli-exec-contract";
 import { MAX_REVIEW_DIFF_CHARACTERS, SEVERITY_ORDER, type ReviewModelResult } from "../review-contract";
 import { parseReviewReply } from "../review-findings";
@@ -72,6 +73,35 @@ export function publishReviewNote(view: IndependentReviewView | undefined): Agen
     description: finding.description.slice(0, 600), suggestion: finding.suggestion?.slice(0, 400) ?? null,
   }));
   return { status: "findings", reviewer: view.reviewer, ...(result.summary ? { summary: result.summary.slice(0, 600) } : {}), next: reviewFindingsNext, findings };
+}
+
+/**
+ * The final view of the review when the run ended, as the task's display data keeps it so it outlives the app: every text the reviewer
+ * wrote passes the redaction again (the diff it read was already checked, its answer is kept anyway), and nothing that could retry or
+ * charge is kept. Null while the review runs, or when the view does not fit what is kept.
+ */
+export function saveIndependentReview(view: IndependentReviewView, clean: (text: string) => string): SavedIndependentReview | null {
+  const text = (value: string, max: number) => clean(value).slice(0, max);
+  const saved = view.status === "running" ? null
+    : view.status === "skipped" ? { status: view.status, route: view.route }
+    : view.status === "failed" ? { status: view.status, route: view.route, reason: view.reason, ...(view.reviewer ? { reviewer: text(view.reviewer, 200) } : {}) }
+    : { status: view.status, route: view.route, reviewer: text(view.reviewer, 200), result: {
+      modelId: text(view.result.modelId, 200), modelName: text(view.result.modelName, 200), status: view.result.status,
+      ...(view.result.summary ? { summary: text(view.result.summary, 4_000) } : {}),
+      findings: view.result.findings.slice(0, 100).map((finding) => ({ ...finding, file: text(finding.file, 1_024),
+        description: text(finding.description, 2_000), suggestion: finding.suggestion ? text(finding.suggestion, 2_000) : null })),
+      ...(view.result.dropped ? { dropped: Math.min(view.result.dropped, 10_000) } : {}),
+    } };
+  const parsed = saved && savedIndependentReview.safeParse(saved);
+  return parsed?.success ? parsed.data : null;
+}
+
+/** A saved view read back: shown as it was, and read-only (no retry, no switch, no skip), since its review input is gone. */
+export function restoreIndependentReview(value: unknown): IndependentReviewView | undefined {
+  const parsed = savedIndependentReview.safeParse(value);
+  if (!parsed.success) return undefined;
+  const saved = parsed.data;
+  return saved.status === "failed" ? { ...saved, canRetry: false, canSwitch: false, saved: true } : { ...saved, saved: true };
 }
 
 /**
