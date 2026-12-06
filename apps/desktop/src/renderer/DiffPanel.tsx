@@ -12,7 +12,7 @@ const undoLabels = {
   undone: "fileUndone", cancelled: null, conflict: "undoConflict", unavailable: "undoUnavailable", unconfirmed: "undoUnconfirmed",
 } as const satisfies Record<UndoChangeResult, keyof typeof desktopEvidenceCopy.en | null>;
 
-export function DiffPanel({ changes, language }: { changes: Change[]; language: Language }) {
+export function DiffPanel({ changes, language, open }: { changes: Change[]; language: Language; open?: boolean }) {
   const revision = useRef(0);
   const undoButton = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] = useState("");
@@ -55,7 +55,7 @@ export function DiffPanel({ changes, language }: { changes: Change[]; language: 
     setUndoing(false);
   }
 
-  return <details><summary>{formatEvidence(copy.changes, language, { count: changes.length })}</summary>
+  return <details open={open}><summary>{formatEvidence(copy.changes, language, { count: changes.length })}</summary>
     <ul>{changes.map((file) => {
       const state = selected === file.id && inspection ? inspection.current : file.current;
       const kind = file.kind === "create" || file.kind === "update" || file.kind === "delete" ? controls[file.kind] : file.kind;

@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ArrowUp, ChartNoAxesColumnIncreasing, CircleHelp, CircleUserRound, Ellipsis, ExternalLink, File, Folder, Globe, LoaderCircle, MessageCircle, Moon, PanelLeft, Plus, Puzzle,
+  ArrowUp, ChartNoAxesColumnIncreasing, CircleHelp, CircleUserRound, Ellipsis, ExternalLink, File, Folder, Globe, LoaderCircle, MessageCircle, Moon, PanelLeft, PanelRight, Plus, Puzzle,
   Search, ShieldCheck, SlidersHorizontal, Sparkles, Square, SquareTerminal, Sun, X,
 } from "lucide-react";
 import "@tomverse/ui-tokens/tokens.css";
@@ -59,14 +59,12 @@ import { CodeDelegationPanel } from "./CodeDelegationPanel";
 import { desktopTerminalCopy } from "../../../../locales/desktopTerminal";
 import { AccountSettings, LocalMemoryPrivacy, LocalPreferences } from "./AccountSettings";
 import { Login } from "./Login";
-import { IndependentReviewPanel } from "./IndependentReviewPanel";
 import { CodeExecutionSettings } from "./CodeExecutionSettings";
 import { SlashMenu, useSlashMenu, type SlashItem } from "./CodeExtensions";
 import { ApprovalOrigin, OrchestrationPanel } from "./OrchestrationPanel";
 import { desktopCodeExtensionsCopy } from "../../../../locales/desktopCodeExtensions";
 import { BackgroundPanel, CodeEngineBar, QueuePanel, SubagentPanel, TurnMenu, effortLabel, effortOptions, readCodeEnginePreference, writeCodeEnginePreference, type CodeEnginePreference } from "./CodeEngine";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
-import { DiffPanel } from "./DiffPanel";
 import { ReviewPanel, canReview } from "./ReviewPanel";
 import { REVIEW_OPEN_EVENT, parseReviewCommand } from "../review-contract";
 import { EventEntry, EventLogExport, groupCodeEntries, ToolActivityGroup } from "./EventLog";
@@ -76,7 +74,9 @@ import { BlockedPanel, CodeQuotaPanel } from "./BlockedPanel";
 import { codeApiLabel } from "./code-api-label";
 import { NativeUsagePanel, TransmissionPanel } from "./TransmissionPanel";
 import { VerificationPanel } from "./VerificationPanel";
-import { TaskList } from "./TaskList";
+import { TaskPanelLink, TaskSidePanel, TASK_PANEL_ID } from "./TaskSidePanel";
+import { readTaskPanelOpen, reviewLine, TASK_PANEL_DRAWER_QUERY, taskListLine, taskPanelMode, writeTaskPanelOpen, type TaskPanelSection } from "./task-panel";
+import { desktopTaskPanelCopy } from "../../../../locales/desktopTaskPanel";
 import { progressFor, RecordedReads, ReportedTaskList } from "./ReportedTaskList";
 import { desktopProgressCopy, desktopPlanAnalysisCopy } from "../../../../locales/desktopTaskList";
 import { desktopPrivacyCopy } from "../../../../locales/desktopPrivacy";
@@ -242,7 +242,7 @@ function ProposedTasks({ tasks, copy, onOpen }: { tasks: readonly { title: strin
   </ul>;
 }
 
-function TaskConversation({ task, models, language, openSettings, engine, onRewound, insertReview, openProposedTask }: { task: Task; models: Model[]; language: Language; openSettings: () => void; engine?: ReactNode; onRewound?: (text: string) => void; insertReview?: (text: string) => boolean; openProposedTask?: (prompt: string) => void }) {
+function TaskConversation({ task, models, language, openSettings, engine, onRewound, insertReview, openProposedTask, showPanel }: { task: Task; models: Model[]; language: Language; openSettings: () => void; engine?: ReactNode; onRewound?: (text: string) => void; insertReview?: (text: string) => boolean; openProposedTask?: (prompt: string) => void; showPanel: (section: TaskPanelSection) => void }) {
   const copy = desktopShellCopy[language];
   const native = desktopNativeCopy[language];
   const taskCli = task.execution?.executionMode === "provider_cli" ? cliName(task.execution.cli, language) : undefined;
@@ -261,10 +261,16 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
   const apiUsage = task.apiUsage && task.transmission.length > 0 &&
     <TransmissionPanel records={task.transmission} usage={task.apiUsage} taskId={task.id} language={language} />;
   const hasDiagnostics = task.changes.length > 0 || task.checks.length > 0 || task.transmission.length > 0;
+  // The changed files are listed in the task status panel; the log export stays here for a run that went wrong.
+  const exportLog = hasDiagnostics && !!task.id && ["blocked", "failed", "unknown"].includes(task.status);
   const progress = progressFor(task);
-  const active = ["starting", "running", "approval", "stopping", "clarification"].includes(task.status);
   const nativeList = !!task.plan?.items.length;
-  const hasPlanMarker = task.entries.some(entry => entry.role === "plan");
+  // The task list itself lives in the task status panel; the conversation keeps one line that points to it.
+  const listLine = taskListLine(task, language);
+  const listLink = listLine && <TaskPanelLink section="tasks" onShow={showPanel}>{listLine}</TaskPanelLink>;
+  // Every plan marker points at the same, current plan: only the newest keeps the line.
+  const lastPlanMarker = task.entries.findLastIndex(entry => entry.role === "plan");
+  const hasPlanMarker = lastPlanMarker >= 0;
   const analysis = task.plan?.analysis;
   const analysisPosition = analysis ? Math.max(task.entries.findIndex(({ role }) => role === "plan"),
     task.entries.findLastIndex(({ role }) => role === "user") + 1) : -1;
@@ -276,9 +282,8 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       const body = progress.answers.get(index);
       return <Fragment key={index}>
       {analysis && index === analysisPosition && <CodePlanAnalysis analysis={analysis} language={language} />}
-      {(entry.role !== "plan" || nativeList) && (body !== "" || (entry.role === "assistant" && !!entry.newTasks?.length)) && <li className={`entry entry--${entry.role}`}>
-        {entry.role === "plan" ? task.plan && <TaskList plan={task.plan} run={task.status} taskId={task.id} effort={task.effort}
-          models={models} language={language} pendingNativeApproval={task.pendingNativeApproval} />
+      {(entry.role !== "plan" || (nativeList && index === lastPlanMarker)) && (body !== "" || (entry.role === "assistant" && !!entry.newTasks?.length)) && <li className={`entry entry--${entry.role}`}>
+        {entry.role === "plan" ? listLink
           : entry.role === "event"
           ? tools && tools.length > 1 ? <ToolActivityGroup tools={tools} language={language} live={task.status === "running" && row === rows.length - 1} /> : <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
           : entry.role === "assistant" ? <div>{entry.source && <small className="answer-source">{cliName(entry.source.cli, language)} · {entry.source.model ?? native.cliDefaultModel}</small>}
@@ -295,10 +300,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       {entry.role === "user" && !current && (progress.reports.has(index) || progress.requests.has(index) && !nativeList) &&
         <li className="entry entry--plan"><ReportedTaskList rows={progress.reports.get(index)} requested={progress.requests.get(index)}
           active={false} language={language} /></li>}
-      {current && nativeList && !hasPlanMarker && task.plan && <li className="entry entry--plan">
-        <TaskList plan={task.plan} run={task.status} taskId={task.id} effort={task.effort}
-          models={models} language={language} pendingNativeApproval={task.pendingNativeApproval} />
-      </li>}
+      {current && nativeList && !hasPlanMarker && <li className="entry entry--plan">{listLink}</li>}
       {index === 0 && stage && <li className="entry code-continuation" role="status">
         <strong>{continued ? continuationCopy.continued : destinationCli
           ? continuationCopy[stage === "checking" ? "checkingCli" : "unavailableCli"].replace("{cli}", destinationCli)
@@ -312,10 +314,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
         {task.liveCli && taskCli && <small className="answer-source">{taskCli} · {task.liveCliModel ?? native.cliDefaultModel}</small>}
         <AnswerMessage text={progress.streaming} language={language} />
       </li>}
-      {progress.latestUser >= 0 && !nativeList && task.status !== "clarification" && <li className="entry entry--plan">
-        <ReportedTaskList rows={progress.reports.get(progress.latestUser)} requested={progress.requests.get(progress.latestUser)}
-          active={active} language={language} />
-      </li>}
+      {!nativeList && listLink && <li className="entry entry--plan">{listLink}</li>}
       {task.pendingFollowUp && <li className="entry entry--user">
         <div>{task.pendingFollowUp}</div>
         <small className="pending-follow-up" role="status">{copy.queuedFollowUp}</small>
@@ -334,14 +333,15 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       {apiUsage}
       {reverseContinuation && providerUsage}
     </details>}
-    {(hasDiagnostics || (!continued && providerUsage)) && <div className="evidence">
-      {task.changes.length > 0 && <DiffPanel key={`changes-${task.id}`} changes={task.changes} language={language} />}
+    {(task.checks.length > 0 || task.transmission.length > 0 || exportLog || (!continued && providerUsage)) && <div className="evidence">
       <VerificationPanel key={`commands-${task.id}`} checks={task.checks} language={language} />
       {!continued && providerUsage}
       {!continued && apiUsage}
-      {hasDiagnostics && task.id && ["blocked", "failed", "unknown"].includes(task.status) && <EventLogExport language={language} />}
+      {exportLog && <EventLogExport language={language} />}
     </div>}
-    {task.id && task.independentReview && <IndependentReviewPanel key={`independent-review-${task.id}`} taskId={task.id} view={task.independentReview} language={language} />}
+    {task.id && task.independentReview && <p className="code-task-panel-line">
+      <TaskPanelLink section="review" onShow={showPanel}>{reviewLine(task.independentReview, language)}</TaskPanelLink>
+    </p>}
     {insertReview && canReview(task) && <ReviewPanel key={`review-${task.id}`} task={task} models={models} language={language} insert={insertReview} />}
     {engine}
     <footer className="task-status" aria-live="polite">
@@ -637,6 +637,45 @@ function Desktop() {
     !(task && (task.entries.filter(entry => entry.role === "user").length > codeSubmission.userCount ||
       (!codeSubmission.queued && task.pendingFollowUp === codeSubmission.sentText))) ? codeSubmission : null;
   const attachmentScope = (snapshot?.draftNamespace ?? "") + ":" + (task?.id ?? "new");
+  // The task status panel: a column beside the conversation whose open state the person's choice keeps, or on a narrow window
+  // (or beside the browser) a drawer that starts closed every time.
+  const [taskPanelSaved, setTaskPanelSaved] = useState(() => readTaskPanelOpen(localStorage));
+  // The drawer remembers the layout it was opened in: when the window widens, narrows or the browser opens, it starts closed again.
+  const [taskDrawerFor, setTaskDrawerFor] = useState<string | null>(null);
+  const [narrowTaskPanel, setNarrowTaskPanel] = useState(() => matchMedia(TASK_PANEL_DRAWER_QUERY).matches);
+  const taskPanelToggle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const query = matchMedia(TASK_PANEL_DRAWER_QUERY);
+    const change = (event: MediaQueryListEvent) => setNarrowTaskPanel(event.matches);
+    query.addEventListener("change", change);
+    return () => query.removeEventListener("change", change);
+  }, []);
+  const panelMode = taskPanelMode(narrowTaskPanel, browserOpen);
+  const drawerLayout = narrowTaskPanel + ":" + browserOpen;
+  const taskDrawerOpen = taskDrawerFor === drawerLayout;
+  const canShowTaskPanel = surface === "code" && !!task && !task.unreadable;
+  const taskPanelOpen = canShowTaskPanel && (panelMode === "drawer" ? taskDrawerOpen : taskPanelSaved);
+  const taskDrawerShowing = taskPanelOpen && panelMode === "drawer";
+  const setTaskPanel = useCallback((open: boolean) => {
+    if (panelMode === "drawer") setTaskDrawerFor(open ? drawerLayout : null);
+    else {
+      setTaskPanelSaved(open);
+      writeTaskPanelOpen(localStorage, open);
+    }
+  }, [panelMode, drawerLayout]);
+  const closeTaskPanel = useCallback(() => {
+    if (document.getElementById(TASK_PANEL_ID)?.contains(document.activeElement)) taskPanelToggle.current?.focus();
+    setTaskPanel(false);
+  }, [setTaskPanel]);
+  const showTaskPanel = useCallback((section: TaskPanelSection) => {
+    setTaskPanel(true);
+    // Once the panel is drawn, bring the section into view and give it the keyboard.
+    requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>(`#${TASK_PANEL_ID} [data-section="${section}"]`);
+      target?.scrollIntoView({ block: "nearest" });
+      target?.focus({ preventScroll: true });
+    });
+  }, [setTaskPanel]);
   const cliFixture = snapshot?.antigravityFixtureModel ? antigravityFixtureExecution : snapshot?.grokFixtureModel ? grokFixtureExecution : snapshot?.miniMaxFixtureModel ? miniMaxFixtureExecution : snapshot?.vibeFixtureModel ? vibeFixtureExecution : snapshot?.kimiFixtureModel ? kimiFixtureExecution : snapshot?.qwenFixtureModel ? qwenFixtureExecution :
     snapshot?.claudeFixtureModel ? claudeFixtureExecution : codexFixtureExecution;
   const cliFixtureModel = snapshot?.codeExecutionPreference === "provider_cli"
@@ -873,7 +912,8 @@ function Desktop() {
   const visibleActiveCodeRuns = activeCodeRows.filter(({ title }) => title.toLowerCase().includes(historyFilter));
   const showStartingCode = (!snapshot?.busy || !!snapshot.codeTaskPreparing) && !!startingCodeTitle && startingCodeTitle.toLowerCase().includes(historyFilter);
   const visibleCodeHistory = surface === "code" && snapshot ? savedCodeRows(snapshot.history, activeCodeRows, historyFilter, language) : [];
-  const selectedHistoryTitle = snapshot?.history.find(({ id }) => id === task?.id)?.title;
+  const historyRow = task?.id ? snapshot?.history.find(({ id }) => id === task.id) : undefined;
+  const selectedHistoryTitle = historyRow?.title;
   const catalogUnavailable = codeCatalog === "failed" || codeCatalog === "planRequired" || (codeCatalog === "ready" && !selectedModel);
   const canReloadCatalog = !busy && online && !cliRoute && !liveCliOffered && catalogUnavailable &&
     (snapshot?.localFixture || codeKey?.stage === "connected" || codeKey?.stage === "account");
@@ -1465,11 +1505,12 @@ ${text}` : text;
                 }}>{native.deleteHistoryAccept}</button>
               </div>
             </details>}
-          {surface === "code" && task?.id && task.savedLocally && !task.unreadable && !busy &&
-            snapshot?.history.some((row) => row.id === task.id) &&
-            <TaskGithubPulls key={snapshot.draftNamespace + task.id} language={language} onVisibilityChange={setGithubDialogOpen} scope={attachmentScope} />}
           {surface === "code" && snapshot?.project && <ActivityControl snapshot={snapshot} language={language} modelId={selectedModel?.id} effort={effort}
             independentReview={engine.independentReview} onVisibilityChange={setGithubDialogOpen} />}
+          {canShowTaskPanel && <button ref={taskPanelToggle} className="icon" type="button" data-testid="code-task-panel-toggle"
+            aria-label={taskPanelOpen ? desktopTaskPanelCopy(language).hide : desktopTaskPanelCopy(language).show}
+            aria-expanded={taskPanelOpen} aria-controls={taskPanelOpen ? TASK_PANEL_ID : undefined}
+            onClick={() => taskPanelOpen ? closeTaskPanel() : setTaskPanel(true)}><PanelRight size={18} /></button>}
           {canShowTerminal && <button className="icon" type="button" aria-label={desktopTerminalCopy[language].title}
             aria-expanded={terminalOpen} aria-controls={terminalOpen ? "code-terminal-panel" : undefined}
             onClick={() => setTerminalPanel(!terminalOpen)}><SquareTerminal size={18} /></button>}
@@ -1513,7 +1554,7 @@ ${text}` : text;
         }}>
           <div className="content">
             {task ? <TaskConversation task={task} models={task.execution?.executionMode === "tomverse_api" || task.continuation?.stage === "started" ? snapshot?.models ?? [] : models}
-              language={language} openSettings={() => openSettings("execution")} onRewound={surface === "code" ? changeDraft : undefined} insertReview={surface === "code" && !snapshot?.remote ? insertIntoDraft : undefined} openProposedTask={surface === "code" ? (text) => void openProposedTask(text) : undefined}
+              language={language} openSettings={() => openSettings("execution")} onRewound={surface === "code" ? changeDraft : undefined} insertReview={surface === "code" && !snapshot?.remote ? insertIntoDraft : undefined} openProposedTask={surface === "code" ? (text) => void openProposedTask(text) : undefined} showPanel={showTaskPanel}
               engine={surface === "code" ? <CodeEngineBar task={task} language={language} idle={!busy && online} /> : null} /> : !pendingCode && <section className="welcome">
               <h2>{copy.build}</h2>
               {snapshot?.project && <div className="project-picker">
@@ -1539,7 +1580,7 @@ ${text}` : text;
           enabled={snapshot?.codeTerminal?.enabled === true} onClose={() => setTerminalPanel(false)}
           onAddToPrompt={(text) => changeDraft(prompt.trimEnd() ? prompt.trimEnd() + "\n\n" + text : text)} />}
         <div className="composer-slot">
-          {snapshot?.taskApproval?.inlineCodeApproval && !webView && !settingsView && !githubDialogOpen &&
+          {snapshot?.taskApproval?.inlineCodeApproval && !webView && !settingsView && !githubDialogOpen && !taskDrawerShowing &&
             <CodeApprovalSlot key={snapshot.taskApproval.id} request={snapshot.taskApproval} language={language} />}
           {alertText && <p className="notice" role="alert">{alertText}</p>}
           {task && surface === "code" && <BackgroundPanel task={task} language={language} live={!!snapshot?.busy && task.execution?.executionMode === "tomverse_api"} />}
@@ -1829,13 +1870,18 @@ ${text}` : text;
         </section>}
         {alertText && <p className="notice" role="alert">{alertText}</p>}
       </div></div>}
-      </div>{browserMounted && <CodeBrowser language={language}
+      </div>{taskPanelOpen && task && <TaskSidePanel key={task.id ?? "new"} task={task} language={language} mode={panelMode} onClose={closeTaskPanel}
+        models={task.execution?.executionMode === "tomverse_api" || task.continuation?.stage === "started" ? snapshot?.models ?? [] : models}
+        pullRequest={historyRow?.pullRequest}
+        linkedPulls={task.id && task.savedLocally && !busy && historyRow ? <TaskGithubPulls key={snapshot!.draftNamespace + task.id} language={language}
+          onVisibilityChange={setGithubDialogOpen} scope={attachmentScope} emptyText={historyRow.pullRequest ? undefined : desktopTaskPanelCopy(language).noPulls} /> : undefined} />}
+      {browserMounted && <CodeBrowser language={language}
         // Only Code has an agent, a composer for element comments and a task to share a page with.
         canShare={surface === "code" && snapshot?.codeBrowserInspection === true && task?.status === "running"}
         agentTools={snapshot?.codeBrowserAgent === true}
         agentLive={surface === "code" && (task?.status === "running" || task?.status === "approval")}
         onAttachComments={surface === "code" ? (block) => changeDraft(appendElementComments(prompt, block).slice(0, MAX_CODE_PROMPT_CHARACTERS)) : undefined}
-        hidden={!canShowBrowser || (historyOpen && matchMedia(compactHistoryQuery).matches)} occluded={githubDialogOpen || webView !== null} onClose={() => setOpenBrowserScope(null)} />}
+        hidden={!canShowBrowser || (historyOpen && matchMedia(compactHistoryQuery).matches)} occluded={githubDialogOpen || webView !== null || taskDrawerShowing} onClose={() => setOpenBrowserScope(null)} />}
       </div>
     </main>
   </div>;
