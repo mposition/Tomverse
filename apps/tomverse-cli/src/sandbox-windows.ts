@@ -303,7 +303,8 @@ const launcherLaunch = (stateDir: string, tempDir: string, extraEnv: Record<stri
         }
         const specPath = join(stateDir, `spec-${randomBytes(8).toString("hex")}.json`);
         writeFileSync(specPath, JSON.stringify({ commandLine: windowsCommandLine(file, args), cwd: context.cwd, env: sandboxEnv }), { mode: 0o600 });
-        return { file: powershellFile(), args: scriptArgs(script), env: { TVSBX_SPEC: specPath } };
+        // The launcher deletes the spec as soon as it has read it; this removes it too when PowerShell fails before that.
+        return { file: powershellFile(), args: scriptArgs(script), env: { TVSBX_SPEC: specPath }, cleanup: () => rmSync(specPath, { force: true }) };
     };
 };
 

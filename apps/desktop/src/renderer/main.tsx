@@ -1930,6 +1930,12 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
         </dl>
         <p role="note">{request.tool === "browser_navigate" ? engineCopy.approvalBrowserOpenNote : engineCopy.approvalWebNote}</p>
       </section>}
+      {request.envGrant && <section aria-label={engineCopy.approvalEnvHeading} data-testid="approval-env-grant">
+        <h2>{engineCopy.approvalEnvHeading}</h2>
+        <ul>{request.envGrant.names.map((name) => <li key={name}><code>{name}</code></li>)}</ul>
+        <p role="note">{engineCopy.approvalEnvNote}</p>
+        <p>{request.envGrant.reason}</p>
+      </section>}
       {request.credentialStart && <section aria-label={engineCopy.approvalCredentialStartHeading} data-testid="approval-credential-start">
         <h2>{engineCopy.approvalCredentialStartHeading}</h2>
         <ul>{request.credentialStart.paths.map((path) => <li key={path}><code>{path}</code></li>)}</ul>
@@ -1973,6 +1979,7 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
           {compactCommand && request.explanation && <p>{request.explanation}</p>}
         </details>
         {request.command.background && <p role="note"><strong>{engineCopy.approvalBackground}</strong></p>}
+        {request.outsideSandbox && <p role="note" data-testid="approval-outside-sandbox"><strong>{engineCopy.approvalOutsideSandbox}</strong></p>}
       </section>}
       {request.files?.map((file) => <section key={file.path} className="diff" aria-label={file.path}>
         <h2>{file.path} · {file.action === "create" || file.action === "update" || file.action === "delete" ? copy[file.action] : file.action}</h2>

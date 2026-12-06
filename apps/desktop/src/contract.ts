@@ -561,6 +561,13 @@ export type ApprovalRequest = {
   command?: { mode: string; file: string; args: string[]; cwd: string; display: string; env: string[]; timeoutMs: number; background?: boolean };
   /** A public web page the task asks to read: the address, and the site the approval is for. */
   web?: { url: string; host: string };
+  /**
+   * Environment variables the task asks for, withheld from its commands (a TOMVERSE_ name, a secret, token or key): the names and the
+   * task's reason, never a value. Approved at this computer only; the values reach the commands of the rest of that turn.
+   */
+  envGrant?: { names: string[]; reason: string };
+  /** The command runs on this computer outside the CLI's own sandbox (host-command.ts); the card says so. */
+  outsideSandbox?: true;
   /** A provider CLI that reads without asking is about to start in a project holding credential files: the CLI and those files. */
   credentialStart?: { cli: string; paths: string[]; more: number };
   /** A web search through Tomverse, charged to the account: the queries it would send. */

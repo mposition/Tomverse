@@ -131,9 +131,10 @@ export function managedScriptPlan(root: string, command: CommandPlan, grant: Scr
   return plan ? { ...plan, timeoutMs: Math.min(command.timeoutMs, plan.timeoutMs) } : null;
 }
 
-export async function runProjectScript(plan: NonNullable<ReturnType<typeof trustedScriptPlan>>, signal: AbortSignal) {
+/** `granted`: variables the person granted on an env card in this run. */
+export async function runProjectScript(plan: NonNullable<ReturnType<typeof trustedScriptPlan>>, signal: AbortSignal, granted: Record<string, string> = {}) {
   signal.throwIfAborted();
-  const result = await runCommand(plan, signal, undefined, [], codeProcessLaunch);
+  const result = await runCommand(plan, signal, undefined, [], codeProcessLaunch, granted);
   // A trusted script runs with the person's OS access. Its terminal output may contain private account data.
   return { ...result, stdout: "", stderr: "", spawnError: result.spawnError ? "The project script could not start." : undefined };
 }

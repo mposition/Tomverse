@@ -53,6 +53,9 @@ import { managedScriptPlan, runProjectScript, trustedScriptPlan } from "./projec
 import { TASK_PROPOSAL_GUIDANCE } from "./provider-cli-task";
 import { describeGitResult, githubCliGuidance, gitInspectionForShell, gitInspectGuidance, gitPrGuidance, isGithubSignInProbe, rejectedCliGitProposal, splitCliGitProposal, type LocalGitInspection } from "./provider-cli-github";
 import { githubReadForShell, githubReadGuidance, githubReadSummary, readGithubFile, type GithubRead } from "./provider-cli-github-read";
+import { envGrantGuidance, envGrantRequest, envGrantResult, planEnvGrant, redactableValues, withoutGrantedCuts, withoutGrantedEdges, withoutGrantedValues, type EnvGrantAction } from "./env-grant";
+import { HOST_COMMAND_LIMIT, hostCommandGuidance, hostCommandResult, type HostCommandAction } from "./host-command";
+import { CommandError, planCommand, runCommand } from "../../../tomverse-cli/src/commands.js";
 import { createFixtureGhRunner, createGhRunner } from "./github-cli";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
 import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
@@ -92,7 +95,7 @@ type ActiveRun = {
   queueOperation?: (operation: QueueOperation) => boolean;
   /** Sends the task to the window again (a background command printed something or ended). */
   refresh?: () => void;
-  approval?: { id: string; canRemember: boolean; settle: (action: Decision["action"], note?: string) => void; /** The subtask or subagent that asked, when one did. */ origin?: string };
+  approval?: { id: string; canRemember: boolean; settle: (action: Decision["action"], note?: string, envValues?: Record<string, string>) => void; /** The subtask or subagent that asked, when one did. */ origin?: string };
 };
 let active: ActiveRun | undefined;
 /** What the main process last said: the permission mode and where the user's rules are. Ask until it says otherwise. */
@@ -606,7 +609,10 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   if (active) return;
   // The Z.ai key is the one provider key a run holds: it never appears in what the task shows or saves.
   const zaiKey = command.zai?.key;
-  const clean = (text: string) => withoutKey(cleanText(text, noConnectionKey), zaiKey);
+  // Variables the person approved for this turn (an env card): only the commands Desktop runs for the CLI get them (an outside-the-sandbox
+  // command, a trusted script), never the CLI process, whose model would otherwise be able to read them; their values never show.
+  const grantedEnv: Record<string, string> = {};
+  const clean = (text: string) => withoutGrantedValues(withoutKey(cleanText(text, noConnectionKey), zaiKey), redactableValues(grantedEnv));
   const prompt = clean(command.prompt);
   const plan = cliPermissionPlan(command.provider, command.permission);
   const task: Task = {
@@ -664,13 +670,14 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     asking = next.catch(() => undefined);
     return next;
   };
-  const askOne = async (request: ApprovalRequest, signal: AbortSignal): Promise<Pick<Decision, "action" | "note">> => {
+  const askOne = async (request: ApprovalRequest, signal: AbortSignal): Promise<Pick<Decision, "action" | "note"> & { envValues?: Record<string, string> }> => {
     if (signal.aborted) return { action: "deny" };
-    const decision = await new Promise<Pick<Decision, "action" | "note">>((resolve) => {
+    const decision = await new Promise<Pick<Decision, "action" | "note"> & { envValues?: Record<string, string> }>((resolve) => {
       const cancel = () => settle("deny");
-      const settle = (action: Decision["action"], note?: string) => {
+      const settle = (action: Decision["action"], note?: string, envValues?: Record<string, string>) => {
         signal.removeEventListener("abort", cancel);
-        resolve({ action, ...(request.codeReply && action === "deny" && note ? { note: withoutKey(clean(note), zaiKey) } : {}) });
+        resolve({ action, ...(request.codeReply && action === "deny" && note ? { note: withoutKey(clean(note), zaiKey) } : {}),
+          ...(action === "once" && request.envGrant && envValues ? { envValues } : {}) });
       };
       control.approval = { id: request.id, canRemember: request.canRemember, settle };
       if (signal.aborted) { cancel(); return; }
@@ -808,8 +815,82 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       const result = await readGithubFile(run, read, { signal, withhold: (text) => detectSecrets(text).length > 0 });
       return detectSecrets(result).length ? JSON.stringify({ repo: read.repo, path: read.path, error: "The content looks like it holds a credential, so Desktop withheld it." }) : clean(result);
     };
+    // Environment variables the command environment withholds (env-grant.ts): asked on a card at this computer in every mode, never
+    // remembered past this turn. The values come from the main process with the answer and reach the CLI of the next passes.
+    let envCards = 0;
+    const grantEnv = async (action: EnvGrantAction, signal: AbortSignal) => {
+      const request = { names: action.names, reason: action.reason };
+      if (command.project.remote) return envGrantResult(request, { approved: false, refused: "A remote project's commands run on the other machine; Desktop does not pass this computer's variables there." });
+      if (runMode === "read_only" || permissionSetting?.mode === "read_only") return envGrantResult(request, { approved: false, refused: "Read only: Desktop runs no command for this task." });
+      const { names, already, blocked } = planEnvGrant(action.names, grantedEnv);
+      if (!names.length) return envGrantResult(request, { approved: false, refused: "There is nothing new to ask for.", already, blocked, hostOnly: true });
+      if (++envCards > 3) return envGrantResult(request, { approved: false, refused: "This turn reached its limit of environment requests." });
+      const decision = await askDecision({ id: randomUUID(), root: clean(command.project.path), tool: "Environment variables", canRemember: false,
+        atPcOnly: true, envGrant: { names, reason: clean(action.reason) } }, signal);
+      if (decision.action !== "once" || signal.aborted) return envGrantResult({ ...request, names }, { approved: false, already, blocked, hostOnly: true });
+      const values = decision.envValues ?? {};
+      for (const name of names) if (typeof values[name] === "string") grantedEnv[name] = values[name]!;
+      leading.push({ role: "event", text: "Environment · " + names.join(", ") });
+      refresh();
+      return envGrantResult({ ...request, names }, { approved: true, values: Object.fromEntries(names.filter((name) => Object.hasOwn(grantedEnv, name)).map((name) => [name, ""])), already, blocked, hostOnly: true });
+    };
+    // One command the CLI's own sandbox stopped (host-command.ts): shown on a card at this computer in every mode, never remembered,
+    // and run here once, outside that sandbox, with the variables granted this turn. Project deny rules and the command boundaries
+    // (sending data elsewhere, credentials, the app's data) refuse it before the card; an uncertain outcome is never run again.
+    let hostCommands = 0;
+    const uncertainHostCommands = new Set<string>();
+    const runOutsideSandbox = async (action: HostCommandAction, signal: AbortSignal) => {
+      const display = action.command ?? (action.argv ?? []).join(" ");
+      const answer = (outcome: Parameters<typeof hostCommandResult>[1], shown = display) =>
+        hostCommandResult(shown, outcome, (text) => withoutGrantedCuts(clean(text), redactableValues(grantedEnv)), (text) => detectSecrets(text).length > 0);
+      if (command.project.remote) return answer({ status: "refused", reason: "A remote project's commands run on the other machine, not here." });
+      if (runMode === "read_only" || permissionSetting?.mode === "read_only") return answer({ status: "refused", reason: "Read only: Desktop runs no command for this task." });
+      let plan: ReturnType<typeof planCommand>;
+      try {
+        assertProjectRoot(command.project);
+        const folder = readWorkspace().resolve(action.cwd ?? ".", "read");
+        plan = planCommand({ argv: action.argv, command: action.command, timeoutSeconds: action.timeoutSeconds }, folder.absolute, 600_000, [], grantedEnv);
+      } catch (error) {
+        return answer({ status: "refused", reason: error instanceof CommandError ? error.message : "The working folder is not inside this project." });
+      }
+      const key = JSON.stringify([plan.cwd, plan.file, plan.args]);
+      if (uncertainHostCommands.has(key)) return answer({ status: "refused", reason: "This command's earlier run has an uncertain outcome; it is not run again in this turn." }, plan.display);
+      const view: ApprovalView = { approvalId: randomUUID(), toolCallId: randomUUID(), toolName: "run_command", root: command.project.path,
+        input: { ...(action.argv ? { argv: action.argv } : { command: action.command }), ...(action.cwd ? { cwd: action.cwd } : {}) }, command: plan, explanation: action.reason };
+      const refusal = () => {
+        const boundary = checkBoundaries(view, { protectedDirs: [tomverseHome(permissionSetting ? { TOMVERSE_HOME: permissionSetting.home } : {}), ...protectedRoots(command.protectedRoot)] });
+        if (boundary) return boundary.reason + " Desktop runs outside the sandbox only commands that stay on this computer and touch no credentials or app data.";
+        try {
+          const verdict = evaluatePermission(view, { mode: "ask", rules: projectRules() });
+          return verdict.kind === "deny" ? verdict.reason : null;
+        } catch { return "The project permission rules could not be read, so Desktop runs no command outside the sandbox."; }
+      };
+      const refused = redactableValues(grantedEnv).some((value) => [plan.display, plan.file, plan.cwd, ...plan.args].some((text) => text.includes(value)))
+        ? "The command holds a granted variable's value; use the variable's name instead." : refusal();
+      if (refused) return answer({ status: "refused", reason: refused }, plan.display);
+      if (++hostCommands > HOST_COMMAND_LIMIT) return answer({ status: "refused", reason: "This turn reached its limit of commands run outside the sandbox." }, plan.display);
+      const decision = await askDecision({ ...describeApproval(view, new ApprovalMemory(), clean), canRemember: false, atPcOnly: true, outsideSandbox: true }, signal);
+      if (decision.action !== "once" || signal.aborted) return answer({ status: "declined" }, plan.display);
+      assertProjectRoot(command.project);
+      const refusedNow = refusal();
+      if (refusedNow) return answer({ status: "refused", reason: refusedNow }, plan.display);
+      const label = plan.display.length > 200 ? plan.display.slice(0, 199) + "…" : plan.display;
+      leading.push({ role: "event", text: clean("Outside the sandbox · " + label) });
+      refresh();
+      uncertainHostCommands.add(key);
+      const result = await runCommand(plan, AbortSignal.any([signal, scriptLease.signal]), undefined, [], undefined, grantedEnv);
+      const confirmed = !result.cancelled && !result.timedOut && result.exitCode !== null && result.processTreeChecked && !result.residualProcesses.length;
+      if (confirmed || result.spawnError) uncertainHostCommands.delete(key);
+      const state = result.spawnError ? "failed" : !confirmed ? "unconfirmed" : result.exitCode === 0 ? "done" : "failed";
+      reviewChecks.set(key, { command: clean(label).slice(0, 240), state, exitCode: result.exitCode ?? undefined });
+      leading.push({ role: "event", text: clean("Outside the sandbox · " + label + " · " + (result.spawnError ? "did not start" : result.cancelled ? "cancelled" : result.timedOut ? "timed out" : !confirmed ? "outcome unknown" : "exit " + result.exitCode)) });
+      refresh();
+      return answer({ status: "ran", result, confirmed }, plan.display);
+    };
     const runLocal = async (action: LocalAction, signal: AbortSignal) => {
       signal.throwIfAborted();
+      if (action.kind === "env") return grantEnv(action, signal).catch(() => "The environment request was stopped before it finished.");
+      if (action.kind === "command") return runOutsideSandbox(action, signal).catch(() => "The command request was stopped before it finished.");
       if (action.kind === "github") return readGithub(action, signal).catch(() => "The GitHub read was stopped before it finished.");
       const redact = (text: string) => detectSecrets(text).length ? "[private output withheld]" : clean(text);
       try {
@@ -825,7 +906,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           const label = "npm run " + action.name;
           leading.push({ role: "event", text: label });
           refresh();
-          const result = await runProjectScript(plan, AbortSignal.any([signal, scriptLease.signal]));
+          const result = await runProjectScript(plan, AbortSignal.any([signal, scriptLease.signal]), grantedEnv);
           const confirmed = !result.cancelled && !result.timedOut && result.exitCode !== null && result.processTreeChecked && !result.residualProcesses.length;
           if (confirmed) unconfirmedScripts.delete(id);
           const state = !confirmed ? "unconfirmed" : !result.spawnError && result.exitCode === 0 ? "done" : "failed";
@@ -898,6 +979,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         prompt: [prompt, "--- Tomverse Code external access guidance ---", ...taskSshGuidance(command.prompt, command.permission === "read_only"),
           ...(claude ? [claudeSearchGuidance(canInspect())] : []),
           ...(command.githubSignIn ? [githubCliGuidance(command.githubSignIn, !command.project.remote), ...(command.project.remote ? [] : [githubReadGuidance])] : []),
+          envGrantGuidance(true), ...(runMode !== "read_only" && !command.project.remote ? [hostCommandGuidance] : []),
           ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, TASK_PROPOSAL_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : []),
@@ -930,7 +1012,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           if (event.type === "message") {
             const local = splitLocalProposal(event.text);
             // A GitHub read is offered in every mode: outside Allow all it asks the person (readGithub).
-            if (local && (canInspect() || (local.proposal.kind === "github" && !command.project.remote))) {
+            if (local && (canInspect() || local.proposal.kind === "env" || local.proposal.kind === "command" || (local.proposal.kind === "github" && !command.project.remote))) {
               proposals.local = local.proposal;
               proposals.ssh = null;
               proposals.write = null;
@@ -1009,7 +1091,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         approve: async (approval, signal) => {
           signal.throwIfAborted();
           // A request holding the Z.ai key is refused too: the card would show it removed, so the person could not see what they approve.
-          const holdsKey = !!zaiKey && holdsText({ tool: approval.tool, input: approval.input }, zaiKey);
+          const holdsKey = [...(zaiKey ? [zaiKey] : []), ...redactableValues(grantedEnv)].some((value) => holdsText({ tool: approval.tool, input: approval.input }, value));
           const request = holdsKey || approval.refused ? null : approvalRequestFor(approval, command.project.path, clean);
           // A request the card cannot show in full, or that names a credential file, is refused without asking.
           if (!request) {
@@ -1266,7 +1348,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       command: detectSecrets(check.command).length ? "[redacted test command]" : clean(check.command).slice(0, 240), state: check.state, exitCode: check.exitCode,
     }))].slice(-24);
     const independentReview = await finishedReview(command.independentReview, task, command.project, reviewBase,
-      [...reviewChecks.values()], independentReviewProviders([], command.provider, () => undefined), zaiKey ? [zaiKey] : []);
+      [...reviewChecks.values()], independentReviewProviders([], command.provider, () => undefined), [...(zaiKey ? [zaiKey] : []), ...Object.values(grantedEnv)]);
     try { if (lock) unlinkSync(lock); } catch { /* An unavailable lock cannot authorize another run. */ }
     unlockProject?.();
     await browserServer?.close().catch(() => undefined);
@@ -1312,8 +1394,7 @@ function backgroundView(runner: Runner | undefined, clean: (text: string) => str
   }));
 }
 
-function describeApproval(view: ApprovalView, memory: ApprovalMemory): ApprovalRequest {
-  const clean = (text: string) => cleanText(text);
+function describeApproval(view: ApprovalView, memory: ApprovalMemory, clean: (text: string) => string = (text) => cleanText(text)): ApprovalRequest {
   const command = view.command;
   return {
     id: randomUUID(),
@@ -1504,7 +1585,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   const afterClarification = resuming ? command.afterClarification : undefined;
   const nextTurn = resuming ? command.nextTurn : undefined;
   const resumedInstruction = afterQuota ?? afterClarification ?? nextTurn;
-  const clean = (text: string) => cleanText(text, command.connection.key);
+  // Variables the person approved on an environment card for this task: its commands get them, and their values never show.
+  const grantedEnv: Record<string, string> = {};
+  const clean = (text: string) => withoutGrantedValues(cleanText(text, command.connection.key), redactableValues(grantedEnv));
   const task: Task = resuming ? { ...command.previous, entries: [...command.previous.entries] } : {
     id: null, root: command.project.path, title: clean(command.input.prompt.slice(0, 80)), status: "starting",
     entries: [{ role: "user", text: clean(command.input.prompt) }], effort: command.input.effort, changes: [], checks: [], transmission: [],
@@ -1552,6 +1635,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
   let partial = "";
   let streamTimer: ReturnType<typeof setTimeout> | undefined;
   let outputPreview = "";
+  let outputTail = { stream: "", text: "" };
   const updateStream = () => {
     clearTimeout(streamTimer);
     streamTimer = undefined;
@@ -1835,7 +1919,9 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         }
         if (event.type === "command_output") {
           if (!control.cancelled && typeof event.text === "string") {
-            outputPreview = `${event.stream === "stderr" ? "stderr" : "stdout"} · ${event.text.slice(-320).trimEnd()}`;
+            const stream = event.stream === "stderr" ? "stderr" : "stdout";
+            outputTail = { stream, text: ((outputTail.stream === stream ? outputTail.text : "") + event.text).slice(-16_384) };
+            outputPreview = `${stream} · ${withoutGrantedEdges(clean(outputTail.text).slice(-320), redactableValues(grantedEnv)).trimEnd()}`;
             streamTimer ??= setTimeout(updateStream, 125);
           }
           return;
@@ -1887,7 +1973,40 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
     // Commands of a remote project run on the other machine, outside this computer's sandbox: none is started for them.
     sandbox = remote ? null : await startCodeSandbox(process.env.TOMVERSE_DESKTOP_CODE_SANDBOX, workspace.root);
     if (sandbox && !sandbox.enforcement.available) addEvent(desktopCodeNotice("sandboxUnavailable"));
+    let envCards = 0;
+    const requestEnvironment = async (input: { names: string[]; reason: string }, signal: AbortSignal) => {
+      const parsed = envGrantRequest.safeParse(input);
+      if (!parsed.success) return JSON.stringify({ kind: "env", status: "refused", reason: "Give 1 to 8 variable names and a short reason." });
+      const request = parsed.data;
+      if (remote) return envGrantResult(request, { approved: false, refused: "A remote project's commands run on the other machine; Desktop does not pass this computer's variables there." });
+      const { names, already, blocked } = planEnvGrant(request.names, grantedEnv);
+      if (!names.length) return envGrantResult(request, { approved: false, refused: "There is nothing new to ask for.", already, blocked });
+      if (++envCards > 3 || control.approval || control.cancelled || signal.aborted) {
+        return envGrantResult(request, { approved: false, refused: "Desktop could not ask now. Do not repeat this request in this turn." });
+      }
+      const approval: ApprovalRequest = { id: randomUUID(), root: clean(command.project.path), tool: "Environment variables", canRemember: false,
+        atPcOnly: true, envGrant: { names, reason: clean(request.reason) } };
+      task.status = "approval";
+      publish();
+      const answer = await new Promise<{ action: Decision["action"]; values?: Record<string, string> }>((settle) => {
+        const cancel = () => settle({ action: "deny" });
+        signal.addEventListener("abort", cancel, { once: true });
+        control.approval = { id: approval.id, canRemember: false, settle: (action, _note, values) => {
+          signal.removeEventListener("abort", cancel);
+          settle({ action, values });
+        } };
+        send({ type: "approval", runId: command.runId, request: approval });
+      });
+      control.approval = undefined;
+      task.status = control.cancelled ? "stopping" : "running";
+      publish();
+      if (answer.action !== "once" || control.cancelled || signal.aborted) return envGrantResult({ ...request, names }, { approved: false, already, blocked });
+      for (const name of names) if (typeof answer.values?.[name] === "string") grantedEnv[name] = answer.values[name]!;
+      addEvent("Environment · " + names.join(", "));
+      return envGrantResult({ ...request, names }, { approved: true, values: Object.fromEntries(names.filter((name) => Object.hasOwn(grantedEnv, name)).map((name) => [name, ""])), already, blocked });
+    };
     control.runner = new Runner({
+      requestEnvironment, grantedEnvironment: () => ({ ...grantedEnv }),
       gateway, journal, workspace, catalog, output, productName: "Tomverse Code", commandEnv: [], launchCommand: remote ? undefined : composeLaunch(sandbox?.launch, codeProcessLaunch), sandboxed: sandbox?.enforcement.available === true, permissions,
       ...(remote ? { remote } : {}),
       trustedVerification: mode === "agent" && !remote && !command.sourceProject && !usesCodePlugin && command.projectTrustKey &&
@@ -1899,13 +2018,13 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
           try {
             if (rulesFor().effective().some(rule => rule.effect !== "allow")) return;
             const verified = managedScriptPlan(command.project.path, plan, setting.trustedScripts);
-            if (verified) return runProjectScript(verified, AbortSignal.any([signal, scriptLease.signal]));
+            if (verified) return runProjectScript(verified, AbortSignal.any([signal, scriptLease.signal]), grantedEnv);
           } catch { /* A missing or changed script gets no host-account execution grant. */ }
           return;
         } : undefined,
       taskSsh: command.taskSsh === true && !remote && !usesCodePlugin && !continuation ? taskSsh : undefined,
       instructions: instructions?.text ?? null, instructionsTruncated: instructions?.truncated,
-      assertAllowed, redactText: clean, captureTransmission: true, echoCommandOutput: false,
+      assertAllowed, redactText: (text) => withoutGrantedCuts(clean(text), redactableValues(grantedEnv)), captureTransmission: true, echoCommandOutput: false,
       onBackgroundActivity: () => control.refresh?.(),
       web: {},
       // The main process gives it only where the server offers it (desktopCodeWebSearch); each call is an approval card.
@@ -1946,7 +2065,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
             ...(view.command?.args ?? []), ...(view.command?.envNames ?? []),
             ...(view.patch?.flatMap((file) => [file.path, file.beforeText, file.afterText]) ?? []),
           ];
-          if (details.some((text) => typeof text === "string" && hasCredential(text, command.connection.key))) {
+          const granted = redactableValues(grantedEnv);
+          if (details.some((text) => typeof text === "string" && (hasCredential(text, command.connection.key) || granted.some((value) => text.includes(value))))) {
             addEvent(desktopCodeNotice("actionCredential"));
             publish();
             return { approved: false, reason: "Credential present in the proposed operation." };
@@ -1957,7 +2077,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
           const remembered = remote ? null : memory.match(view);
           if (remembered) return { approved: true, remembered };
           // The boundary is read here, from the same request and with the same folders as the gate read it.
-          const request: ApprovalRequest = { ...describeApproval(view, memory), ...(remote ? { canRemember: false } : {}),
+          const request: ApprovalRequest = { ...describeApproval(view, memory, clean), ...(remote ? { canRemember: false } : {}),
             ...(checkBoundaries(view, { protectedDirs }) ? { atPcOnly: true as const } : {}) };
           task.status = "approval";
           publish();
@@ -2091,7 +2211,7 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
       ...generation, model: generation.routedModel || generation.receipt?.modelId,
     })) : [];
     const independentReview = await finishedReview(reviewRoute, task, command.project, reviewBase, reviewChecks,
-      independentReviewProviders(reviewRequests, undefined, (id) => catalog?.find((item) => item.id === id)?.provider), [command.connection.key]);
+      independentReviewProviders(reviewRequests, undefined, (id) => catalog?.find((item) => item.id === id)?.provider), [command.connection.key, ...Object.values(grantedEnv)]);
     if (recorded && recorded !== journal) recorded.release();
     sourceEdits?.release();
     if (sourceLock) {
@@ -2741,6 +2861,6 @@ parent.on("message", ({ data }: { data: WorkerCommand }) => {
   } else if (data.type === "answer" && active?.runId === data.runId) {
     const approval = active.approval;
     if (!approval || approval.id !== data.decision.id || (data.decision.action === "run" && !approval.canRemember)) return;
-    approval.settle(data.decision.action, data.decision.note);
+    approval.settle(data.decision.action, data.decision.note, data.envValues);
   }
 });
