@@ -52,7 +52,13 @@ export async function readSettlementFailures(
         },
       ],
     },
-    orderBy: { createdAt: "asc" },
+    // In the order they ended, the same clock the window uses: past the bound
+    // the day's last failures are the ones left out.
+    orderBy: [
+      { settledAt: { sort: "asc", nulls: "last" } },
+      { reconciledAt: "asc" },
+      { id: "asc" },
+    ],
     take: SETTLEMENT_FAILURE_READ_MAX + 1,
     select: {
       traceId: true,
@@ -138,7 +144,8 @@ export async function proposeSettlementFailureFixes(now = new Date()) {
   const grant = await startScoutCall({
     modelId,
     subject: `${SETTLEMENT_FAILURE_SUBJECT}.${day}`,
-    onceOnUtcDay: now.toISOString().slice(0, 10),
+    // One review per Brisbane day, whatever UTC day a repeat call lands on.
+    onceForSubject: true,
   });
   if ("refused" in grant) return { judged: false, reason: grant.refused, day };
   const judgement = await llm.judge(submission, existing);

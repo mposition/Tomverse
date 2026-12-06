@@ -172,7 +172,7 @@ const untagged = (title: string) =>
   title.replace(/^\[S\d+\]\s*/, "").replace(/\s+/g, " ").trim().toLowerCase();
 
 const HEAD = (day: string, readLimited: boolean) => [
-  `Settlement review of ${day} (Brisbane day), NOT a page: chat turns whose credit reservation was refunded or settled in an error state, grouped by cause. Cancelled turns are excluded.${readLimited ? " Only the day's first rows were read; counts are a lower bound." : ""}`,
+  `Settlement review of ${day} (Brisbane day), NOT a page: chat turns whose credit reservation was refunded or settled in an error state, grouped by cause. Cancelled turns are excluded.${readLimited ? " Only the first rows by when they ended were read, so the day's last failures may be missing and every count is a lower bound." : ""}`,
   "Each [Sn] line is one cause: source, settlement outcome and status, the stored reason code, the last failed routing attempt as failureLayer/errorClass, the models, how many turns entered the dispatch boundary, and sample trace ids an engineer can look up.",
   "A cost settled on the reservation estimate means the provider budget was charged without the provider's own usage figure. Whether a call actually went out is shown by the dispatch count and the attempt layer (billing, process or application are our side): judge from those, not from the missing request id alone.",
   "For each group that points at a product or code defect (a guard refusing turns it should allow, an error filed under the wrong layer, provider budget charged for a call that never went out, a repeated provider failure the product could avoid), give a concrete code-level fix and how to verify it. Use area other unless another fits. Prefix each Korean title with the exact [Sn] tag of the group it is about. Skip groups that are expected behaviour.",
@@ -209,12 +209,21 @@ export function settlementFailureInput(
   };
 }
 
+/** The group's cause in short, for evidence naming several groups. */
+const compactEvidence = (day: string, g: SettlementFailureGroup) =>
+  `[${g.tag}] ${day} · n=${g.count} · ${g.signature} · traces=${g.traces.join(",")}`.slice(0, 300);
+const EVIDENCE_MAX = 1000;
+const CONTEXT_MAX = 700;
+
 /**
- * The suggestions to keep. A tag ([Sn], in the title or the evidence) must name
- * a group the model was shown, or the suggestion is dropped: it would carry the
- * wrong evidence. The tag is only asked for inside the signals, which the
- * Scout's system prompt treats as data, so a suggestion without one is kept
- * and carries the shown groups' lines (the one group, when only one was shown).
+ * The suggestions to keep. Every tag ([Sn], in the title or the evidence) must
+ * name a group the model was shown, or the suggestion is dropped: it would
+ * claim a cause nobody showed it. The tag is only asked for inside the
+ * signals, which the Scout's system prompt treats as data, so a suggestion
+ * without one is kept and carries the shown groups.
+ *
+ * The groups' lines come first in the stored evidence and the model's text
+ * after, so the cause, count and trace ids survive the 1,000-character cut.
  *
  * The tag is that day's rank, so it is taken off the stored title and left out
  * of the duplicate check: the same defect under another tag tomorrow is still
@@ -228,19 +237,22 @@ export function verifiedSettlementIdeas(
 ) {
   const seen = new Set(existing.map(untagged));
   return suggestions.flatMap((s) => {
-    const tag = /\[(S\d+)\]/.exec(`${s.title}\n${s.evidence}`)?.[1];
-    const group = tag ? shown.find((g) => g.tag === tag) : undefined;
+    const tags = [...new Set([...`${s.title}\n${s.evidence}`.matchAll(/\[(S\d+)\]/g)].map((m) => m[1]!))];
+    const named = tags.map((tag) => shown.find((g) => g.tag === tag));
     const key = untagged(s.title);
-    if ((tag && !group) || !key || seen.has(key)) return [];
+    if (named.some((g) => !g) || !key || seen.has(key)) return [];
     seen.add(key);
-    const context = group
-      ? [groupEvidence(day, group)]
-      : shown.map((g) => groupEvidence(day, g));
+    const groups = tags.length ? (named as SettlementFailureGroup[]) : [...shown];
+    const context = (
+      groups.length === 1
+        ? groupEvidence(day, groups[0]!)
+        : groups.map((g) => compactEvidence(day, g)).join("\n")
+    ).slice(0, CONTEXT_MAX);
     return [
       {
         ...s,
         title: s.title.replace(/^\[S\d+\]\s*/, "").trim(),
-        evidence: [s.evidence, ...context].join("\n").slice(0, 1000),
+        evidence: [context, s.evidence].join("\n").slice(0, EVIDENCE_MAX),
       },
     ];
   });

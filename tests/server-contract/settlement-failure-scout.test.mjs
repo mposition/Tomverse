@@ -122,12 +122,45 @@ test("a tag must name a group the model was shown", () => {
       suggestion("[S2] 보여 주지 않은 그룹"),
       suggestion("[S9] 없는 그룹"),
       { ...suggestion("근거에만 태그"), evidence: "[S2] 쪽 문제" },
+      { ...suggestion("[S1] 제목은 맞고 근거는 아님"), evidence: "[S9] 와 함께" },
     ],
     [],
   );
   assert.equal(kept.length, 1);
   assert.equal(kept[0].title, "도구 단계 거절이 공급자 비용으로 정산됨");
-  assert.match(kept[0].evidence, /\n\[S1\] 2026-12-05 · n=1/);
+  assert.match(kept[0].evidence, /^\[S1\] 2026-12-05 · n=1/);
+});
+
+test("the group's cause and trace ids survive a full-length model evidence", () => {
+  const groups = core.groupSettlementFailures([row({ traceId: "trace-one" }), row({ outcome: "failed", traceId: "trace-two" })]);
+  const long = { ...suggestion("[S1] 긴 근거"), evidence: "가".repeat(1000) };
+  const [tagged] = core.verifiedSettlementIdeas("2026-12-05", groups, [long], []);
+  assert.ok(tagged.evidence.length <= 1000);
+  assert.match(tagged.evidence, /^\[S1\] 2026-12-05 · n=1 .*traces=trace-one/);
+  const [untagged] = core.verifiedSettlementIdeas("2026-12-05", groups, [{ ...long, title: "태그 없음" }], []);
+  assert.match(untagged.evidence, /traces=trace-one/);
+  assert.match(untagged.evidence, /traces=trace-two/);
+});
+
+test("one paid review per Brisbane day, whatever UTC day a repeat call lands on", () => {
+  const scout = readFileSync("lib/settlementFailureScout.ts", "utf8");
+  assert.match(scout, /subject: `\$\{SETTLEMENT_FAILURE_SUBJECT\}\.\$\{day\}`,\s*\/\/[^\n]*\n\s*onceForSubject: true/);
+  const settings = readFileSync("lib/productResearchScoutSettings.ts", "utf8");
+  const once = settings.slice(settings.indexOf("if (input.onceForSubject)"), settings.indexOf("const used = await tx.productResearchScoutLlmCall"));
+  assert.match(once, /findFirst\(\{where:\{subject:input\.subject\},select/);
+  assert.ok(settings.indexOf("if (input.onceForSubject)") > settings.indexOf("pg_advisory_xact_lock"), "checked under the Scout call lock");
+});
+
+test("past the read bound, rows are taken in the order they ended", () => {
+  const source = readFileSync("lib/settlementFailureScout.ts", "utf8");
+  assert.match(source, /orderBy: \[\s*\{ settledAt: \{ sort: "asc", nulls: "last" \} \},\s*\{ reconciledAt: "asc" \}/);
+});
+
+test("the walker runs the settlement step after the hour's deploy check and never stops the run on its cap", () => {
+  const walker = readFileSync("scripts/agents/product-research-scout.mjs", "utf8");
+  assert.match(walker, /steps\.push\(\["settlement-failures", walkSettlementFailures\]\)/);
+  const step = walker.slice(walker.indexOf("async function walkSettlementFailures"), walker.indexOf("const startedAt = Date.now()"));
+  assert.doesNotMatch(step, /capReached = true/);
 });
 
 /*

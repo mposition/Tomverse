@@ -543,9 +543,10 @@ async function walkSettlementFailures() {
     const answer = await response.json().catch(() => ({}));
     outcomes.sent += 1;
     const outcome = scoutSendOutcome(answer);
+    // A cap refusal here is not the walker's: it leaves capReached alone, so
+    // nothing else this run is skipped because of it.
     if (outcome === "judged") outcomes.stored += Number(answer.stored) || 0;
     else outcomes[outcome] += 1;
-    if (outcome === "capped") capReached = true;
   } catch (error) {
     // Unknown outcome: the app may have stored it. Not repeated.
     outcomes.failed += 1;
@@ -556,7 +557,8 @@ const startedAt = Date.now();
 const steps = runMode === "deploy_check"
   ? [["pages", walkPages]]
   : [["memory", walkMemory], ["pages", walkPages], ["files", walkFiles], ["catalogue", walkCatalogue], ["issues", walkIssues]];
-if (!outDir && scoutSettlementHour()) steps.unshift(["settlement-failures", walkSettlementFailures]);
+// Last, after the hour's deploy check: its generation permit and judgement go first.
+if (!outDir && scoutSettlementHour()) steps.push(["settlement-failures", walkSettlementFailures]);
 for (const [name, step] of steps) {
   try {
     await step();
