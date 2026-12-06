@@ -1,0 +1,102 @@
+name: Production Deploy Recovery
+
+# The token-level cache control: this job holds a Railway credential, so its
+# token gets no cache capability.
+# .github/audits/actions-cache-poisoning-audit-2026-10-03.md P1a.
+cache-mode: read
+#
+# Railway's Wait for CI marks the Tomverse app's deployment SKIPPED when any
+# GitHub Actions run on the commit fails, and Dependabot security updates are
+# Actions runs on main. A push that changes a package manifest re-runs one for
+# every open alert, and an alert Dependabot cannot fix (a transitive
+# dependency its parent pins) fails its run. The commit's own lanes can all be
+# green and production web still does not deploy, while the services without
+# Wait for CI do -- mixed versions, and no pre-deploy migrations.
+#
+# 2026-12-06: #4549 and #4550 were skipped this way and deployed by hand.
+# Same cause: #3336 (2026-11-05), #3067 (2026-10-27).
+#
+# This watches each main push. If a Dependabot run failed and every other run
+# on the commit passed, and main still points at it, it starts a deployment
+# of that exact commit for the services whose deployment of it was SKIPPED.
+# A failing lane of our own is never overridden. Decisions and their tests:
+# scripts/production-deploy-recovery-core.mjs,
+# tests/productionDeployRecovery.test.mjs.
+#
+# Off by default. With PRODUCTION_DEPLOY_RECOVERY_ENABLED unset it only posts
+# one Slack message naming the button to press. Turning it on needs the
+# repository variable set to "true" and the secret
+# PRODUCTION_DEPLOY_RECOVERY_RAILWAY_TOKEN: a Railway project token scoped to
+# the production environment, stored in the production-deploy-recovery
+# environment (main only), not as a repository secret.
+#
+# The job waits as long as the commit's slowest lane (DB integration, CodeQL),
+# polling every 30 s: Railway waits for every run too, and a Dependabot run
+# created late can still skip the deployment until the last one finishes. A
+# failing lane of our own ends the wait early.
+#
+# The job uses continue-on-error for the reason deployed-commit-drift.yml
+# gives: this run is itself on the commit, and a red run would skip the very
+# deployment it exists to recover. The script never exits non-zero either.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "main commit to check (default: main's head)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: production-deploy-recovery-${{ inputs.sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  recover:
+    name: Recover a deployment skipped by Dependabot
+    # A manual run may pick any branch, and the checkout below takes that
+    # branch's script. The Railway credential only reaches code on main: the
+    # job refuses other refs, and the secret lives in the
+    # production-deploy-recovery environment, whose deployment branch rule
+    # allows main only (set it there, not as a repository secret).
+    if: github.ref == 'refs/heads/main'
+    environment: production-deploy-recovery
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            scripts/production-deploy-recovery.mjs
+            scripts/production-deploy-recovery-core.mjs
+            scripts/notify-release-lane-failure-core.mjs
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          # This job holds a credential; no cache next to it.
+          package-manager-cache: false
+
+      # No `npm ci`: the script uses fetch and nothing else.
+      - name: Check the commit's runs and recover
+        timeout-minutes: 55
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RECOVERY_SHA: ${{ inputs.sha || github.sha }}
+          PRODUCTION_DEPLOY_RECOVERY_ENABLED: ${{ vars.PRODUCTION_DEPLOY_RECOVERY_ENABLED }}
+          PRODUCTION_DEPLOY_RECOVERY_RAILWAY_TOKEN: ${{ secrets.PRODUCTION_DEPLOY_RECOVERY_RAILWAY_TOKEN }}
+          RELEASE_LANE_ALERT_SLACK_WEBHOOK_URL: ${{ secrets.RELEASE_LANE_ALERT_SLACK_WEBHOOK_URL }}
+          OPS_ALERT_SLACK_WEBHOOK_URL: ${{ secrets.OPS_ALERT_SLACK_WEBHOOK_URL }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: node scripts/production-deploy-recovery.mjs
