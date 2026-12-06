@@ -13,6 +13,7 @@ import { githubPullUrl, pullEvidence, taskPullCommand } from "../github-pr-contr
 import { dictationClip } from "../dictation-contract";
 import { voiceRequestInput } from "../voice-contract";
 import { createVoiceHost } from "./voice-host";
+import { workspaceRendererLost } from "./workspace-recovery";
 import { createCodeBrowserView } from "./code-browser-view";
 import { admitTypedAddress, browserProfile } from "./code-browser-policy";
 import { flushBrowserProfiles, openBrowserProfile } from "./code-browser-profile";
@@ -338,6 +339,8 @@ let workspaceHandoff: {
 } | null = null;
 let pending: ApprovalRequest | null = null;
 let closing = false;
+/** The app is quitting (nothing held it back): its windows and their renderers are expected to end. */
+let quitting = false;
 let suspended = false;
 let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
@@ -6572,8 +6575,9 @@ function createMainWindow() {
   screen.on("display-metrics-changed", keepWindowOnDisplay);
   window.on("restore", keepWindowOnDisplay);
   let recovering = false;
+  let windowClosing = false;
   async function recoverWorkspace(replaceWindow: boolean) {
-    if (window.isDestroyed() || recovering || closing) return;
+    if (window.isDestroyed() || recovering || closing || quitting) return;
     recovering = true;
     const copy = nativeCopy();
     const { response } = await dialog.showMessageBox({
@@ -6581,7 +6585,7 @@ function createMainWindow() {
       buttons: [copy.retry, copy.quit], defaultId: 0, cancelId: 1,
     });
     recovering = false;
-    if (window.isDestroyed() || closing) return;
+    if (window.isDestroyed() || closing || quitting) return;
     if (response !== 0) {
       app.quit();
       return;
@@ -6596,12 +6600,12 @@ function createMainWindow() {
       if (!window.isDestroyed()) window.show();
     }, () => recoverWorkspace(false));
   }
-  window.webContents.on("render-process-gone", () => {
+  window.webContents.on("render-process-gone", (_event, details) => {
     closeCodeBrowser();
     stopDictation();
     stop();
     parallel.lanes.stopAll();
-    void recoverWorkspace(true);
+    if (workspaceRendererLost(details.reason, { windowClosing, appQuitting: quitting })) void recoverWorkspace(true);
   });
   window.on("close", (event) => {
     if (state.busy || pendingMutation || parallel.lanes.busy()) {
@@ -6617,6 +6621,7 @@ function createMainWindow() {
     }
     try { writeFileAtomic(windowBoundsPath(), JSON.stringify(window.getNormalBounds())); }
     catch { /* A preference write must not prevent closing the app. */ }
+    windowClosing = true;
   });
   window.once("closed", () => {
     // The window that held the microphone is gone: a session must not stay open (and billed) behind it.
@@ -6699,6 +6704,7 @@ else {
       requestQuit();
       return;
     }
+    quitting = true;
     // What the browser panel's profiles hold in memory (cookies, storage) reaches the disk.
     void flushBrowserProfiles();
     // Quitting waits (three seconds at most) for the server to be told that a paid voice session is over.
