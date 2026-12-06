@@ -1393,8 +1393,11 @@ export async function readEarlierDecisionMakerRequestsForTask(
   client: LedgerReader,
   taskId: string,
   cardId: string,
-): Promise<Array<{ id: string; cardId: string; createdAt: Date }>> {
-  return client.$queryRaw<Array<{ id: string; cardId: string; createdAt: Date }>>`
+): Promise<Array<{ id: string; cardId: string; createdAt: Date; appliedForOwner: boolean }>> {
+  // appliedForOwner: the card's question was answered, or its settlement
+  // decided, with the Decision Maker's answer and no person's confirmation
+  // (`answerSource` 'dm'; owner decision 2026-12-06, AMUX-PUBLIC-006).
+  return client.$queryRaw<Array<{ id: string; cardId: string; createdAt: Date; appliedForOwner: boolean }>>`
     WITH cards AS (
       SELECT s."localCardId" AS "cardId" FROM "AmuxDmOwnerSettlement" s
         WHERE s."taskId" = ${taskId} AND s."localCardId" IS NOT NULL
@@ -1412,7 +1415,14 @@ export async function readEarlierDecisionMakerRequestsForTask(
       WHERE m."cardId" <> ${cardId}
       ORDER BY m."cardId", m."questionRevision" DESC, m."createdAt" DESC
     )
-    SELECT n."id", n."cardId", n."createdAt" FROM newest n
+    SELECT n."id", n."cardId", n."createdAt",
+      (EXISTS (SELECT 1 FROM "AmuxV22TaskQuestion" q
+          WHERE q."taskId" = ${taskId} AND q."localCardId" = n."cardId"
+            AND q."answerSource" = 'dm' AND q."state" IN ('answered', 'resumed'))
+        OR EXISTS (SELECT 1 FROM "AmuxDmOwnerSettlement" s
+          WHERE s."taskId" = ${taskId} AND s."localCardId" = n."cardId"
+            AND s."answerSource" = 'dm' AND s."state" IN ('applied', 'claimed'))) AS "appliedForOwner"
+    FROM newest n
     ORDER BY n."createdAt", n."cardId"
   `;
 }
