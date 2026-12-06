@@ -155,7 +155,11 @@ export const decideRecovery = ({ classified, mainHeadSha, sha, deployments, enab
   if (classified.failedDependabot.length === 0) {
     // A Dependabot run still going at the time limit may yet fail and skip
     // the deployment after this job has gone, so a person hears about it.
-    if (classified.pendingDependabot.length > 0) return { action: "report", reason: "dependabot_still_pending", services: [] };
+    // A failing lane of our own already decides the skip, so only a commit
+    // whose own runs have not failed is worth a message.
+    if (classified.pendingDependabot.length > 0 && classified.failedOther.length === 0) {
+      return { action: "report", reason: "dependabot_still_pending", services: [] };
+    }
     return { action: "none", reason: "no_dependabot_failure", services: [] };
   }
   if (classified.failedOther.length > 0) return { action: "hold", reason: "own_lane_failed", services: [] };
@@ -237,7 +241,7 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
       );
     } else if (decision.reason === "dependabot_still_pending") {
       lines.push(
-        `:large_orange_circle: Dependabot runs on ${shortSha} were still going at this job's time limit: ${shortList(classified.pendingDependabot)}. If one fails, Railway skips the Tomverse web deployment and nothing re-checks it: look at the Tomverse service and press Deploy Latest Commit if its row is SKIPPED.`
+        `:large_orange_circle: Dependabot runs on ${shortSha} were still going at this job's time limit: ${shortList(classified.pendingDependabot)}. If one fails, Railway skips the Tomverse web deployment and nothing re-checks it. Look at the Tomverse service, and press Deploy Latest Commit only if its row is SKIPPED, no Dependabot run is still going, and every other run on the commit passed${classified.pendingOther.length ? ` (still going here: ${shortList(classified.pendingOther)})` : ""}.`
       );
     } else if (decision.reason === "runs_still_pending") {
       const pending = shortList([...classified.pendingOther, ...classified.pendingDependabot]);

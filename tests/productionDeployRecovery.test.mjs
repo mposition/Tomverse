@@ -398,3 +398,13 @@ test("every message that names the button says it ships main's current head", ()
     assert.match(text, /ships main's current head\. Press it only while main is still fe76858b/, decision.reason);
   }
 });
+
+test("pending Dependabot runs: our own failure sends nothing, our own pending runs are named", () => {
+  const ownFailed = classifyCommitRuns([run("E2E", { conclusion: "failure" }), dependabot("glob", { status: "in_progress", conclusion: null })]);
+  assert.equal(decide({ classified: ownFailed }).action, "none");
+  const ownPending = classifyCommitRuns([run("E2E", { status: "in_progress", conclusion: null }), dependabot("glob", { status: "in_progress", conclusion: null })]);
+  const decision = decide({ classified: ownPending });
+  assert.equal(decision.reason, "dependabot_still_pending");
+  const text = buildRecoveryMessage({ decision, sha: SHA, classified: ownPending });
+  assert.match(text, /every other run on the commit passed \(still going here: E2E\)/);
+});
