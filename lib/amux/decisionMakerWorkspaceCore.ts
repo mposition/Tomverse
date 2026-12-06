@@ -685,6 +685,12 @@ export type DmEarlierJudgment = {
   /** `confirm`, `edit_confirm`, `reject`, or null when no person judged it. */
   judgment: string | null;
   operatorAnswer: string | null;
+  /**
+   * The proposal reached the Task with no person's judgment: the Decision
+   * Maker, acting for the owner, answered the worker's question or applied
+   * the settlement. Absent is false.
+   */
+  appliedForOwner?: boolean;
 };
 
 /** The lines of a card's question that say what it was about: its first, and the ones naming the change. */
@@ -701,6 +707,18 @@ const JUDGMENT_TEXT: Readonly<Record<string, string>> = Object.freeze({
 });
 
 /**
+ * A proposal applied for the owner with no person's judgment (owner decision
+ * 2026-12-06). On AMUX-PUBLIC-006 the Decision Maker answered the worker's
+ * two questions for the owner (CC3-2, CC3-3), the worker followed the answers
+ * and reported them as the owner's decision, and the next Decision Maker,
+ * reading "No person has judged it", found no owner acceptance and handed the
+ * settlement (AOS-44) to a person.
+ */
+export const DM_APPLIED_FOR_OWNER_TEXT = "Applied without a person's judgment: the Decision Maker answers for the owner " +
+  "here, so the worker received this as the owner's answer and followed it. It is the owner's decision for this Task " +
+  "unless a later judgment here says otherwise.";
+
+/**
  * evidence/CONTEXT.md's section for the Decision Maker's earlier questions
  * about the same Task, oldest first, and what a person did with each (owner
  * decision 2026-12-05). Each question was judged afresh: on AMUX-PUBLIC-006
@@ -714,7 +732,8 @@ export const dmEarlierJudgmentsText = (rows: readonly DmEarlierJudgment[]): stri
     "",
     "Oldest first: what was asked, what was proposed and why, and what a person did with it.",
     "Stay consistent with a finding made here unless the evidence now shows otherwise, and say so",
-    "when it does. A rejected proposal was not followed; an edited one carries the person's answer.",
+    "when it does. A rejected proposal was not followed; an edited one carries the person's answer;",
+    "one applied for the owner was followed as the owner's answer.",
     ...rows.flatMap((row) => {
       const proposed = row.resultKind === "escalate" ?
         `Escalated to a person: ${row.escalationReason?.trim() || "(reason not readable)"}` :
@@ -729,7 +748,7 @@ export const dmEarlierJudgmentsText = (rows: readonly DmEarlierJudgment[]): stri
         "",
         proposed,
         ...(row.rationale?.trim() ? [`Why: ${row.rationale.trim()}`] : []),
-        row.judgment === null ? "No person has judged it." :
+        row.judgment === null ? (row.appliedForOwner ? DM_APPLIED_FOR_OWNER_TEXT : "No person has judged it.") :
           [JUDGMENT_TEXT[row.judgment] ?? `Judgment: ${row.judgment}`,
             ...(row.judgment === "edit_confirm" && row.operatorAnswer?.trim() ? [row.operatorAnswer.trim()] : [])]
             .join("\n"),
