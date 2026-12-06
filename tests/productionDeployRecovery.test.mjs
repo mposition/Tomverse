@@ -436,3 +436,11 @@ test("the run list is read again on every decision pass", () => {
   assert.match(pass, /await listRuns\(\)/);
   assert.match(pass, /classified = classifyCommitRuns\(/);
 });
+
+test("after a Dependabot failure, a slow Dependabot run does not hold the wait", () => {
+  const settleMs = 240_000;
+  const done = classifyCommitRuns([...releaseRuns, dependabot("ws", { status: "in_progress", conclusion: null })]);
+  assert.equal(shouldKeepWaiting(done, { elapsedMs: 300_000, settleMs }), false);
+  const ownPending = classifyCommitRuns([...releaseRuns, run("E2E", { status: "queued", conclusion: null }), dependabot("ws", { status: "in_progress", conclusion: null })]);
+  assert.equal(shouldKeepWaiting(ownPending, { elapsedMs: 300_000, settleMs }), true);
+});
