@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { spawn } from "node:child_process";
-import { browserPanel } from "./fake-browser-panel.mjs";
+import { browserPanel, computerPanel } from "./fake-browser-panel.mjs";
 
 const options = JSON.parse(process.argv[2] ?? "{}");
 const args = process.argv.slice(3);
@@ -31,11 +31,61 @@ function verificationReply(prompt) {
     : ["Running the trusted verification script.", "", "```tomverse-project", JSON.stringify({ kind: "script", name: "test" }), "```"].join("\n");
 }
 
+// A command that needs a variable the command environment withholds: the CLI asks Desktop for it with an env block. Once granted,
+// it asks Desktop to run the command (only Desktop's commands get the value; the CLI's own shell never does), and the command prints
+// the value, which Desktop must not show. The last pass reports the result and whether the CLI process itself had the variable.
+function envReply(prompt) {
+  const marker = "Desktop project result (data):";
+  const start = prompt.lastIndexOf(marker);
+  const passes = prompt.split(marker).length - 1;
+  const last = start < 0 ? "" : prompt.slice(start, prompt.indexOf("\n", start));
+  if (passes === 0) {
+    return ["The submit command needs a withheld variable.", "", "```tomverse-project",
+      JSON.stringify({ kind: "env", names: ["TOMVERSE_FIXTURE_GRANTED"], reason: "npm run amux:idea needs the intake secret" }), "```"].join("\n");
+  }
+  if (passes === 1 && last.includes('\\"status\\":\\"granted\\"')) {
+    // process.env[...] rather than process.env.NAME: the latter names ".tomverse" (the app's data folder) and is refused before any card.
+    const probe = "const v = process.env['TOMVERSE_FIXTURE_GRANTED']; console.log((v ? 'variable present ' : 'variable absent ') + (v ?? ''))";
+    return ["Running the submit command through Desktop.", "", "```tomverse-project",
+      JSON.stringify({ kind: "command", argv: [process.execPath, "-e", probe], reason: "the command needs the granted variable" }), "```"].join("\n");
+  }
+  return "Env result: " + last + " | cli shell " + (process.env.TOMVERSE_FIXTURE_GRANTED ? "has it" : "lacks it");
+}
+
+// A verification command the CLI's own sandbox stopped (spawn EPERM): the CLI asks Desktop to run it outside the sandbox with a
+// command block, and the next pass reports what came back.
+function sandboxCommandReply(prompt) {
+  const marker = "Desktop project result (data):";
+  const start = prompt.lastIndexOf(marker);
+  if (start < 0) {
+    return ["The test runner failed with spawn EPERM inside the sandbox.", "", "```tomverse-project",
+      JSON.stringify({ kind: "command", argv: [process.execPath, "-e", "console.log('ran outside the sandbox')"], reason: "the e2e runner cannot start a process in the sandbox (spawn EPERM)" }), "```"].join("\n");
+  }
+  return "Command result: " + prompt.slice(start, prompt.indexOf("\n", start));
+}
+
 async function codex() {
   const wirePrompt = await readAll();
   const prompt = taskPrompt(wirePrompt);
   const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "codex-hang" : prompt.includes("[fail]") ? "codex-fail" : "codex-ok";
   record({ prompt, wirePrompt });
+  if (prompt.includes("[computer-panel]")) {
+    // The same server as the browser tools, handed over the same way.
+    const setting = (key) => { const arg = args.find((value) => value.startsWith(`mcp_servers.tomverse_browser.${key}=`)); return arg?.slice(arg.indexOf("=") + 1); };
+    const url = setting("url");
+    const named = setting("bearer_token_env_var");
+    const headers = named ? { Authorization: `Bearer ${process.env[JSON.parse(named)] ?? ""}` } : {};
+    let text = "No screen server.";
+    if (url) {
+      const panel = await computerPanel({ url: JSON.parse(url), headers }, "fake-codex");
+      text = panel.text;
+      record({ prompt, wirePrompt, ...panel });
+    }
+    out({ type: "thread.started", thread_id: "thread-computer" });
+    out({ type: "item.completed", item: { id: "final", type: "agent_message", text } });
+    out({ type: "turn.completed" });
+    return;
+  }
   if (prompt.includes("[browser-panel]")) {
     // As Codex does with `-c mcp_servers.<name>.*`: the URL on the command line, the bearer read from the variable it names.
     const setting = (key) => { const arg = args.find((value) => value.startsWith(`mcp_servers.tomverse_browser.${key}=`)); return arg?.slice(arg.indexOf("=") + 1); };
@@ -182,6 +232,18 @@ function claude() {
     const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "claude-hang" : "claude-approve";
     const model = args.includes("--model") ? args[args.indexOf("--model") + 1] : "claude-test";
     out({ type: "system", subtype: "init", session_id: first.session_id, model, permissionMode: "default" });
+    if (prompt.includes("[env-request]")) {
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "env-request", message: { model, content: [{ type: "text", text: envReply(prompt) }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
+    if (prompt.includes("[sandbox-command]")) {
+      record({ prompt, wirePrompt: first.message.content[0].text });
+      out({ type: "assistant", uuid: "sandbox-command", message: { model, content: [{ type: "text", text: sandboxCommandReply(prompt) }] } });
+      out({ type: "result", subtype: "success", is_error: false });
+      return;
+    }
     if (prompt.includes("[project-verification]")) {
       const text = verificationReply(prompt);
       record({ prompt, wirePrompt: first.message.content[0].text });
@@ -269,6 +331,20 @@ function claude() {
       record({ prompt, reads });
       out({ type: "assistant", uuid: "a-read", message: { model, content: [{ type: "text", text: "Read checks complete." }] } });
       out({ type: "result", subtype: "success", is_error: false, result: "finished" });
+      return;
+    }
+    if (prompt.includes("[computer-panel]")) {
+      const configArg = args[args.indexOf("--mcp-config") + 1];
+      const configText = configArg.trimStart().startsWith("{") ? configArg : fs.readFileSync(configArg, "utf8");
+      const server = JSON.parse(configText).mcpServers.tomverse_browser;
+      let text = "No screen server.";
+      if (server) {
+        const panel = await computerPanel(server, "fake-claude");
+        text = panel.text;
+        record({ prompt, wirePrompt: first.message.content[0].text, args, ...panel });
+      } else record({ prompt, wirePrompt: first.message.content[0].text, args });
+      out({ type: "assistant", uuid: "computer-panel", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
       return;
     }
     if (prompt.includes("[browser-panel]")) {

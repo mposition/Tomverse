@@ -188,3 +188,37 @@ test("Code keeps a note without asking, shows it in settings, and deletes it; of
     await gateway.stop();
   }
 });
+
+test("Code asks for a withheld environment variable on a card, and only after approval do its commands get it, never showing the value", { timeout: 120_000 }, async () => {
+  const probe = "const v = process.env.TOMVERSE_FIXTURE_GRANTED; console.log((v ? 'variable present ' : 'variable absent ') + (v ?? ''))";
+  const gateway = await new FakeGateway({
+    script(body) {
+      if (fixtureNeedsWorkPlan(body)) return fixtureInitialWorkPlan;
+      const results = fixtureOperationResults(body);
+      if (results.length === 0) return { toolCalls: [{ name: "request_environment", args: { names: ["TOMVERSE_FIXTURE_GRANTED"], reason: "The idea submit command needs the intake secret." } }] };
+      if (results.length === 1) return { toolCalls: [{ name: "run_command", args: { argv: [process.execPath, "-e", probe] } }] };
+      return { text: `Granted run: ${JSON.stringify(results.map((result: { content: unknown }) => result.content)).slice(0, 600)}` };
+    },
+  }).start();
+  const { directory, app, page } = await launch("tomverse-desktop-env-", gateway);
+  try {
+    await app.evaluate(() => { process.env.TOMVERSE_FIXTURE_GRANTED = "granted-fixture-value"; });
+    await page.getByRole("textbox", { name: "Code request" }).fill("Submit the idea");
+    const [envCard] = await Promise.all([app.waitForEvent("window", { timeout: 10_000 }), send(page).click()]);
+    const grant = envCard.getByTestId("approval-env-grant");
+    await expect(grant).toContainText("TOMVERSE_FIXTURE_GRANTED");
+    await expect(grant).toContainText("The idea submit command needs the intake secret.");
+    await expect(grant).not.toContainText("granted-fixture-value");
+    await expect(envCard.getByRole("button", { name: "Allow for this run", exact: true })).toHaveCount(0);
+    const [commandCard] = await Promise.all([app.waitForEvent("window", { timeout: 20_000 }), press(envCard, "Allow once")]);
+    await expect(commandCard.getByText(/TOMVERSE_FIXTURE_GRANTED/).first()).toBeVisible();
+    await press(commandCard, "Allow once");
+    await expect(page.getByText(/Granted run: .*"granted".*variable present \[granted value withheld\]/)).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByText("Environment · TOMVERSE_FIXTURE_GRANTED").first()).toBeAttached();
+    await expect(page.getByText(/granted-fixture-value/)).toHaveCount(0);
+  } finally {
+    await app.close();
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await gateway.stop();
+  }
+});

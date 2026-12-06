@@ -18,8 +18,8 @@ export type RememberedRule = "file_edits" | "same_command" | "web_host" | "brows
  *   is asked; the address is judged again on every call.
  * - browser_origin: clicking and typing in the local browser tab, on one site (origin). Another origin is asked; the page and the
  *   element are shown on every call that is asked, and passwords are refused by the host whatever was allowed.
- * - computer_window: clicking, typing, keys and scrolling in the one desktop window the user chose, for that window only. The host
- *   checks the window and its position again on every action.
+ * - computer_window: clicking, typing, keys and scrolling on the screen, for the rest of the run. The host checks again on every
+ *   action that the input does not land in a window it never operates.
  * - web_search: searching the web through the Tomverse API, each search still
  *   charged to the account; the queries are shown on every call.
  * - same_command: exactly the same program, arguments, working folder and
@@ -139,7 +139,7 @@ export class ApprovalMemory {
             ...(this.webSearches ? ["searching the web through Tomverse (each search is still charged)"] : []),
             ...[...this.browserHosts].map((host) => `opening pages of ${host} in the browser tab`),
             ...[...this.browserOrigins].map((origin) => `clicking and typing in the browser tab on ${origin}`),
-            ...[...this.computerWindows].map((id) => `operating the desktop window ${id}`),
+            ...[...this.computerWindows].map((id) => id === "screen" ? "operating the screen" : `operating ${id}`),
             ...[...this.mcpTools].map((key) => { const [server, tool] = JSON.parse(key) as string[]; return `MCP tool ${server}: ${tool}`; }),
         ];
     }

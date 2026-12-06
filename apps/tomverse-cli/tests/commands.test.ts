@@ -145,3 +145,40 @@ test("exactly one of argv or command; sane timeouts", () => {
     assert.equal(planCommand({ argv: [node] }, cwd, 120_000).timeoutMs, 120_000);
     void readFileSync;
 });
+
+test("a granted variable reaches the planned command and its approval, while the name filter still holds without a grant", async () => {
+    const cwd = tempDir("cmd-granted");
+    process.env.TOMVERSE_GRANT_FIXTURE_SECRET = "from-the-host-env";
+    try {
+        const withheld = planCommand({ argv: [node, "-e", "process.stdout.write(process.env.TOMVERSE_GRANT_FIXTURE_SECRET ?? 'absent')"] }, cwd, 10_000, ["TOMVERSE_GRANT_FIXTURE_SECRET"]);
+        assert.equal(withheld.envNames.includes("TOMVERSE_GRANT_FIXTURE_SECRET"), false);
+        assert.equal((await runCommand(withheld, never, undefined, ["TOMVERSE_GRANT_FIXTURE_SECRET"])).stdout, "absent");
+        const granted = { TOMVERSE_GRANT_FIXTURE_SECRET: "approved-value" };
+        const plan = planCommand({ argv: [node, "-e", "process.stdout.write(process.env.TOMVERSE_GRANT_FIXTURE_SECRET ?? 'absent')"] }, cwd, 10_000, [], granted);
+        assert.equal(plan.envNames.includes("TOMVERSE_GRANT_FIXTURE_SECRET"), true, "the approval card lists the granted name");
+        assert.equal((await runCommand(plan, never, undefined, [], undefined, granted)).stdout, "approved-value");
+    } finally {
+        delete process.env.TOMVERSE_GRANT_FIXTURE_SECRET;
+    }
+});
+
+test("what a launch wrapper leaves for one start (a sandbox spec holding the environment) is removed when the program ends or cannot start", async () => {
+    const { composeLaunch } = await import("../src/sandbox.js");
+    const cwd = tempDir("cmd-cleanup");
+    const plan = planCommand({ argv: [node, "-e", "process.stdout.write('ran')"] }, cwd, 10_000);
+    const spec = join(cwd, "spec.json");
+    const removed: string[] = [];
+    const inner = (file: string, args: readonly string[]) => {
+        writeFileSync(spec, "{}");
+        return { file, args, cleanup: () => { removed.push("inner"); writeFileSync(spec, ""); } };
+    };
+    const outer = (file: string, args: readonly string[]) => ({ file, args, cleanup: () => removed.push("outer") });
+    const result = await runCommand(plan, never, undefined, [], composeLaunch(inner, outer));
+    assert.equal(result.stdout, "ran");
+    assert.deepEqual(removed, ["inner", "outer"]);
+    assert.equal(readFileSync(spec, "utf8"), "");
+    removed.length = 0;
+    const missing = await runCommand({ ...plan, file: join(cwd, "no-such-program.exe") }, never, undefined, [], composeLaunch(inner, outer));
+    assert.ok(missing.spawnError || missing.exitCode !== 0);
+    assert.deepEqual(removed, ["inner", "outer"], "a start that fails cleans up too");
+});

@@ -59,6 +59,8 @@ export type WorkerCommand =
     ghFixture?: string;
     /** The person's browser switches when the run started (every provider CLI); the main process checks every request again. */
     browserAgent?: boolean; browserWeb?: boolean; browserChrome?: boolean;
+    /** The person's screen switch when the run started; the main process checks every request again. */
+    computerUse?: boolean;
     /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
     model?: string;
     modelName?: string;
@@ -81,7 +83,8 @@ export type WorkerCommand =
   | { type: "computer-agent-result"; runId: string; requestId: string; reply: ComputerAgentReply }
   | { type: "terminal-read-result"; runId: string; requestId: string; reply: TerminalReadReply | null }
   | { type: "git-action-result"; runId: string; requestId: string; result: AgentGitResult }
-  | { type: "answer"; runId: string; decision: Decision }
+  /** envValues: set by the main process from its own environment for an approved envGrant card, never by the window. */
+  | { type: "answer"; runId: string; decision: Decision; envValues?: Record<string, string> }
   | { type: "follow-up"; runId: string; requestId: string; text: string; pictures?: PickedPicture[] }
   | { type: "queue"; runId: string; requestId: string; operation: QueueOperation }
   | { type: "stop-background"; runId: string; handle: string }

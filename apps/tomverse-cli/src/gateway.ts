@@ -422,14 +422,16 @@ export class Gateway {
             if (href !== allowed || (init?.method ?? "GET").toUpperCase() !== "POST") {
                 throw new GatewayError("protocol", "Refused a model request outside POST /chat/completions.");
             }
-            const requestBody = isExplicitEffort(effort) || this.maximumKeyCreditCap !== undefined
-                ? JSON.stringify({
-                    ...JSON.parse(String(init?.body)),
-                    ...(isExplicitEffort(effort) ? { tomverse_effort: effort } : {}),
-                    // Older servers reject this unknown body field before dispatch.
-                    ...(this.maximumKeyCreditCap !== undefined ? { tomverse_max_key_credit_cap: this.maximumKeyCreditCap } : {}),
-                })
-                : init?.body;
+            // The SDK adds reasoning_effort: "none" for models it does not know; the gateway refuses that value, and the
+            // CLI's own effort travels as tomverse_effort, so the field is always dropped.
+            const sdkBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            delete sdkBody.reasoning_effort;
+            const requestBody = JSON.stringify({
+                ...sdkBody,
+                ...(isExplicitEffort(effort) ? { tomverse_effort: effort } : {}),
+                // Older servers reject this unknown body field before dispatch.
+                ...(this.maximumKeyCreditCap !== undefined ? { tomverse_max_key_credit_cap: this.maximumKeyCreditCap } : {}),
+            });
             // A signed-out session is refused here, before an intent is recorded: nothing was sent, so nothing is unknown.
             this.authorization();
             const intent = await hooks.before();

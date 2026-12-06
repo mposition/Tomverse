@@ -43,6 +43,8 @@ export type ParallelEnv = {
     review?: AgentReviewRequest): Promise<AgentGitResult>;
   /** A browser tool request of a provider CLI lane; the open task's only (see TaskLanes). */
   browserAgent?: LaneDeps["browserAgent"];
+  /** A screen tool request of a provider CLI lane; the open task's only. */
+  computerAgent?: LaneDeps["computerAgent"];
   schedule: {
     openProject(): string | null;
     gitProject(): boolean;
@@ -107,6 +109,7 @@ export function createParallelHost(env: ParallelEnv) {
     settled: (result) => { env.taskSaved(result.task, result.key, result.independentReview); engine.settled(result); },
     gitAction: env.gitAction,
     browserAgent: env.browserAgent,
+    computerAgent: env.computerAgent,
   });
 
   const engine: ScheduleEngine = new ScheduleEngine({

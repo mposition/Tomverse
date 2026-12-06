@@ -54,11 +54,13 @@ test("an existing task switches trusted CLI channels and uses the API only after
 
 test("Claude Code, Codex and an ACP CLI read and click in the Desktop browser panel through their run's browser server, only with the switch on", cliFixture, () => exerciseProviderCli("browser"));
 
+test("Claude Code, Codex and an ACP CLI see the screen and act on it through their run's server, with the same card and the same host checks", cliFixture, () => exerciseProviderCli("computer"));
+
 test("a message sent while a CLI turn runs waits in an editable queue and continues the same task in order", cliFixture, () => exerciseProviderCli("queue"));
 
 test("Code acknowledges a delayed send immediately and reports the host GitHub sign-in without another shell approval", cliFixture, () => exerciseProviderCli("github"));
 
-async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff" | "github" | "browser" | "queue") {
+async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel" | "activity" | "handoff" | "github" | "browser" | "queue" | "computer") {
   assert.ok(authOrigin);
   const folder = await mkdtemp(join(tmpdir(), "tomverse-provider-cli-e2e-"));
   const root = join(folder, "project");
@@ -122,7 +124,8 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await writeFile(sshLog, "");
     await writeFile(descriptor, JSON.stringify({ root, profile, endpoint: gateway.base, key: TEST_KEY, projectFolders: [root, otherProject],
       sshFixture: { file: process.execPath, args: [fakeSsh, `--fake-log=${sshLog}`] },
-      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true, taskSshFolder: remotePath(root), mcpHttp: true })] } }));
+      providerCliExec: { argsPrefix: [fake, JSON.stringify({ scenario: "auto", record, pidFile, catalogue: true, taskSshFolder: remotePath(root), mcpHttp: true })] },
+      ...(scenario === "computer" ? { computerUse: true } : {}) }));
     app = await launchNativeFixture(descriptor, 30_000);
     await app.evaluate(({ shell, dialog, clipboard }, origin) => {
       const realFetch = globalThis.fetch;
@@ -323,6 +326,69 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       } finally { site.close(); }
       return;
     }
+    if (scenario === "computer") {
+      // The fixture's fake screen (an app on the left, a browser on the right) stands in for the switch: every CLI gets the same
+      // screen tools on its run's server, the same card for an action, and the same refusal at the point from the host.
+      type ScreenRun = Awaited<ReturnType<typeof seen>> & { tools: string[]; looked: { isError?: boolean; types: string[] };
+        clicked: { isError?: boolean; text: string }; refused: { isError?: boolean; text: string } };
+      const SCREEN_TOOLS = ["computer_click", "computer_key", "computer_screenshot", "computer_scroll", "computer_type"];
+      const check = (run: ScreenRun, who: string) => {
+        assert.deepEqual(run.tools, SCREEN_TOOLS, who);
+        assert.notEqual(run.looked.isError, true, `${who}: the screenshot needed no card`);
+        assert.deepEqual(run.looked.types, ["image", "text"], who);
+        assert.notEqual(run.clicked.isError, true, `${who}: the approved click ran`);
+        assert.equal(run.refused.isError, true, `${who}: the click over the browser was refused`);
+        assert.match(run.refused.text, /a browser \(use the browser_\* tools/, who);
+      };
+      const clickCard = async () => {
+        const card = await openCard();
+        await expect(card.getByRole("heading", { name: "Click on the screen" })).toBeVisible({ timeout: 40_000 });
+        await expect(card.getByText("100, 60", { exact: true })).toBeVisible();
+        // "Allow for this run" covers the second click: the host, not a card, refuses it.
+        await answerCard("Allow for this run");
+      };
+      await setPermission("allow_all");
+      await chooseCli("Claude Fixture Opus");
+      await send("Press the app's button [computer-panel]");
+      await clickCard();
+      await expect(page.getByText("Screen: seen; app click: done; browser click: refused")).toBeVisible({ timeout: 40_000 });
+      const claudeRun = await seen() as ScreenRun;
+      check(claudeRun, "Claude Code");
+      const allowed = claudeRun.args[claudeRun.args.indexOf("--allowedTools") + 1]!.split(",");
+      assert.ok(allowed.includes("mcp__tomverse_browser__computer_click"));
+      await expect(page.getByTestId("code-computer")).toHaveCount(0);
+
+      await newTask();
+      await chooseCli("GPT 6.2 Astra");
+      await send("Press the app's button with Codex [computer-panel]");
+      await clickCard();
+      await expect(page.getByText("Screen: seen; app click: done; browser click: refused").last()).toBeVisible({ timeout: 40_000 });
+      const codexRun = await seen() as ScreenRun;
+      check(codexRun, "Codex");
+      assert.ok(codexRun.args.some((arg) => arg.startsWith("mcp_servers.tomverse_browser.url=")));
+
+      await newTask();
+      assert.deepEqual(await page.evaluate(path => window.desktop.trustCliPath({ provider: "mistral", path }), vibe), { status: "userTrusted" });
+      await expect.poll(async () => (await state()).providerCliExec).toContain("mistral");
+      await chooseCodeModel(page, { model: "provider-cli:mistral:local:vibe/large" });
+      await setPermission("ask");
+      await send("Press the app's button with Vibe [computer-panel]");
+      await clickCard();
+      await expect(page.getByText("Screen: seen; app click: done; browser click: refused").last()).toBeVisible({ timeout: 40_000 });
+      check(await seen() as ScreenRun, "ACP");
+      await setPermission("allow_all");
+
+      // Read only: the screenshot alone, no acting tool at all.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await setPermission("read_only");
+      await send("Look at the screen [computer-panel]");
+      await expect(page.getByText(/Screen: seen; app click: refused/).last()).toBeVisible({ timeout: 40_000 });
+      const readOnly = await seen() as ScreenRun;
+      assert.deepEqual(readOnly.tools, ["computer_screenshot"]);
+      await setPermission("allow_all");
+      return;
+    }
     if (scenario === "queue") {
       // A CLI reads one prompt per run, so a message written while it works waits in the window's queue and goes out as the
       // next turn of the same task, in order, once the turn completes. "Send now" stops the turn and sends that message first.
@@ -446,6 +512,53 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       assert.doesNotMatch((await seen()).wirePrompt, /provider shell has a separate environment/);
       await expect(page.getByText("GitHub read · github.com/example/private-docs/docs/AEO-03.md@main").first()).toBeAttached();
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      // A command that needs a variable the command environment withholds: the CLI asks with an env block, Desktop shows the names
+      // and the reason on a card even in Allow all. After the person allows it, only the commands Desktop runs for the CLI get the value
+      // (here the command card that follows); the CLI process itself never does, so its model cannot read it.
+      // The value itself never shows: not on the cards, and not when the command prints it.
+      await app!.evaluate(() => { process.env.TOMVERSE_FIXTURE_GRANTED = "granted-fixture-value"; });
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Submit the idea [env-request]");
+      const envCard = (await openCard()).getByTestId("approval-env-grant");
+      await expect(envCard).toContainText("TOMVERSE_FIXTURE_GRANTED");
+      await expect(envCard).toContainText("npm run amux:idea needs the intake secret");
+      await expect(envCard).not.toContainText("granted-fixture-value");
+      await answerCard("Allow once");
+      const grantedCommand = await openCard();
+      await expect(grantedCommand.getByTestId("approval-outside-sandbox")).toBeVisible();
+      await expect(grantedCommand.locator("body")).toContainText("TOMVERSE_FIXTURE_GRANTED");
+      await expect(grantedCommand.locator("body")).not.toContainText("granted-fixture-value");
+      await answerCard("Allow once");
+      await expect(page.getByText(/Env result: .*"status":"ran".*variable present \[granted value withheld\].*\| cli shell lacks it/).first()).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText("Environment · TOMVERSE_FIXTURE_GRANTED").first()).toBeAttached();
+      await expect(page.getByText(/granted-fixture-value/)).toHaveCount(0);
+      assert.match((await seen()).wirePrompt, /\{"kind":"env","names":\["VARIABLE_NAME"\]/);
+      // Declined: nothing is passed.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Submit again [env-request]");
+      await expect((await openCard()).getByTestId("approval-env-grant")).toContainText("TOMVERSE_FIXTURE_GRANTED");
+      await answerCard("Deny");
+      await expect(page.getByText(/Env result: .*"status":"declined".*\| cli shell lacks it/).first()).toBeVisible({ timeout: 30_000 });
+      // A verification command the CLI's sandbox stopped (spawn EPERM): the CLI asks with a command block, Desktop shows that one command
+      // on a card that says it runs outside the sandbox, and only after Allow once runs it here and gives the exit code and output back.
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Run the e2e check [sandbox-command]");
+      const commandCard = await openCard();
+      await expect(commandCard.getByTestId("approval-outside-sandbox")).toBeVisible();
+      await expect(commandCard.locator("body")).toContainText("ran outside the sandbox");
+      await answerCard("Allow once");
+      await expect(page.getByText(/Command result: .*"status":"ran".*"exitCode":0.*ran outside the sandbox/).first()).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText(/Outside the sandbox · .* · exit 0/).first()).toBeAttached();
+      assert.match((await seen()).wirePrompt, /\{"kind":"command","command":"npm test"/);
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Run the e2e check again [sandbox-command]");
+      await expect((await openCard()).getByTestId("approval-outside-sandbox")).toBeVisible();
+      await answerCard("Deny");
+      await expect(page.getByText(/Command result: .*"status":"declined"/).first()).toBeVisible({ timeout: 30_000 });
       await newTask();
       await chooseCli("Claude Fixture Opus");
       await writeFile(join(root, "package.json"), JSON.stringify({ name: "desktop-trust-fixture", scripts: { test: "node verify.cjs" } }));
