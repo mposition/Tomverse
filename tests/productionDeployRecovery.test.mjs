@@ -371,3 +371,30 @@ test("only a failed deploy request is an unknown outcome, and the run stops befo
   assert.match(script, /AbortSignal\.timeout\(REQUEST_TIMEOUT_MS\)/);
   assert.equal(script.match(/AbortSignal\.timeout\(REQUEST_TIMEOUT_MS\)/g).length, 3);
 });
+
+test("once main has moved on, nothing about the older commit is acted on or reported", () => {
+  for (const classified of [
+    classifyCommitRuns([...releaseRuns, run("E2E", { status: "in_progress", conclusion: null })]),
+    classifyCommitRuns(releaseRuns, { totalCount: 99 }),
+    classifyCommitRuns(releaseRuns),
+  ]) {
+    const decision = decide({ classified, mainHeadSha: OTHER });
+    assert.equal(decision.action, "none");
+    assert.equal(decision.reason, "main_moved_on");
+  }
+});
+
+test("every message that names the button says it ships main's current head", () => {
+  const classified = classifyCommitRuns(releaseRuns);
+  const decisions = [
+    decide({ enabled: false }),
+    decide({ hasToken: false, deployments: null }),
+    decide({ classified: classifyCommitRuns(releaseRuns, { totalCount: 99 }) }),
+    { action: "report", reason: "error", detail: "x", services: [] },
+  ];
+  for (const decision of decisions) {
+    const text = buildRecoveryMessage({ decision, sha: SHA, classified });
+    assert.match(text, /Deploy Latest Commit/, decision.reason);
+    assert.match(text, /ships main's current head\. Press it only while main is still fe76858b/, decision.reason);
+  }
+});

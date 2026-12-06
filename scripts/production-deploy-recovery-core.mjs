@@ -145,6 +145,10 @@ const servicesWhoseLatestIs = (deployments, sha, status) => {
  *   "deploy"   -- start a deployment of `sha` for `services`.
  */
 export const decideRecovery = ({ classified, mainHeadSha, sha, deployments, enabled, hasToken }) => {
+  // Once main has moved on, the newer commit's own runs and its own run of
+  // this workflow decide production; nothing about this commit is acted on or
+  // reported, so no message can send a person to deploy the newer one blind.
+  if (mainHeadSha !== sha) return { action: "none", reason: "main_moved_on", services: [] };
   // A run list that was not read in full cannot show that no lane of our own
   // failed, so nothing is deployed on it.
   if (classified.incomplete) return { action: "report", reason: "runs_unreadable", services: [] };
@@ -159,7 +163,6 @@ export const decideRecovery = ({ classified, mainHeadSha, sha, deployments, enab
     // Only reached at the time limit; nothing re-checks later, so say so.
     return { action: "report", reason: "runs_still_pending", services: [] };
   }
-  if (mainHeadSha !== sha) return { action: "none", reason: "main_moved_on", services: [] };
   if (deployments === null) {
     return { action: "report", reason: hasToken ? "deployments_unreadable" : "no_token", services: [] };
   }
@@ -263,6 +266,9 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
   if (waiting.length > 0) {
     lines.push(`Still WAITING on Railway, not touched: ${waiting.join(", ")}. Press Deploy Latest Commit there if a row turns SKIPPED.`);
   }
+  // The button deploys whatever main is when it is pressed, which may be a
+  // newer commit than the one checked here. Every message that names it says so.
+  if (lines.some((line) => /Deploy Latest Commit/.test(line))) lines.push(latestCommitCaveat(shortSha));
   // The action comes first and the run link before the cause list, so a long
   // list is what gets cut, never the instruction or the link.
   if (runUrl) lines.push(`Run: ${runUrl}`);
@@ -271,6 +277,9 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
 };
 
 export const SLACK_TEXT_LIMIT = 3_000;
+
+export const latestCommitCaveat = (shortSha) =>
+  `Deploy Latest Commit ships main's current head. Press it only while main is still ${shortSha}; if main has moved, check the newer commit's own runs and deployment instead.`;
 
 const unknownNames = (decision, results) => results.filter((result) => result.unknown === true).map((result) => result.serviceName);
 
