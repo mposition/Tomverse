@@ -252,8 +252,9 @@ try {
   if (decision.action === "deploy") {
     const services = decision.services;
     for (const [index, service] of services.entries()) {
-      // Three bounded requests per service plus the closing message.
-      if (Date.now() + 3 * REQUEST_TIMEOUT_MS + 60_000 > deadline) {
+      // Bounded reads of the service's deployments, main and the run list,
+      // then the request, plus the closing message.
+      if (Date.now() + 6 * REQUEST_TIMEOUT_MS + 60_000 > deadline) {
         console.log("No time left before the deadline; no further deployment started.");
         for (const rest of services.slice(index)) results.push({ ...rest, ok: false });
         break;
@@ -283,6 +284,25 @@ try {
             services: [...failedEarlier.map(({ serviceId, serviceName }) => ({ serviceId, serviceName })), ...services.slice(index)],
           };
           console.log("main moved to a newer commit; no further deployment started.");
+          break;
+        }
+        // And the commit's own runs: one that started or failed since the
+        // decision means the gate is no longer only Dependabot's.
+        stage = "re-reading the commit's runs";
+        const latest = await listRuns();
+        const now = classifyCommitRuns(latest.runs, { selfRunId: env.GITHUB_RUN_ID, totalCount: latest.totalCount });
+        if (now.incomplete || now.failedOther.length > 0 || now.pendingOther.length > 0) {
+          classified = now;
+          decision = {
+            ...decision,
+            action: "report",
+            reason: "own_runs_changed",
+            services: [
+              ...results.filter((r) => r.ok !== true && r.leftAlone !== true && r.unknown !== true).map(({ serviceId, serviceName }) => ({ serviceId, serviceName })),
+              ...services.slice(index),
+            ],
+          };
+          console.log("The commit's own runs changed since the decision; no further deployment started.");
           break;
         }
         stage = "starting a deployment";

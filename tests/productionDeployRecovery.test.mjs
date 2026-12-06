@@ -444,3 +444,26 @@ test("after a Dependabot failure, a slow Dependabot run does not hold the wait",
   const ownPending = classifyCommitRuns([...releaseRuns, run("E2E", { status: "queued", conclusion: null }), dependabot("ws", { status: "in_progress", conclusion: null })]);
   assert.equal(shouldKeepWaiting(ownPending, { elapsedMs: 300_000, settleMs }), true);
 });
+
+test("the Railway credential reaches main's code only", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/production-deploy-recovery.yml", import.meta.url), "utf8");
+  assert.match(workflow, /\n    if: github\.ref == 'refs\/heads\/main'\n/);
+  assert.match(workflow, /\n    environment: production-deploy-recovery\n/);
+});
+
+test("each deployment request re-reads the commit's runs and stops if its own lanes changed", () => {
+  const script = readFileSync(new URL("../scripts/production-deploy-recovery.mjs", import.meta.url), "utf8");
+  const before = script.slice(script.indexOf('stage = "re-reading the commit\'s runs"'), script.indexOf('stage = "starting a deployment"'));
+  assert.match(before, /await listRuns\(\)/);
+  assert.match(before, /now\.incomplete \|\| now\.failedOther\.length > 0 \|\| now\.pendingOther\.length > 0/);
+  assert.match(before, /reason: "own_runs_changed"/);
+  assert.match(before, /break;/);
+  const classified = classifyCommitRuns([...releaseRuns, run("E2E", { conclusion: "failure" })]);
+  const text = buildRecoveryMessage({
+    decision: { action: "report", reason: "own_runs_changed", services: [{ serviceId: "a", serviceName: "Tomverse" }] },
+    sha: SHA,
+    classified,
+  });
+  assert.match(text, /own runs changed .*E2E.* not started: Tomverse/);
+  assert.match(text, /only once every run of the commit's own has finished and passed/);
+});

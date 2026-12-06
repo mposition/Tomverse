@@ -27,7 +27,8 @@ cache-mode: read
 # one Slack message naming the button to press. Turning it on needs the
 # repository variable set to "true" and the secret
 # PRODUCTION_DEPLOY_RECOVERY_RAILWAY_TOKEN: a Railway project token scoped to
-# the production environment.
+# the production environment, stored in the production-deploy-recovery
+# environment (main only), not as a repository secret.
 #
 # Most pushes cost a few minutes: when no Dependabot run fails, the job stops
 # once Dependabot's runs have finished. Only a failed one makes it wait for the
@@ -58,6 +59,13 @@ concurrency:
 jobs:
   recover:
     name: Recover a deployment skipped by Dependabot
+    # A manual run may pick any branch, and the checkout below takes that
+    # branch's script. The Railway credential only reaches code on main: the
+    # job refuses other refs, and the secret lives in the
+    # production-deploy-recovery environment, whose deployment branch rule
+    # allows main only (set it there, not as a repository secret).
+    if: github.ref == 'refs/heads/main'
+    environment: production-deploy-recovery
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 60

@@ -242,6 +242,11 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
       lines.push(
         `:large_orange_circle: main moved past ${shortSha} while its deployments were being restarted, so the rest were not started: ${names}. The newer commit's own runs and its own recovery run decide its deployment. Check that it deploys to these services; do not redeploy ${shortSha} over it.`
       );
+    } else if (decision.reason === "own_runs_changed") {
+      const changed = shortList([...classified.failedOther, ...classified.pendingOther]);
+      lines.push(
+        `:large_orange_circle: The commit's own runs changed while deployments of ${shortSha} were being restarted (a run started, failed, or could not be read: ${changed || "run list incomplete"}), so the rest were not started: ${names}. Press Deploy Latest Commit on them only once every run of the commit's own has finished and passed.`
+      );
     } else if (decision.reason === "dependabot_still_pending") {
       lines.push(
         `:large_orange_circle: Dependabot runs on ${shortSha} were still going at this job's time limit: ${shortList(classified.pendingDependabot)}. If one fails, Railway skips the Tomverse web deployment and nothing re-checks it. Look at the Tomverse service, and press Deploy Latest Commit only if its row is SKIPPED, no Dependabot run is still going, and every other run on the commit has finished and passed.${classified.pendingOther.length ? ` Not finished yet, so not passed: ${shortList(classified.pendingOther)}.` : ""}`
