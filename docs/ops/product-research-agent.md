@@ -341,7 +341,7 @@ walker는 page origin과 `PRODUCT_RESEARCH_SCOUT_INGEST_URL`의 origin이 같을
    | Source | GitHub `mposition/Tomverse`, branch `develop`(dev) 또는 `main`(production), Root directory 비움 |
    | Build → Builder | **Dockerfile**, 경로 `docker/product-research-scout.Dockerfile`(앞에 `/` 없이) |
    | Deploy → Start command | `npm run agent:product-research-scout` |
-   | Deploy → Cron schedule | `0 * * * *` (매시; 18:00 UTC만 전체 실행, 나머지는 배포 점검) |
+   | Deploy → Cron schedule | `0 * * * *` (매시; 18:00 UTC만 전체 실행, 나머지는 배포 점검, 14:00 UTC는 배포 점검 뒤 전날 실패 정산 검토) |
    | Deploy → Restart policy | **Never** |
    | Region | `asia-southeast1-eqsg3a`, replica 1 |
    | Networking | 공개 domain을 만들지 않음 |
@@ -367,6 +367,18 @@ walker는 page origin과 `PRODUCT_RESEARCH_SCOUT_INGEST_URL`의 origin이 같을
 
 같은 이슈에 열린 제안이 있거나 14일 안에 제안이 있었으면 다시 묻지 않고, 물을 이슈가 없거나 48시간 안의 성공 관측이
 없으면 호출하지 않습니다. 끄려면 변수를 지웁니다.
+
+## 전날 실패 정산 검토 (매일 00:00 브리즈번)
+
+별도 스위치가 없습니다. Scout 스위치(`PRODUCT_RESEARCH_SCOUT_ENABLED`)·secret·선택 모델이 켜져 있으면, 매시 walker 중
+14:00 UTC(00:00 브리즈번) 회차가 그 시각의 배포 점검 뒤 마지막으로 `/api/internal/product-research/scout/settlement-failures`를 부릅니다(운영자 결정
+2026-12-06). 앱은 전날 브리즈번 하루에 정산되거나 재정산된(예약 시각이 아니라 끝난 시각 기준) 크레딧 예약(`ChatCreditReservation`: Chat·음성·외부 API·검토, source로 구분) 중 Refunded, outcome `failed`·`empty`, 또는 재정산된 것을 읽기만 하고
+(사용자가 멈춘 `cancelled`는 제외) 원인별로 묶습니다: source, outcome·status, 저장된 사유 코드, 마지막 실패 routing attempt의
+`failureLayer/errorClass`. 공급자 비용은 사용자 정산에 쓰인 시도만이 아니라 모든 시도의 비용 원장(`ChatAttemptUsage`와 조정분)으로 합산하고, 그중 공급자 사용량 없이 추정으로 매겨진 비용이 있는 그룹이 맨 앞이며, 하루에 우선순위 상위 5개 그룹만 모델에 보입니다(나머지는 개수만). 판정은 정산 검토 전용 시스템 프롬프트로 합니다. 모델과 저장되는 제안에는 집계만 갑니다. 제안은 공개되는 idea·PR이 되므로 trace id·사용자 id·이메일·대화 내용은 넣지 않고, 모델이 쓴 UUID·cuid도 가립니다(정책 trace-feedback-automation §8a). 공급자가 직접 알린 비용(`provider_response_cost`)과 나중에 실제값으로 조정된 비용은 추정으로 세지 않습니다.
+
+모델 호출은 브리즈번 날짜마다 1회이고 Scout의 같은 하루 호출 상한에서 차감됩니다(실패가 없으면 호출하지 않습니다). 결과는 대상
+`settlement.failures`의 개선 제안으로 저장되고, 09:00 브리즈번의 일일 제품 에이전트가 다른 Scout 제안처럼 가져가 draft
+PR을 엽니다. 이 단계는 예약을 고치거나 환불하지 않습니다. 끄려면 Scout 스위치를 끕니다.
 
 ## Scout 첨부 요청·모델이 정한 요청 켜기 (정책 §14)
 

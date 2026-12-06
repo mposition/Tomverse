@@ -82,7 +82,8 @@ export type IssueTriageJudgement = {
 
 export type ScoutLlm = {
   readonly modelId: string;
-  readonly judge: (submission: ScoutSubmission, existingTitles: readonly string[]) => Promise<ScoutJudgement>;
+  /** `system` replaces the page reviewer's prompt for a subject that is not a page (the settlement review). */
+  readonly judge: (submission: ScoutSubmission, existingTitles: readonly string[], system?: string) => Promise<ScoutJudgement>;
   /** The issue-backlog subject: one text-only call over the newest observation's issues. */
   readonly triageIssues: (issues: readonly TriageIssue[], observedAt: Date) => Promise<IssueTriageJudgement>;
   /** The model-written task (docs/policy/product-research-agent.md §14): one text-only call for today's request. */
@@ -157,11 +158,11 @@ export async function scoutLlmFor(modelId: string | null): Promise<ScoutLlm | nu
   };
   return {
     modelId: model.id,
-    judge: async (submission, existingTitles) => {
+    judge: async (submission, existingTitles, system = SCOUT_SYSTEM_PROMPT) => {
       try {
         const generated = await generateText({
           model: getActiveAiModel(model),
-          system: SCOUT_SYSTEM_PROMPT,
+          system,
           messages: [
             {
               role: "user",
