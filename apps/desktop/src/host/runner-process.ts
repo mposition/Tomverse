@@ -1153,18 +1153,19 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           // Allow all: a read-only inspection line (cd into the project, ls, cat, head, Git history and status reads) is answered
           // with host reads instead of the card. The shell string itself never runs.
           const shellRead = claude && canInspect() && canInspect("file") ? readOnlyShellPlan(approval, command.project.path) : null;
+          let hostReadFailed = false;
           if (shellRead) {
             const redact = (value: string) => detectSecrets(value).length ? "[private output withheld]" : clean(value);
             try {
               const results = await runReadOnlyShell(shellRead, { project: command.project, workspace: readWorkspace, redact,
                 git: (folder, args, scoped) => readGitInFolder(command.project, folder, args, scoped) }, signal);
               if (canInspect() && canInspect("file")) return { denied: true as const, byHost: true, note: shellReadNote(results) };
-            } catch { /* A changed project or permission falls back to the card. */ }
+            } catch { hostReadFailed = true; /* A changed project or permission falls back to the card. */ }
           }
           // Allow all (owner decision 2026-12-06): like Codex's full access and Claude Code's bypass mode, every request runs
           // without the card. A request naming a credential file or holding a granted value was refused above, and an ACP
           // request its classifier refused stays refused (provider-cli-acp.ts); a project with a restrictive rule still asks.
-          if (canInspect("script")) return true;
+          if (canInspect("script") && !hostReadFailed) return true;
           if (!claude) return ask(request, signal);
           const input = approval.tool === "Read" ? claudeReadInput.strict().safeParse(approval.input) : undefined;
           const readKey = () => input?.success && clean(input.data.file_path) === input.data.file_path && permissionSetting?.mode !== "read_only"

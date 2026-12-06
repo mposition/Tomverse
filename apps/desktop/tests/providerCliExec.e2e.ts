@@ -514,7 +514,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       // A command that needs a variable the command environment withholds: the CLI asks with an env block, Desktop shows the names
       // and the reason on a card even in Allow all. After the person allows it, only the commands Desktop runs for the CLI get the value
-      // (here the command card that follows); the CLI process itself never does, so its model cannot read it.
+      // (here the command that follows, which Allow all runs without a card); the CLI process itself never does, so its model cannot read it.
       // The value itself never shows: not on the cards, and not when the command prints it.
       await app!.evaluate(() => { process.env.TOMVERSE_FIXTURE_GRANTED = "granted-fixture-value"; });
       await newTask();
@@ -524,11 +524,6 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(envCard).toContainText("TOMVERSE_FIXTURE_GRANTED");
       await expect(envCard).toContainText("npm run amux:idea needs the intake secret");
       await expect(envCard).not.toContainText("granted-fixture-value");
-      await answerCard("Allow once");
-      const grantedCommand = await openCard();
-      await expect(grantedCommand.getByTestId("approval-outside-sandbox")).toBeVisible();
-      await expect(grantedCommand.locator("body")).toContainText("TOMVERSE_FIXTURE_GRANTED");
-      await expect(grantedCommand.locator("body")).not.toContainText("granted-fixture-value");
       await answerCard("Allow once");
       await expect(page.getByText(/Env result: .*"status":"ran".*variable present \[granted value withheld\].*\| cli shell lacks it/).first()).toBeVisible({ timeout: 30_000 });
       await expect(page.getByText("Environment · TOMVERSE_FIXTURE_GRANTED").first()).toBeAttached();
@@ -541,24 +536,26 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect((await openCard()).getByTestId("approval-env-grant")).toContainText("TOMVERSE_FIXTURE_GRANTED");
       await answerCard("Deny");
       await expect(page.getByText(/Env result: .*"status":"declined".*\| cli shell lacks it/).first()).toBeVisible({ timeout: 30_000 });
-      // A verification command the CLI's sandbox stopped (spawn EPERM): the CLI asks with a command block, Desktop shows that one command
-      // on a card that says it runs outside the sandbox, and only after Allow once runs it here and gives the exit code and output back.
+      // A verification command the CLI's sandbox stopped (spawn EPERM): the CLI asks with a command block. Allow all runs that one
+      // command here without a card (owner decision 2026-12-06) and gives the exit code and output back; Ask shows it on a card first.
       await newTask();
       await chooseCli("Claude Fixture Opus");
       await send("Run the e2e check [sandbox-command]");
-      const commandCard = await openCard();
-      await expect(commandCard.getByTestId("approval-outside-sandbox")).toBeVisible();
-      await expect(commandCard.locator("body")).toContainText("ran outside the sandbox");
-      await answerCard("Allow once");
       await expect(page.getByText(/Command result: .*"status":"ran".*"exitCode":0.*ran outside the sandbox/).first()).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       await expect(page.getByText(/Outside the sandbox · .* · exit 0/).first()).toBeAttached();
       assert.match((await seen()).wirePrompt, /\{"kind":"command","command":"npm test"/);
       await newTask();
       await chooseCli("Claude Fixture Opus");
+      await setPermission("ask");
       await send("Run the e2e check again [sandbox-command]");
-      await expect((await openCard()).getByTestId("approval-outside-sandbox")).toBeVisible();
+      const commandCard = await openCard();
+      await expect(commandCard.getByTestId("approval-outside-sandbox")).toBeVisible();
+      await expect(commandCard.locator("body")).toContainText("ran outside the sandbox");
       await answerCard("Deny");
       await expect(page.getByText(/Command result: .*"status":"declined"/).first()).toBeVisible({ timeout: 30_000 });
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await setPermission("allow_all");
       await newTask();
       await chooseCli("Claude Fixture Opus");
       await writeFile(join(root, "package.json"), JSON.stringify({ name: "desktop-trust-fixture", scripts: { test: "node verify.cjs" } }));
@@ -968,10 +965,10 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await picker.click();
       await send("Continue this recovered task");
       await expect.poll(async () => (await state()).task?.entries.some((e) => e.role === "user" && e.text === "Continue this recovered task")).toBe(true);
-      await expect((await openCard()).getByText("Current run · Allow all", { exact: true })).toBeVisible();
       await expect(picker).toHaveText("Allow all is on");
-      await answerCard("Allow once");
-      await expect.poll(async () => (await state()).busy).toBe(false);
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      assert.equal((await seen()).response?.response.response.behavior, "allow");
       assert.equal((await state()).task?.id, recoveryId);
       assert.ok((await seen()).args.includes("--allowedTools"));
       return;
@@ -1218,6 +1215,12 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     await expect(page.getByTestId("code-approval-slot")).toBeHidden();
     run = await seen();
     assert.equal(run.response?.response.response.behavior, "allow");
+    // The model runs by its provider's own id, read from the catalogue by the host.
+    assert.equal(run.args[run.args.indexOf("--model") + 1], "claude-fixture-opus-upstream");
+    assert.ok(run.args.includes("--restricted") && run.args.includes("--no-session-persistence"));
+    assert.equal(run.args[run.args.indexOf("--tools") + 1], "Read,Glob,TodoWrite,Edit,Write,Bash,PowerShell".split(",").filter((tool) => tool !== "PowerShell" || process.platform === "win32").join(","));
+    const allowed = run.args[run.args.indexOf("--allowedTools") + 1]?.split(",") ?? [];
+    assert.ok(allowed.includes("Edit") && !allowed.includes("Bash") && !allowed.includes("PowerShell"));
     await expect.poll(async () => (await state()).busy).toBe(false);
     // Ask: the command comes to the card above the composer, which has its own WebContents.
     await setPermission("ask");
@@ -1259,12 +1262,6 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
     run = await seen();
     assert.equal(run.response?.response.response.behavior, "deny");
     assert.match(String(run.response?.response.response.message), /Continue with project files instead/);
-    // The model runs by its provider's own id, read from the catalogue by the host.
-    assert.equal(run.args[run.args.indexOf("--model") + 1], "claude-fixture-opus-upstream");
-    assert.ok(run.args.includes("--restricted") && run.args.includes("--no-session-persistence"));
-    assert.equal(run.args[run.args.indexOf("--tools") + 1], "Read,Glob,TodoWrite,Edit,Write,Bash,PowerShell".split(",").filter((tool) => tool !== "PowerShell" || process.platform === "win32").join(","));
-    const allowed = run.args[run.args.indexOf("--allowedTools") + 1]?.split(",") ?? [];
-    assert.ok(allowed.includes("Edit") && !allowed.includes("Bash") && !allowed.includes("PowerShell"));
     await expect.poll(async () => (await state()).busy).toBe(false);
     await send("Run the build once more");
     await answerCard("Allow once");
