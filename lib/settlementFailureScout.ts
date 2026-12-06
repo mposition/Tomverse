@@ -19,6 +19,8 @@ import {
 
 /** Attempt usage sources whose cost is the provider's figure (lib/chatAttemptCostLedger.ts attemptUsageSource). */
 const PROVIDER_FIGURES = new Set(["provider_usage_metadata", "provider_response_cost"]);
+/** Usage sources that are Tomverse's own estimate, not the provider's figure. */
+const ESTIMATE_SOURCES = new Set(["fallback_estimator", "crash_reconciliation"]);
 
 const usageSourceOf = (snapshot: unknown) =>
   snapshot && typeof snapshot === "object" && "usageSource" in snapshot
@@ -137,7 +139,10 @@ export async function readSettlementFailures(
             costMicroUsd: Number(r.settledCostMicroUsd),
             usageSource: usageSourceOf(r.pricingSnapshot),
             costSource: "reservation_settlement",
-            providerReported: usageSourceOf(r.pricingSnapshot) === "provider_usage_metadata",
+            // Only a snapshot that names an estimate counts as one: a voice
+            // session's snapshot names no usage source at all, and calling
+            // its cost an estimate would claim what nobody recorded.
+            providerReported: !ESTIMATE_SOURCES.has(usageSourceOf(r.pricingSnapshot) ?? ""),
           },
         ],
     reconciled: r.reconciledAt !== null,

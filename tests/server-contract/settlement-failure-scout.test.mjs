@@ -285,3 +285,18 @@ test("the route sits behind the Scout's switch and secret", () => {
   assert.match(route, /isProductResearchRouteEnabled\(process\.env, PRODUCT_RESEARCH_SCOUT_SWITCH_ENV\)/);
   assert.match(route, /isProductResearchRouteAuthorized\(req, process\.env, PRODUCT_RESEARCH_SCOUT_SECRET_ENV\)/);
 });
+
+/*
+ * A voice session settles only its reservation: no attempt cost row, no
+ * routing attempt, and a snapshot with no usage source. None of that is
+ * evidence that no call went out or that the cost was an estimate.
+ */
+test("a turn with no routing record is reported as such, and an unnamed usage source is not an estimate", () => {
+  const [group] = core.groupSettlementFailures([row({ source: "voice_conversation", attempts: [] })]);
+  assert.equal(group.noRoutingRecord, 1);
+  assert.match(core.groupEvidence("2026-12-05", group), /no routing record=1/);
+  assert.match(core.SETTLEMENT_SYSTEM_PROMPT, /no routing record .* never conclude from it that no call went out/);
+  const source = readFileSync("lib/settlementFailureScout.ts", "utf8");
+  assert.match(source, /ESTIMATE_SOURCES = new Set\(\["fallback_estimator", "crash_reconciliation"\]\)/);
+  assert.match(source, /providerReported: !ESTIMATE_SOURCES\.has\(usageSourceOf\(r\.pricingSnapshot\) \?\? ""\)/);
+});
