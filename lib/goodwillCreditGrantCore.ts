@@ -53,19 +53,6 @@ export const isGoodwillReasonCode = (value: unknown): value is GoodwillReasonCod
   (GOODWILL_REASON_CODES as readonly string[]).includes(value);
 
 /**
- * The order credit lots are spent in. Owner decision 2026-12-06: plan credits
- * first (the chat allocator already spends them before any lot), then
- * purchased credits, then goodwill credits. Within each group the caller's
- * order stands -- earliest expiry, then oldest, then id.
- */
-export const orderLotsForConsumption = <T extends { source: string }>(
-  lots: T[]
-): T[] => [
-  ...lots.filter((lot) => lot.source !== GOODWILL_LOT_SOURCE),
-  ...lots.filter((lot) => lot.source === GOODWILL_LOT_SOURCE),
-];
-
-/**
  * The AI cost allowance a goodwill lot carries.
  *
  * Every reservation draws cost allowance from the lots as well as credits

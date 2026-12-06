@@ -3,7 +3,7 @@
 - Status: **구현됨** (운영자 결정 2026-12-06, 대화에서 §8의 값을 정함)
 - Gate: BILLING-04 `duplicate_goodwill_refunds eq 0` (blocking, owner finance-ops)
 - Reads on top of: `docs/policy/credit-and-cost-limits.md` (§2 두 층으로 분리, §9 Canonical lock order)
-- Code: `lib/goodwillCreditGrantCore.ts`(값·사유·소진 순서), `lib/goodwillCreditGrant.ts`(트랜잭션),
+- Code: `lib/goodwillCreditGrantCore.ts`(값·사유), `lib/creditLedger.ts`(소진 순서), `lib/goodwillCreditGrant.ts`(트랜잭션),
   `app/api/admin/users/[userId]/goodwill-credits/route.ts`, `components/admin/AdminGoodwillCreditsTile.tsx`
 
 ## 1. 무엇인가
@@ -143,7 +143,7 @@ commit
 | 1 | 1회 지급 상한 / 기간 누적 상한 | 1회 **10,000** 크레딧(`amount > 10000`이면 거부). 기간 누적 상한 **없음** |
 | 2 | 승인 임계값 | `amount >= GOODWILL_CREDIT_APPROVAL_THRESHOLD`(기본 2,000)이면 재인증·승인 경로 |
 | 3 | 만료 | **365일**, 기산점은 lot 생성 시각. `now >= expiresAt`이면 만료(기존 `expireCreditLots`) |
-| 4 | 소진 순서 | **월 플랜 → 구입 크레딧 → 보상 크레딧**. 플랜이 먼저인 것은 기존 할당 그대로이고, lot 사이에서는 `orderLotsForConsumption()`이 goodwill lot을 뒤로 보냅니다. 각 묶음 안은 `expiresAt` → `createdAt` → `id` |
+| 4 | 소진 순서 | **월 플랜 → 구입 크레딧 → 보상 크레딧**. 플랜이 먼저인 것은 기존 할당 그대로이고, lot 사이에서는 `lib/creditLedger.ts`의 `orderLotsForConsumption()`이 goodwill lot을 뒤로 보냅니다. 각 묶음 안은 `expiresAt` → `createdAt` → `id` |
 | 5 | 환불 상호작용 | 구매 환불·분쟁은 `purchaseId`로 lot을 찾으므로 goodwill lot을 건드리지 않습니다 |
 | 6 | 사용자 가시성 | 지급 시 **이메일**(`goodwill_credits_granted`, billing, transactional, 7개 언어). 사유는 아래 코드의 번역 라벨만 보입니다. 사용량 화면의 "구매 크레딧" 칸 아래에 "보상 크레딧 N 포함"을 따로 보입니다(`balances.goodwillRemainingCredits`) |
 

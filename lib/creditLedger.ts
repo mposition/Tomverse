@@ -4,9 +4,15 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { offsetCreditDebt } from "@/lib/creditDebt";
 
-// Same value and order as lib/goodwillCreditGrantCore.ts, which this file does
-// not import: the Prompt Refiner runtime source closure is a fixed list.
+// The value of GOODWILL_LOT_SOURCE in lib/goodwillCreditGrantCore.ts, which this
+// file does not import: the Prompt Refiner runtime source closure is a fixed list.
 const GOODWILL_LOT_SOURCE = "goodwill";
+/**
+ * The order credit lots are spent in. Owner decision 2026-12-06: plan credits
+ * first (the chat allocator spends them before any lot), then purchased
+ * credits, then goodwill credits. Within each group the query's order stands --
+ * earliest expiry, then oldest, then id.
+ */
 const orderLotsForConsumption = <T extends { source: string }>(lots: T[]): T[] => [
   ...lots.filter((lot) => lot.source !== GOODWILL_LOT_SOURCE),
   ...lots.filter((lot) => lot.source === GOODWILL_LOT_SOURCE),

@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  GOODWILL_LOT_SOURCE,
   GOODWILL_MAX_CREDITS_PER_GRANT,
   GOODWILL_REASON_CODES,
   GOODWILL_VALIDITY_DAYS,
@@ -10,7 +9,6 @@ import {
   goodwillExpiresAt,
   goodwillFundedCostMicroUsd,
   isGoodwillReasonCode,
-  orderLotsForConsumption,
 } from "../lib/goodwillCreditGrantCore.ts";
 import { CREDIT_PACKS } from "../lib/creditPacks.ts";
 import { buildGoodwillCreditsGrantedEmail } from "../lib/billingEmails.ts";
@@ -27,19 +25,6 @@ test("owner decisions of 2026-12-06 are the constants", () => {
   assert.equal(GOODWILL_VALIDITY_DAYS, 365);
   const grantedAt = new Date("2026-12-06T00:00:00Z");
   assert.equal(goodwillExpiresAt(grantedAt).toISOString(), "2027-12-06T00:00:00.000Z");
-});
-
-test("goodwill lots are spent after every other lot, keeping order within each group", () => {
-  const lots = [
-    { id: "g1", source: GOODWILL_LOT_SOURCE },
-    { id: "p1", source: "add_on" },
-    { id: "g2", source: GOODWILL_LOT_SOURCE },
-    { id: "m1", source: "mobile_store_purchase" },
-  ];
-  assert.deepEqual(
-    orderLotsForConsumption(lots).map((lot) => lot.id),
-    ["p1", "m1", "g1", "g2"]
-  );
 });
 
 test("a goodwill credit carries the lowest cost allowance per credit of any pack", () => {
