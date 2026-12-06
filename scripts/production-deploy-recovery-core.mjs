@@ -163,7 +163,9 @@ export const decideRecovery = ({ classified, mainHeadSha, sha, deployments, enab
     return { action: "none", reason: "no_dependabot_failure", services: [] };
   }
   if (classified.failedOther.length > 0) return { action: "hold", reason: "own_lane_failed", services: [] };
-  if (classified.pendingOther.length > 0 || classified.pendingDependabot.length > 0) {
+  // Only our own runs gate the recovery: a deployment started through the API
+  // does not wait for CI, and one Dependabot failure already explains the skip.
+  if (classified.pendingOther.length > 0) {
     // Only reached at the time limit; nothing re-checks later, so say so.
     return { action: "report", reason: "runs_still_pending", services: [] };
   }
@@ -241,12 +243,14 @@ export const buildRecoveryMessage = ({ decision, sha, classified, runUrl, result
       );
     } else if (decision.reason === "dependabot_still_pending") {
       lines.push(
-        `:large_orange_circle: Dependabot runs on ${shortSha} were still going at this job's time limit: ${shortList(classified.pendingDependabot)}. If one fails, Railway skips the Tomverse web deployment and nothing re-checks it. Look at the Tomverse service, and press Deploy Latest Commit only if its row is SKIPPED, no Dependabot run is still going, and every other run on the commit passed${classified.pendingOther.length ? ` (still going here: ${shortList(classified.pendingOther)})` : ""}.`
+        `:large_orange_circle: Dependabot runs on ${shortSha} were still going at this job's time limit: ${shortList(classified.pendingDependabot)}. If one fails, Railway skips the Tomverse web deployment and nothing re-checks it. Look at the Tomverse service, and press Deploy Latest Commit only if its row is SKIPPED, no Dependabot run is still going, and every other run on the commit has finished and passed.${classified.pendingOther.length ? ` Not finished yet, so not passed: ${shortList(classified.pendingOther)}.` : ""}`
       );
     } else if (decision.reason === "runs_still_pending") {
-      const pending = shortList([...classified.pendingOther, ...classified.pendingDependabot]);
+      // Only our own runs can turn into a pass; a Dependabot run still going is
+      // not something to wait for.
+      const pending = shortList(classified.pendingOther);
       lines.push(
-        `:large_orange_circle: A Dependabot run failed on ${shortSha}, so Railway has most likely skipped the Tomverse web deployment, but other runs on the commit had not finished within this job's time limit and nothing re-checks them: ${pending}. Once they pass, press Deploy Latest Commit on the Tomverse service if its row is SKIPPED.`
+        `:large_orange_circle: A Dependabot run failed on ${shortSha}, so Railway has most likely skipped the Tomverse web deployment, but the commit's own runs had not finished within this job's time limit and nothing re-checks them: ${pending}. Once every one of them has passed, press Deploy Latest Commit on the Tomverse service if its row is SKIPPED.`
       );
     } else {
       lines.push(

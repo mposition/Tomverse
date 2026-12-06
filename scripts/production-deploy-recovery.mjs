@@ -220,6 +220,10 @@ try {
   }
   const waitingUntil = Math.min(Date.now() + WAITING_REREAD_MS, deadline - CLOSING_RESERVE_MS);
   for (;;) {
+    // The runs are read again on every pass, so a run that started and failed
+    // while a row was WAITING is part of the decision that deploys.
+    const latest = await listRuns();
+    classified = classifyCommitRuns(latest.runs, { selfRunId: env.GITHUB_RUN_ID, totalCount: latest.totalCount });
     let deployments = null;
     if (scope) {
       try {

@@ -406,5 +406,33 @@ test("pending Dependabot runs: our own failure sends nothing, our own pending ru
   const decision = decide({ classified: ownPending });
   assert.equal(decision.reason, "dependabot_still_pending");
   const text = buildRecoveryMessage({ decision, sha: SHA, classified: ownPending });
-  assert.match(text, /every other run on the commit passed \(still going here: E2E\)/);
+  assert.match(text, /has finished and passed\. Not finished yet, so not passed: E2E\./);
+});
+
+test("messages never call unfinished runs passed, and wait only on our own runs", () => {
+  const ownPending = classifyCommitRuns([run("E2E", { status: "in_progress", conclusion: null }), dependabot("glob", { status: "in_progress", conclusion: null })]);
+  const pendingText = buildRecoveryMessage({ decision: decide({ classified: ownPending }), sha: SHA, classified: ownPending });
+  assert.match(pendingText, /has finished and passed\. Not finished yet, so not passed: E2E\./);
+  assert.doesNotMatch(pendingText, /still going here/);
+  // Own runs pending after a Dependabot failure: name only our own.
+  const failedAndPending = classifyCommitRuns([
+    ...releaseRuns,
+    run("E2E", { status: "in_progress", conclusion: null }),
+    dependabot("ws", { status: "in_progress", conclusion: null }),
+  ]);
+  const decision = decide({ classified: failedAndPending });
+  assert.equal(decision.reason, "runs_still_pending");
+  const text = buildRecoveryMessage({ decision, sha: SHA, classified: failedAndPending });
+  assert.match(text, /own runs had not finished .*: E2E\. Once every one of them has passed/);
+  assert.doesNotMatch(text, /: E2E; ws/);
+  // Only a Dependabot run still going after one failed: our runs decide, so recover.
+  const onlyBotPending = classifyCommitRuns([...releaseRuns, dependabot("ws", { status: "in_progress", conclusion: null })]);
+  assert.equal(decide({ classified: onlyBotPending }).action, "deploy");
+});
+
+test("the run list is read again on every decision pass", () => {
+  const script = readFileSync(new URL("../scripts/production-deploy-recovery.mjs", import.meta.url), "utf8");
+  const pass = script.slice(script.indexOf("const waitingUntil"), script.indexOf("decision = decideRecovery({"));
+  assert.match(pass, /await listRuns\(\)/);
+  assert.match(pass, /classified = classifyCommitRuns\(/);
 });
