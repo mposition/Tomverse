@@ -425,7 +425,7 @@ import {
 } from "@/lib/projectChatTools";
 import { chatUrlReadOffered, withChatReadTools } from "@/lib/chatReadTools";
 import { pastChatCitationsUsed } from "@/lib/chatHistoryReference";
-import type { ChatToolSlot } from "@/lib/chatToolLoop";
+import { refusalSettlementUsage, toolLoopRefusal, type ChatToolSlot } from "@/lib/chatToolLoop";
 import { projectReceiptSources } from "@/lib/projectSourceAccess";
 import { resolveConversationProjectScope } from "@/lib/projectWorkspaceService";
 import { projectContextRequiresBundle, type ProjectTurnScope } from "@/lib/projectWorkspaceCore";
@@ -9479,6 +9479,11 @@ async function handleChatPost(
                             answerDelivered,
                         });
                         const interruptionCause = observedStreamError ?? completionError;
+                        // A tool-loop step guard stopped the turn before a
+                        // call was sent (lib/chatToolLoop.ts refusedBeforeSend).
+                        const localRefusal =
+                            toolLoopRefusal(observedStreamError) ??
+                            toolLoopRefusal(completionError);
                         const interruption = providerInterrupted
                             ? classifyStreamFailure({
                                   error: interruptionCause,
@@ -9555,9 +9560,16 @@ async function handleChatPost(
                                     interruptionInstrumentation
                                 );
                             } else {
+                                // No usage arrived. When a step guard refused
+                                // the next call, the finished calls are the
+                                // provider's whole cost; otherwise the
+                                // reservation stands in for the unknown.
+                                const refused = refusalSettlementUsage(localRefusal);
                                 await settleSafely(
                                     outcome,
-                                    searchSettlementFields,
+                                    refused
+                                        ? { ...refused, ...searchSettlementFields }
+                                        : searchSettlementFields,
                                     interruptionInstrumentation
                                 );
                             }
@@ -10155,7 +10167,10 @@ async function handleChatPost(
                                 diagnosticCode,
                                 emptyCause.cause
                             );
-                            try {
+                            // A step guard's own refusal sent nothing to the
+                            // provider, so it says nothing about the provider's
+                            // or the model's health.
+                            if (!localRefusal) try {
                                 await recordProviderFailure(
                                     dispatched.provider,
                                     diagnosticCode,
@@ -10192,7 +10207,7 @@ async function handleChatPost(
                                     dispatched.modelId
                                 );
                             }
-                        } else if (providerInterrupted) {
+                        } else if (providerInterrupted && !localRefusal) {
                             // The same record a provider stream that threw
                             // mid-answer gets in the catch below: it is that
                             // event, reported through the finish reason.
@@ -10374,6 +10389,7 @@ async function handleChatPost(
                     const streamFailureIsLocal =
                         isStorageError(error) ||
                         isChatLocalFailure(error) ||
+                        toolLoopRefusal(error) !== null ||
                         completionFailureIsLocal ||
                         error instanceof ResearchPreviewBudgetExhaustedError ||
                         error instanceof ResearchPreviewUsageUnknownError ||
@@ -10469,6 +10485,7 @@ async function handleChatPost(
                     // user-ledger fields are left alone -- only the provider
                     // ledger is told that the count is unknown rather than
                     // zero.
+                    const refusedUsage = refusalSettlementUsage(toolLoopRefusal(error));
                     let researchFailureUsage: NonNullable<
                         Parameters<typeof settleSafely>[1]
                     > = {};
@@ -10529,6 +10546,10 @@ async function handleChatPost(
                             // an estimate, recorded as one.
                             usageFromProvider: spent.measured,
                         };
+                    } else if (refusedUsage) {
+                        // A flat-budget tool loop refused its next call before
+                        // sending it: the finished calls are the provider cost.
+                        researchFailureUsage = refusedUsage;
                     }
                     await settleSafely(
                         "failed",
