@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { spawn } from "node:child_process";
-import { browserPanel } from "./fake-browser-panel.mjs";
+import { browserPanel, computerPanel } from "./fake-browser-panel.mjs";
 
 const options = JSON.parse(process.argv[2] ?? "{}");
 const args = process.argv.slice(3);
@@ -137,6 +137,19 @@ async function prompt(id, params) {
     process.stdout.write("not json\n");
     for (let index = 0; index < 5000; index += 1) notify(sessionId, { sessionUpdate: "tool_call", toolCallId: `f${index}`, title: `echo ${index}`, kind: "execute", status: "completed", rawInput: { command: `echo ${index}` },
       content: [{ type: "content", content: { type: "text", text: "y".repeat(2000) } }] });
+    out({ id, result: { stopReason: "end_turn" } });
+    return;
+  }
+  if (text.includes("[computer-panel]")) {
+    const server = state.sessionNew?.mcpServers?.find((entry) => entry.type === "http" && entry.name === "tomverse_browser");
+    let said = "No screen server.";
+    if (server) {
+      const panel = await computerPanel({ url: server.url, headers: Object.fromEntries(server.headers.map(({ name, value }) => [name, value])) }, "fake-acp");
+      said = panel.text;
+      Object.assign(state, panel);
+    }
+    notify(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: said } });
+    save();
     out({ id, result: { stopReason: "end_turn" } });
     return;
   }

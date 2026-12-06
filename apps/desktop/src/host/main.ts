@@ -20,6 +20,7 @@ import { createBrowserAgentBridge } from "./browser-agent-bridge";
 import { chromeFeed, createDesktopChrome } from "./chrome-wiring";
 import type { HostCommand } from "./chrome-registration";
 import type { BrowserAgentReply } from "../../../tomverse-cli/src/browser-tools";
+import type { ComputerAgentReply } from "../../../tomverse-cli/src/computer-tools";
 import { pictureFor } from "./browser-pick-store";
 import { createDesktopComputer } from "./computer-wiring";
 import { createFixtureBackend } from "./computer-fixture-backend";
@@ -1033,7 +1034,6 @@ function broadcast() {
   state.codeBrowserChrome = desktopChrome.view();
   desktopChrome.publish(() => chromeFeed({ task: state.task, busy: state.busy, approval: Boolean(state.taskApproval), agent: browserAgent.chromeControl(),
     canAsk: Boolean(projectRoot) && !signingOut && !closing }));
-  computer.host.refresh();
   state.codeTerminal = { available: terminalProjectOpen(), enabled: codeTerminalEnabled };
   state.remote = remoteHost.snapshot();
   state.remoteEnabled = remoteHost.enabled();
@@ -1401,6 +1401,7 @@ function setCodeNotifications(enabled: boolean) {
 }
 
 function notifyCodeResult(status: Task["status"]) {
+  computerComeBack();
   const window = mainWindow;
   if (!state.codeNotifications.enabled || !Notification.isSupported() || !window || window.isDestroyed() || window.isFocused() || closing || suspended) return;
   const copy = nativeCopy();
@@ -1594,6 +1595,8 @@ function clearForegroundApproval() {
 
 /** Shows the next waiting card (the open task's first, then the tasks that run next to it) when no card is on screen. */
 function pumpApprovals() {
+  // A card for the open task while Tomverse stepped aside for the agent: the window comes back so the person sees it.
+  if (computerSteppedAside && (foregroundWaiting || pending || parallel.lanes.nextApproval() || (openCodeRunKey && parallel.lanes.inlineApproval(openCodeRunKey)))) computerComeBack();
   if (shownLaneCard && !parallel.lanes.hasApproval(shownLaneCard)) {
     // The task that asked ended (stopped, crashed, timed out) while its card was on screen: the card goes with it.
     const gone = shownLaneCard;
@@ -1644,7 +1647,7 @@ function answer(decision: Decision) {
 }
 
 function stop() {
-  if (openCodeRunKey) { browserAgent.abortAll(); parallel.lanes.stop(openCodeRunKey); return; }
+  if (openCodeRunKey) { browserAgent.abortAll(); computer.host.abortAll(); parallel.lanes.stop(openCodeRunKey); return; }
   if (!runId || !worker || state.task?.status === "stopping") return;
   if (codeBrowser) codeBrowser.grant = undefined;
   browserAgent.abortAll();
@@ -1834,7 +1837,9 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
       owner: session, initialTask: task, start: { type: "start-provider-cli", runId: run, project, sourceProject: worktree ? source : undefined,
         provider, file: resolved.file, prompt: draft.prompt, githubSignIn, permission, ...(fixture ? { ghFixture: ghFixtureFile(fixture.profile) } : {}),
         // The person's browser switches now (the runner gives the panel to every provider CLI); every request is checked again when it arrives.
-        ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}), ...(browserTools().chrome ? { browserChrome: true } : {}) } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
+        ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}), ...(browserTools().chrome ? { browserChrome: true } : {}) } : {}),
+        // The screen too, when the person turned it on; only the open task's requests are answered (codeAgentRun).
+        ...(!project.remote && computer.host.toolsAvailable() ? { computerUse: true } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
         ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
           historyContext: liveCliContext(history, cleanHistory) } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
@@ -1926,6 +1931,7 @@ function requestQuit() {
 }
 
 function showForegroundApproval(currentRun: string, request: ApprovalRequest) {
+  if (request.computer) computerComeBack();
   if (request.remote || request.projectWrite) {
     pending = request;
     inlineApprovalRun = currentRun;
@@ -4187,22 +4193,25 @@ const desktopChrome = createDesktopChrome({
   changed: () => { if (!closing) broadcast(); },
 });
 
+/** The live run of the open task, as the agent's browser and screen tools check every request against it. */
+function codeAgentRun() {
+  // The open provider CLI task runs in a lane of its own; its run started with the Desktop tool server when the switches were on.
+  const cli = openCodeRunKey ? parallel.lanes.task(openCodeRunKey) : null;
+  if (openCodeRunKey && cli?.liveCli) {
+    return { runId: openCodeRunKey, taskId: cli.id ?? null, running: cli.status === "running", toolsGiven: true, suspended, scope: currentCodeBrowserScope() };
+  }
+  return {
+    runId: runId && runId !== discardedRunId ? runId : null, taskId: state.task?.id ?? null,
+    running: Boolean(state.busy && state.task?.status === "running"), toolsGiven: state.task?.execution?.executionMode === "tomverse_api",
+    suspended, scope: currentCodeBrowserScope(),
+  };
+}
+
 // The agent's browser tools and the element picker; the checks that matter are in browser-agent-policy.ts.
 const browserAgent = createBrowserAgentBridge({
   enabled: () => browserTools().agent,
   webEnabled: () => browserTools().web,
-  run: () => {
-    // The open provider CLI task runs in a lane of its own; its run started with the Desktop browser server when the switch was on.
-    const cli = openCodeRunKey ? parallel.lanes.task(openCodeRunKey) : null;
-    if (openCodeRunKey && cli?.liveCli) {
-      return { runId: openCodeRunKey, taskId: cli.id ?? null, running: cli.status === "running", toolsGiven: true, suspended, scope: currentCodeBrowserScope() };
-    }
-    return {
-      runId: runId && runId !== discardedRunId ? runId : null, taskId: state.task?.id ?? null,
-      running: Boolean(state.busy && state.task?.status === "running"), toolsGiven: state.task?.execution?.executionMode === "tomverse_api",
-      suspended, scope: currentCodeBrowserScope(),
-    };
-  },
+  run: codeAgentRun,
   tab: (id) => codeBrowser?.tabs.get(id),
   tabs: () => [...(codeBrowser?.tabs ?? [])],
   open: (tab, url) => runCodeBrowser({ type: "open", tab, url }, "agent"),
@@ -4215,25 +4224,47 @@ const browserAgent = createBrowserAgentBridge({
   chrome: desktopChrome.target,
 });
 
-// The computer tools: one window the person chose for the task (computer-host.ts holds every check; the person's switch is off by default).
+// The computer tools: the screen, for the open task (computer-host.ts holds every check; the person's switch is off by default).
 let computerFixture: ComputerBackend | undefined;
+/** The Tomverse window was minimized so the agent could see and use the display under it; it comes back when the run ends. */
+let computerSteppedAside = false;
 const computer = createDesktopComputer({
   switchFile: () => join(app.getPath("userData"), "code-computer.txt"),
-  fixtureBackend: () => DESKTOP_FIXTURE_ALLOWED && !!fixture && codeConnection() === fixture && fixture.computerUse === true ? (computerFixture ??= createFixtureBackend()) : null,
+  // A test descriptor that asks for the fake screen gets it whoever is signed in, so a test never reaches the real screen.
+  fixtureBackend: () => DESKTOP_FIXTURE_ALLOWED && fixture?.computerUse === true ? (computerFixture ??= createFixtureBackend()) : null,
   shortcuts: { register: (accelerator, handler) => globalShortcut.register(accelerator, handler), unregister: (accelerator) => globalShortcut.unregister(accelerator) },
   send: (computerState) => { if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) mainWindow.webContents.send("desktop:code-computer-state", computerState); },
-  run: () => {
-    const scope = currentCodeBrowserScope();
-    const parts = scope ? JSON.parse(scope) as unknown[] : null;
-    return {
-      runId: runId && runId !== discardedRunId ? runId : null, taskId: state.task?.id ?? null,
-      running: Boolean(state.busy && state.task?.status === "running"), apiExecution: state.task?.execution?.executionMode === "tomverse_api",
-      suspended, scope: parts ? JSON.stringify([parts[0], parts[2]]) : null,
-    };
-  },
+  run: codeAgentRun,
   reply: (replyRunId, requestId, reply) => { if (worker && runId === replyRunId) send({ type: "computer-agent-result", runId: replyRunId, requestId, reply }); },
   clean: (text) => { const key = codeConnection()?.key; return key ? cleanText(text, key) : text; },
+  stepAside: async () => {
+    const window = mainWindow;
+    // Only the real screen: the fixture's fake one has nothing under the window.
+    if (computerFixture || !window || window.isDestroyed() || window.isMinimized() || !window.isVisible()) return;
+    const primary = screen.getPrimaryDisplay().bounds;
+    const bounds = window.getBounds();
+    const overlaps = bounds.x < primary.x + primary.width && bounds.x + bounds.width > primary.x && bounds.y < primary.y + primary.height && bounds.y + bounds.height > primary.y;
+    if (!overlaps) return;
+    window.minimize();
+    computerSteppedAside = true;
+    // The minimize animation ends before the screen is looked at.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  },
+  comeBack: computerComeBack,
 });
+
+/**
+ * Brings the Tomverse window back after it stepped aside for the agent: the run ended, the person pressed the stop key, or a card
+ * needs them. `quiet`: the person took the mouse or keyboard for another program, so the window comes back without the focus.
+ */
+function computerComeBack(options?: { quiet?: boolean }) {
+  if (!computerSteppedAside) return;
+  computerSteppedAside = false;
+  const window = mainWindow;
+  if (!window || window.isDestroyed() || !window.isMinimized()) return;
+  if (options?.quiet) window.showInactive();
+  else window.restore();
+}
 
 /** The panel is the person's, in Chat, Review and Code alike: it needs no project and no Code connection, only the signed-in account (or none). */
 function currentBrowserScope() {
@@ -5396,6 +5427,12 @@ const parallel = createParallelHost({
   browserAgent: async (_lane, event) => {
     let answer: BrowserAgentReply | null = null;
     await finishForegroundTool(browserAgent.handle(event, (_run, _request, reply) => { answer = reply; }));
+    return answer;
+  },
+  // The open provider CLI task's screen tools; codeAgentRun() names that task as the live run, so another lane is refused there.
+  computerAgent: async (_lane, event) => {
+    let answer: ComputerAgentReply | null = null;
+    await finishForegroundTool(computer.host.handle(event, (_run, _request, reply) => { answer = reply; }));
     return answer;
   },
   schedule: {

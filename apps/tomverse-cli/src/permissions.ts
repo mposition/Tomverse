@@ -93,7 +93,7 @@ type Subject =
     | { kind: "mcp"; name: string; server: string | null; tool: string | null }
     /** A click or typing in the local browser tab. */
     | { kind: "browser"; origin: string }
-    /** A click, typing, key or scroll in the one desktop window the user chose. */
+    /** A click, typing, key or scroll on the user's screen. */
     | { kind: "computer"; window: string }
     | { kind: "other" };
 
@@ -249,7 +249,7 @@ const ruleApplies = (rule: PermissionRule, toolName: string, subject: Subject) =
     if (!toolMatches(rule, toolName, subject)) return false;
     const strict = rule.effect === "allow";
     if (subject.kind === "other" || subject.kind === "browser" || subject.kind === "mcp" || subject.kind === "search") return rule.pattern === undefined;
-    // No allow rule reaches a desktop window, whatever a rules file says.
+    // No allow rule reaches the screen, whatever a rules file says.
     if (subject.kind === "computer") return !strict && rule.pattern === undefined;
     if (rule.pattern === undefined) return true;
     if (subject.kind === "web") return hostMatches(rule.pattern, subject.host);
@@ -555,7 +555,7 @@ export const evaluate = (view: ApprovalView, options: EvaluateOptions): Verdict 
     if (subject.kind === "browser") return { kind: "human", reason: "A click or typing in the browser tab is always approved by a person.", policy: note("boundary", "browser_action") };
     // Operating a window of the desktop changes whatever that program does, and nothing here can read that: a person answers it in
     // every mode, and "Allow for this run" covers the same window only.
-    if (subject.kind === "computer") return { kind: "human", reason: "An action in a desktop window is always approved by a person.", policy: note("boundary", "computer_action") };
+    if (subject.kind === "computer") return { kind: "human", reason: "An action on the screen is always approved by a person.", policy: note("boundary", "computer_action") };
     if (mode === "allow_all") return { kind: "allow", policy: note("mode", "allow_all") };
     if (mode === "auto_review") return { kind: "review", policy: note("auto_review", "reviewing") };
     return { kind: "human", reason: "Ask mode.", policy: note("mode", mode) };

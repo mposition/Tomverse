@@ -79,7 +79,7 @@ export const renderRemembered = (view: ApprovalView, rule: RememberedRule) => {
     if (rule === "web_host") return safeText(`  · reading without asking (you allowed this site for this run): ${safeLine(view.web!.url)}`);
     if (rule === "web_search") return safeText(`  · searching without asking (you allowed web searches for this run; each is still charged): ${view.webSearch!.queries.map(safeLine).join(" | ")}`);
     if (rule === "browser_origin") return safeText(`  · acting in the browser without asking (you allowed this site for this run): ${safeLine(view.browser!.selector)} on ${safeLine(view.browser!.origin)}`);
-    if (rule === "computer_window") return safeText(`  · acting in a desktop window without asking (you allowed this window for this run): ${safeLine(view.computer!.window.title)}`);
+    if (rule === "computer_window") return safeText(`  · acting on the screen without asking (you allowed it for this run)`);
     if (rule === "file_edits") {
         const body = renderApproval(view).split("\n").slice(1).join("\n");
         return [`── Changing ${view.patch!.length} file(s) without asking: you allowed file edits for this run (/approvals clear to stop) ──`, body].join("\n");

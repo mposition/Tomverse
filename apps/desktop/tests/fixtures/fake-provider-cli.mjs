@@ -6,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 import { spawn } from "node:child_process";
-import { browserPanel } from "./fake-browser-panel.mjs";
+import { browserPanel, computerPanel } from "./fake-browser-panel.mjs";
 
 const options = JSON.parse(process.argv[2] ?? "{}");
 const args = process.argv.slice(3);
@@ -36,6 +36,23 @@ async function codex() {
   const prompt = taskPrompt(wirePrompt);
   const scenario = options.scenario !== "auto" ? options.scenario : prompt.includes("[hang]") ? "codex-hang" : prompt.includes("[fail]") ? "codex-fail" : "codex-ok";
   record({ prompt, wirePrompt });
+  if (prompt.includes("[computer-panel]")) {
+    // The same server as the browser tools, handed over the same way.
+    const setting = (key) => { const arg = args.find((value) => value.startsWith(`mcp_servers.tomverse_browser.${key}=`)); return arg?.slice(arg.indexOf("=") + 1); };
+    const url = setting("url");
+    const named = setting("bearer_token_env_var");
+    const headers = named ? { Authorization: `Bearer ${process.env[JSON.parse(named)] ?? ""}` } : {};
+    let text = "No screen server.";
+    if (url) {
+      const panel = await computerPanel({ url: JSON.parse(url), headers }, "fake-codex");
+      text = panel.text;
+      record({ prompt, wirePrompt, ...panel });
+    }
+    out({ type: "thread.started", thread_id: "thread-computer" });
+    out({ type: "item.completed", item: { id: "final", type: "agent_message", text } });
+    out({ type: "turn.completed" });
+    return;
+  }
   if (prompt.includes("[browser-panel]")) {
     // As Codex does with `-c mcp_servers.<name>.*`: the URL on the command line, the bearer read from the variable it names.
     const setting = (key) => { const arg = args.find((value) => value.startsWith(`mcp_servers.tomverse_browser.${key}=`)); return arg?.slice(arg.indexOf("=") + 1); };
@@ -269,6 +286,20 @@ function claude() {
       record({ prompt, reads });
       out({ type: "assistant", uuid: "a-read", message: { model, content: [{ type: "text", text: "Read checks complete." }] } });
       out({ type: "result", subtype: "success", is_error: false, result: "finished" });
+      return;
+    }
+    if (prompt.includes("[computer-panel]")) {
+      const configArg = args[args.indexOf("--mcp-config") + 1];
+      const configText = configArg.trimStart().startsWith("{") ? configArg : fs.readFileSync(configArg, "utf8");
+      const server = JSON.parse(configText).mcpServers.tomverse_browser;
+      let text = "No screen server.";
+      if (server) {
+        const panel = await computerPanel(server, "fake-claude");
+        text = panel.text;
+        record({ prompt, wirePrompt: first.message.content[0].text, args, ...panel });
+      } else record({ prompt, wirePrompt: first.message.content[0].text, args });
+      out({ type: "assistant", uuid: "computer-panel", message: { model, content: [{ type: "text", text }] } });
+      out({ type: "result", subtype: "success", is_error: false });
       return;
     }
     if (prompt.includes("[browser-panel]")) {

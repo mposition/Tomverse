@@ -59,6 +59,8 @@ export type WorkerCommand =
     ghFixture?: string;
     /** The person's browser switches when the run started (every provider CLI); the main process checks every request again. */
     browserAgent?: boolean; browserWeb?: boolean; browserChrome?: boolean;
+    /** The person's screen switch when the run started; the main process checks every request again. */
+    computerUse?: boolean;
     /** The provider's own id of the Tomverse model the person chose; without it the CLI runs its default model. */
     model?: string;
     modelName?: string;
