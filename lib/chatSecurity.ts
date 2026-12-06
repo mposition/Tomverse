@@ -4640,6 +4640,19 @@ export const settleChatUsage = async (
          */
         attempts?: readonly AttemptUsage[];
         /**
+         * Settle only a reservation that is still expired at this instant,
+         * re-read under the reservation lock.
+         *
+         * The expiry sweep selects expired rows without the lock, and a
+         * running turn's stream heartbeat renews `expiresAt` under that same
+         * lock (`extendChatReservationExpiry`). A renewal landing between the
+         * sweep's select and its settlement would otherwise still be refunded
+         * as abandoned while the turn keeps streaming. A row renewed past this
+         * instant is left `reserved`, and the call returns `applied: false`
+         * with `status: "reserved"`.
+         */
+        onlyIfExpiredAt?: Date;
+        /**
          * Decides what this reservation owes, after the lock is held.
          *
          * The expiry reconciliation needs it. It settles an expired
@@ -4806,7 +4819,10 @@ export const settleChatUsage = async (
         if (!durable) {
             throw new Error("Durable chat credit reservation was not found.");
         }
-        if (durable.status !== "reserved") {
+        const renewedPastSweep =
+            options?.onlyIfExpiredAt !== undefined &&
+            durable.expiresAt.getTime() > options.onlyIfExpiredAt.getTime();
+        if (durable.status !== "reserved" || renewedPastSweep) {
             return {
                 applied: false,
                 status: durable.status,
@@ -6222,6 +6238,8 @@ export const reconcileExpiredChatCreditReservations = async (
     });
     let refunded = 0;
     let alreadyFinalized = 0;
+    /** Selected as expired, then renewed by a live turn's heartbeat before the lock. */
+    let stillRunning = 0;
     let failed = 0;
     /** Expired reservations settled at a real cost instead of being refunded. */
     let settledFromHandoff = 0;
@@ -6256,6 +6274,9 @@ export const reconcileExpiredChatCreditReservations = async (
                 {
                     reconciled: true,
                     reason: "reservation_expired",
+                    // Re-checked under the lock: a stream heartbeat may have
+                    // renewed this row after the select above.
+                    onlyIfExpiredAt: now,
                     resolveTurnUsage: async (tx) => {
                               // An expired external API reservation was admitted
                               // and then lost its process: the provider may have
@@ -6312,6 +6333,7 @@ export const reconcileExpiredChatCreditReservations = async (
             );
             if (result.applied && (handoff || researchHandoff)) settledFromHandoff += 1;
             else if (result.applied && result.status === "refunded") refunded += 1;
+            else if (!result.applied && result.status === "reserved") stillRunning += 1;
             else alreadyFinalized += 1;
         } catch (error) {
             failed += 1;
@@ -6327,6 +6349,7 @@ export const reconcileExpiredChatCreditReservations = async (
         examined: rows.length,
         refunded,
         alreadyFinalized,
+        stillRunning,
         failed,
         // Its own count, never folded into `refunded`: these are the opposite
         // of a refund, and a pass that recovered real charges must not read as

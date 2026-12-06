@@ -400,6 +400,46 @@ test("a stream heartbeat renews its open reservation so the expiry sweep leaves 
   await releaseChatAccess(acquired.leaseId);
 });
 
+test("the expiry sweep re-reads the expiry under the settlement lock", async () => {
+  const user = await createUser();
+  const acquired = await acquireChatAccess(
+    chatAccess(user, 100),
+    chatBudget({ credits: 5, inputRate: 1, outputRate: 1 })
+  );
+  const reservationId = acquired.usageReservation.reservationId;
+  // The sweep selected this row as expired at `sweptAt`; a heartbeat then
+  // renewed it before the sweep's settlement took the lock.
+  const sweptAt = new Date(Date.now() - 30_000);
+  assert.equal(await heartbeatChatAccess(acquired.leaseId, reservationId), true);
+
+  const result = await settleChatUsage(
+    acquired.usageReservation,
+    { inputTokens: 0, outputTokens: 0, outcome: "failed" },
+    { reconciled: true, reason: "reservation_expired", onlyIfExpiredAt: sweptAt }
+  );
+  assert.equal(result.applied, false);
+  assert.equal(result.status, "reserved");
+  const row = await prisma.chatCreditReservation.findUniqueOrThrow({
+    where: { id: reservationId },
+  });
+  assert.equal(row.status, "reserved", "a renewed turn is not refunded by a stale sweep");
+  assert.equal(row.reconciledAt, null);
+
+  // The same guard still settles a row that really is past its expiry.
+  await prisma.chatCreditReservation.update({
+    where: { id: reservationId },
+    data: { expiresAt: new Date(sweptAt.getTime() - 1_000) },
+  });
+  const expired = await settleChatUsage(
+    acquired.usageReservation,
+    { inputTokens: 0, outputTokens: 0, outcome: "failed" },
+    { reconciled: true, reason: "reservation_expired", onlyIfExpiredAt: sweptAt }
+  );
+  assert.equal(expired.applied, true);
+  assert.equal(expired.status, "refunded");
+  await releaseChatAccess(acquired.leaseId);
+});
+
 test("a heartbeat on a released lease does not renew the reservation", async () => {
   const user = await createUser();
   const acquired = await acquireChatAccess(
@@ -722,6 +762,7 @@ test("refunds an expired durable reservation and restores add-on credits", async
     examined: 1,
     refunded: 1,
     alreadyFinalized: 0,
+    stillRunning: 0,
     failed: 0,
     // An ordinary stuck turn carries no deep research handoff, so the sweep
     // refunds it exactly as it always has. The count is here rather than
