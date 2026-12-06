@@ -81,7 +81,9 @@ test("the email names credits, reason label and expiry in every email language",
     expiresAt: null,
     language: "en",
   });
-  assert.doesNotMatch(unknown.html, /<script>/);
+  // The raw code never reaches the email, in either part or any letter case.
+  assert.equal(unknown.html.toLowerCase().includes("<script"), false);
+  assert.equal(unknown.text.toLowerCase().includes("<script"), false);
   assert.match(unknown.text, /A note from the Tomverse team/);
 });
 
