@@ -24,6 +24,7 @@
  */
 
 import {
+  nothingToRecover,
   buildRecoveryMessage,
   classifyCommitRuns,
   decideRecovery,
@@ -205,8 +206,8 @@ try {
     await sleep(POLL_MS);
   }
   console.log(JSON.stringify(classified, null, 2));
-  if (!classified.incomplete && classified.failedDependabot.length === 0 && classified.pendingDependabot.length === 0) {
-    done("No Dependabot run failed on this commit; Wait for CI is not affected.");
+  if (nothingToRecover(classified)) {
+    done("No Dependabot run failed on this commit and no run is still going, or one of our own lanes failed; nothing to recover.");
   }
 
   // 2. Decide. A WAITING row with nothing SKIPPED is re-read for a while.

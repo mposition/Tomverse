@@ -114,6 +114,18 @@ export const shouldKeepWaiting = (classified, { elapsedMs, settleMs }) => {
 };
 
 /**
+ * Whether the job can end without reading Railway or telling anyone: the
+ * full run list shows no Dependabot failure, and either one of our own lanes
+ * failed (that decides the skip) or no run at all is still going. Anything
+ * else goes on to decideRecovery, which reports a run still going.
+ */
+export const nothingToRecover = (classified) =>
+  !classified.incomplete &&
+  classified.failedDependabot.length === 0 &&
+  (classified.failedOther.length > 0 ||
+    (classified.pendingDependabot.length === 0 && classified.pendingOther.length === 0));
+
+/**
  * Services whose newest deployment of any commit is `sha`'s SKIPPED row.
  *
  * Any deployment created after that row -- the same commit pressed by hand,

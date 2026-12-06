@@ -7,6 +7,7 @@ import {
   decideRecovery,
   isDependabotRun,
   isSwitchOn,
+  nothingToRecover,
   shouldKeepWaiting,
   skippedServices,
 } from "../scripts/production-deploy-recovery-core.mjs";
@@ -501,4 +502,19 @@ test("before each request: runs, then the service's deployments, then main, then
   const order = ["await listRuns()", "await readServiceDeployments(scope, service)", "await mainHead()", "serviceInstanceDeployV2("].map((needle) => loop.indexOf(needle));
   assert.ok(order.every((at) => at > 0), String(order));
   assert.deepEqual([...order].sort((x, y) => x - y), order);
+});
+
+test("the job ends quietly only when nothing is still going or our own lane failed", () => {
+  const ownGoing = classifyCommitRuns([run("CodeQL", { status: "in_progress", conclusion: null }), dependabot("terser")]);
+  assert.equal(nothingToRecover(ownGoing), false, "own lane still going at the time limit goes on to a report");
+  assert.equal(decide({ classified: ownGoing }).reason, "dependabot_still_pending");
+  assert.equal(nothingToRecover(classifyCommitRuns([run("CodeQL"), dependabot("terser")])), true);
+  assert.equal(nothingToRecover(classifyCommitRuns([run("CodeQL", { conclusion: "failure" }), run("E2E", { status: "queued", conclusion: null })])), true);
+  assert.equal(nothingToRecover(classifyCommitRuns(releaseRuns)), false, "a Dependabot failure always goes on");
+  assert.equal(nothingToRecover(classifyCommitRuns([run("CodeQL")], { totalCount: 2 })), false, "an incomplete list goes on");
+  // The script's quiet exit is this function and nothing else.
+  const script = readFileSync(new URL("../scripts/production-deploy-recovery.mjs", import.meta.url), "utf8");
+  const head = script.slice(script.indexOf("// 1. Wait"), script.indexOf("// 2. Decide."));
+  assert.equal(head.match(/\bdone\(/g)?.length, 1);
+  assert.match(head, /if \(nothingToRecover\(classified\)\) \{\n\s+done\(/);
 });
