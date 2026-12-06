@@ -114,8 +114,10 @@ export type ScoutCallReservation = { readonly id: string } | { readonly refused:
  */
 type ScoutCallInput = {readonly subject:string;readonly modelId:string;readonly keepFree?:number; readonly rerank?:true};
 export function startScoutCall(input: ScoutCallInput & {onceOnUtcDay:string}): Promise<ScoutCallReservation | {refused:"already_sampled"|"day_changed"}>;
+/** `onceForSubject`: one call per subject ever, whatever the UTC day (a subject that names its own day). */
+export function startScoutCall(input: ScoutCallInput & {onceForSubject:true}): Promise<ScoutCallReservation | {refused:"already_sampled"}>;
 export function startScoutCall(input: ScoutCallInput): Promise<ScoutCallReservation>;
-export async function startScoutCall(input: ScoutCallInput & {onceOnUtcDay?:string}) {
+export async function startScoutCall(input: ScoutCallInput & {onceOnUtcDay?:string; onceForSubject?:true}) {
   return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SCOUT_CALL_LOCK})`;
     const current = await settingsFrom(tx);
@@ -125,6 +127,10 @@ export async function startScoutCall(input: ScoutCallInput & {onceOnUtcDay?:stri
     if (input.onceOnUtcDay !== undefined) {
       if (input.onceOnUtcDay !== now.toISOString().slice(0,10)) return {refused:"day_changed" as const};
       const prior = await tx.productResearchScoutLlmCall.findFirst({where:{subject:input.subject,createdAt:{gte:since}},select:{id:true}});
+      if (prior) return {refused:"already_sampled" as const};
+    }
+    if (input.onceForSubject) {
+      const prior = await tx.productResearchScoutLlmCall.findFirst({where:{subject:input.subject},select:{id:true}});
       if (prior) return {refused:"already_sampled" as const};
     }
     const used = await tx.productResearchScoutLlmCall.count({ where: { createdAt: { gte: since }, ...MODEL_CALLS } });
