@@ -467,3 +467,28 @@ test("each deployment request re-reads the commit's runs and stops if its own la
   assert.match(text, /own runs changed .*E2E.* not started: Tomverse/);
   assert.match(text, /only once every run of the commit's own has finished and passed/);
 });
+
+test("a run list whose pages shifted while being read is incomplete", () => {
+  // A run added between pages: one run comes back twice, another not at all.
+  const shifted = [...releaseRuns, releaseRuns[0]];
+  const duplicate = classifyCommitRuns(shifted, { totalCount: shifted.length });
+  assert.equal(duplicate.incomplete, true);
+  assert.equal(decide({ classified: duplicate }).reason, "runs_unreadable");
+  const changed = classifyCommitRuns(releaseRuns, { totalCount: releaseRuns.length, listChanged: true });
+  assert.equal(changed.incomplete, true);
+  assert.equal(classifyCommitRuns(releaseRuns, { totalCount: releaseRuns.length }).incomplete, false);
+  const script = readFileSync(new URL("../scripts/production-deploy-recovery.mjs", import.meta.url), "utf8");
+  assert.match(script, /if \(totalCount !== null && totalCount !== body\.total_count\) listChanged = true;/);
+  // Every classification of a list read from GitHub passes the flag on.
+  const calls = (script.match(/classifyCommitRuns\([^)]*\)/g) ?? []).filter((call) => call.includes("selfRunId"));
+  assert.equal(calls.length, 3);
+  for (const call of calls) assert.match(call, /listChanged/);
+});
+
+test("before each request: runs, then the service's deployments, then main, then the request", () => {
+  const script = readFileSync(new URL("../scripts/production-deploy-recovery.mjs", import.meta.url), "utf8");
+  const loop = script.slice(script.indexOf("for (const [index, service] of services.entries())"));
+  const order = ["await listRuns()", "await readServiceDeployments(scope, service)", "await mainHead()", "serviceInstanceDeployV2("].map((needle) => loop.indexOf(needle));
+  assert.ok(order.every((at) => at > 0), String(order));
+  assert.deepEqual([...order].sort((x, y) => x - y), order);
+});

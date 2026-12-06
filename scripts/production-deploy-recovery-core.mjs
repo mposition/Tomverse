@@ -61,7 +61,8 @@ export const RECOVERY_WORKFLOW_PATH = ".github/workflows/production-deploy-recov
  * the same commit waits in the concurrency group for this one, and counting it
  * as pending would make each wait for the other until the time limit.
  */
-export const classifyCommitRuns = (runs = [], { selfRunId, totalCount } = {}) => {
+export const classifyCommitRuns = (runs = [], { selfRunId, totalCount, listChanged = false } = {}) => {
+  const uniqueIds = new Set(runs.map((run) => String(run?.id)));
   const others = runs.filter(
     (run) =>
       String(run?.id) !== String(selfRunId ?? "") &&
@@ -77,7 +78,14 @@ export const classifyCommitRuns = (runs = [], { selfRunId, totalCount } = {}) =>
     failedDependabot: failed.filter(isDependabotRun).map(runLabel),
     failedOther: failed.filter((run) => !isDependabotRun(run)).map(runLabel),
     // GitHub's total_count is the source of truth for "every run was read".
-    incomplete: typeof totalCount === "number" && totalCount > runs.length,
+    // A run added while the pages were read shifts the page boundaries: one
+    // run comes back twice and another not at all, and the duplicate would
+    // hide the gap from a plain length check. So a repeated id, or a
+    // total_count that changed between pages, also means incomplete.
+    incomplete:
+      listChanged === true ||
+      uniqueIds.size !== runs.length ||
+      (typeof totalCount === "number" && totalCount > uniqueIds.size),
   };
 };
 

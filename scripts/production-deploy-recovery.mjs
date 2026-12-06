@@ -84,17 +84,19 @@ const github = async (path) => {
 /** Every run on the commit, with GitHub's own count to prove nothing was missed. */
 const listRuns = async () => {
   const runs = [];
-  let totalCount = 0;
+  let totalCount = null;
+  let listChanged = false;
   for (let page = 1; page <= 10; page += 1) {
     const body = await github(`/actions/runs?head_sha=${sha}&per_page=100&page=${page}`);
     if (!Array.isArray(body.workflow_runs) || typeof body.total_count !== "number") {
       throw new Error("GitHub returned a run list without workflow_runs or total_count");
     }
+    if (totalCount !== null && totalCount !== body.total_count) listChanged = true;
     totalCount = body.total_count;
     runs.push(...body.workflow_runs);
     if (runs.length >= totalCount || body.workflow_runs.length === 0) break;
   }
-  return { runs, totalCount };
+  return { runs, totalCount, listChanged };
 };
 
 const mainHead = async () => {
@@ -195,8 +197,8 @@ try {
   // 1. Wait for the commit's runs, inside the deadline.
   const started = Date.now();
   for (;;) {
-    const { runs, totalCount } = await listRuns();
-    classified = classifyCommitRuns(runs, { selfRunId: env.GITHUB_RUN_ID, totalCount });
+    const { runs, totalCount, listChanged } = await listRuns();
+    classified = classifyCommitRuns(runs, { selfRunId: env.GITHUB_RUN_ID, totalCount, listChanged });
     if (classified.incomplete) break;
     if (!shouldKeepWaiting(classified, { elapsedMs: Date.now() - started, settleMs })) break;
     if (Date.now() + POLL_MS > deadline - CLOSING_RESERVE_MS - WAITING_REREAD_MS) break;
@@ -223,7 +225,7 @@ try {
     // The runs are read again on every pass, so a run that started and failed
     // while a row was WAITING is part of the decision that deploys.
     const latest = await listRuns();
-    classified = classifyCommitRuns(latest.runs, { selfRunId: env.GITHUB_RUN_ID, totalCount: latest.totalCount });
+    classified = classifyCommitRuns(latest.runs, { selfRunId: env.GITHUB_RUN_ID, totalCount: latest.totalCount, listChanged: latest.listChanged });
     let deployments = null;
     if (scope) {
       try {
@@ -252,20 +254,41 @@ try {
   if (decision.action === "deploy") {
     const services = decision.services;
     for (const [index, service] of services.entries()) {
-      // Bounded reads of the service's deployments, main and the run list,
-      // then the request, plus the closing message.
-      if (Date.now() + 6 * REQUEST_TIMEOUT_MS + 60_000 > deadline) {
+      // Bounded reads of the run list (up to ten pages), the service's
+      // deployments and main, then the request, plus the closing message.
+      if (Date.now() + 14 * REQUEST_TIMEOUT_MS + 60_000 > deadline) {
         console.log("No time left before the deadline; no further deployment started.");
         for (const rest of services.slice(index)) results.push({ ...rest, ok: false });
         break;
       }
-      let stage = "reading its deployments";
+      let stage = "re-reading the commit's runs";
       try {
-        // The service's own list first, then main, then the request at once,
+        // The commit's own runs first: one that started or failed since the
+        // decision means the gate is no longer only Dependabot's. This is
+        // the slowest read (up to ten pages), so it goes before the two
+        // checks that must sit right next to the request.
+        const latest = await listRuns();
+        const now = classifyCommitRuns(latest.runs, { selfRunId: env.GITHUB_RUN_ID, totalCount: latest.totalCount, listChanged: latest.listChanged });
+        if (now.incomplete || now.failedOther.length > 0 || now.pendingOther.length > 0) {
+          classified = now;
+          decision = {
+            ...decision,
+            action: "report",
+            reason: "own_runs_changed",
+            services: [
+              ...results.filter((r) => r.ok !== true && r.leftAlone !== true && r.unknown !== true).map(({ serviceId, serviceName }) => ({ serviceId, serviceName })),
+              ...services.slice(index),
+            ],
+          };
+          console.log("The commit's own runs changed since the decision; no further deployment started.");
+          break;
+        }
+        // Then the service's own list, then main, then the request at once,
         // so the two checks sit as close to the request as they can: a person
         // may have deployed it (this commit or a rollback) since the decision,
         // and a newer main commit must not be overwritten by this older one
         // nor leave the services split between the two.
+        stage = "reading its deployments";
         const fresh = await readServiceDeployments(scope, service);
         if (!skippedServices(fresh, sha).some((s) => s.serviceId === service.serviceId)) {
           console.log(`${service.serviceName} has a newer deployment than this commit's SKIPPED row; left alone.`);
@@ -284,25 +307,6 @@ try {
             services: [...failedEarlier.map(({ serviceId, serviceName }) => ({ serviceId, serviceName })), ...services.slice(index)],
           };
           console.log("main moved to a newer commit; no further deployment started.");
-          break;
-        }
-        // And the commit's own runs: one that started or failed since the
-        // decision means the gate is no longer only Dependabot's.
-        stage = "re-reading the commit's runs";
-        const latest = await listRuns();
-        const now = classifyCommitRuns(latest.runs, { selfRunId: env.GITHUB_RUN_ID, totalCount: latest.totalCount });
-        if (now.incomplete || now.failedOther.length > 0 || now.pendingOther.length > 0) {
-          classified = now;
-          decision = {
-            ...decision,
-            action: "report",
-            reason: "own_runs_changed",
-            services: [
-              ...results.filter((r) => r.ok !== true && r.leftAlone !== true && r.unknown !== true).map(({ serviceId, serviceName }) => ({ serviceId, serviceName })),
-              ...services.slice(index),
-            ],
-          };
-          console.log("The commit's own runs changed since the decision; no further deployment started.");
           break;
         }
         stage = "starting a deployment";
