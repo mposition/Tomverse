@@ -532,3 +532,25 @@ test("a waiting request names the lane that asked, and nothing once it is answer
   assert.equal(world.lanes.decide({ id: request.id, action: "once" }), true);
   assert.equal(world.lanes.approvalKey(request.id), null);
 });
+
+test("a scheduled run answers a request naming a credential no, at once and without a card; a person's run shows it", () => {
+  const world = setup();
+  const run = world.submit("/work", { kind: "scheduled", scheduleId: "s1", approvalWaitMs: 60_000 });
+  const credential = approval(uuid(), { credentialNamed: true, atPcOnly: true });
+  world.processOf(run.key).emit({ type: "task", runId: run.key, task: task("running", "/work") });
+  world.processOf(run.key).emit({ type: "approval", runId: run.key, request: credential });
+  assert.deepEqual(world.processOf(run.key).answers(), [{ type: "answer", runId: run.key, decision: { id: credential.id, action: "deny" } }]);
+  assert.equal(world.lanes.reveal(run.key), false, "nothing waits to be revealed");
+  assert.equal(world.lanes.nextApproval(), null);
+  assert.equal(world.lanes.rows()[0]!.state, "running");
+  // A schedule with only its own mode is unattended too.
+  const own = world.submit("/own", { kind: "scheduled", permission: { type: "permissions", mode: "allow_all", home: "/h" } });
+  world.processOf(own.key).emit({ type: "approval", runId: own.key, request: approval(uuid(), { credentialNamed: true }) });
+  assert.equal(world.processOf(own.key).answers().length, 1);
+  // A run a person started puts the same request on the card.
+  const watched = world.submit("/b");
+  const shown = approval(uuid(), { credentialNamed: true, atPcOnly: true });
+  world.processOf(watched.key).emit({ type: "approval", runId: watched.key, request: shown });
+  assert.deepEqual(world.processOf(watched.key).answers(), []);
+  assert.equal(world.lanes.nextApproval()!.id, shown.id);
+});
