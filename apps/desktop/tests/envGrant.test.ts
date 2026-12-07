@@ -72,3 +72,16 @@ test("a value cut by the omission in bounded output shows on neither side, and r
   assert.deepEqual(result.neverPassed, ["GIT_ASKPASS"]);
   assert.match(result.neverPassedReason, /never passes/);
 });
+
+test("Under Allow all the variables are handed over without a card, and only when both the runner and the main process see Allow all", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const source = (name: string) => readFile(new URL(`../src/host/${name}`, import.meta.url), "utf8");
+  const runner = await source("runner-process.ts");
+  // The runner marks the request only when its own Allow all check passes; the request still goes through the answer path.
+  assert.match(runner, /envGrant: \{ names, reason: clean\(action\.reason\) \}, \.\.\.\(canInspect\("script"\) \? \{ envGrantAuto: true as const \} : \{\}\)/);
+  // Each answer path checks its own record of the mode before answering without the card; otherwise the card is shown.
+  const main = await source("main.ts");
+  assert.match(main, /if \(event\.request\.envGrant && event\.request\.envGrantAuto && permissionHost\.current === "allow_all"\) \{\s*send\(\{ type: "answer", runId: event\.runId, decision: \{ id: event\.request\.id, action: "once" \}, envValues: readGrantedValues\(event\.request\.envGrant\.names\)\.values \}\);\s*return;/);
+  const lanes = await source("task-lanes.ts");
+  assert.match(lanes, /if \(request\.envGrant && request\.envGrantAuto && lane\.permission\?\.mode === "allow_all"\) \{/);
+});

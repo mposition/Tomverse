@@ -252,6 +252,12 @@ export class TaskLanes {
         catch { /* The runtime ended; the exit handler finishes the lane. */ }
         return;
       }
+      // Allow all: the environment request is answered without the card when the lane's own mode is Allow all (owner decision 2026-12-07).
+      if (request.envGrant && request.envGrantAuto && lane.permission?.mode === "allow_all") {
+        try { lane.process?.postMessage({ type: "answer", runId: lane.key, decision: { id: request.id, action: "once" }, envValues: readGrantedValues(request.envGrant.names).values }); }
+        catch { /* The runtime ended; the exit handler finishes the lane. */ }
+        return;
+      }
       this.addApproval(lane, request, (action, note) => {
         const envValues = action === "once" && request.envGrant ? readGrantedValues(request.envGrant.names).values : undefined;
         try { lane.process?.postMessage({ type: "answer", runId: lane.key, decision: { id: request.id, action, ...(note ? { note } : {}) }, ...(envValues ? { envValues } : {}) }); }
