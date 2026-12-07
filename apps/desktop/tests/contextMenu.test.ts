@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { browserLabel, CONTEXT_LINK_LIFETIME_MS, contextLinkToken, contextMenuLink, createContextLinks } from "../src/context-menu-contract";
-import { chapterTitle, CODE_CHAPTERS_PREFERENCE, quoteAsContext, readCodeChapters, toggleCodeChapter } from "../src/renderer/code-messages";
+import { chapterTitle, CODE_CHAPTERS_PREFERENCE, liveChapters, messageKey, quoteAsContext, readCodeChapters, toggleCodeChapter } from "../src/renderer/code-messages";
 import { desktopContextMenuCopy } from "../../../locales/desktopContextMenu";
 import { SUPPORTED_LANGUAGES } from "../../../lib/language";
 
@@ -50,23 +50,43 @@ function memoryStorage() {
 
 test("Chapters are pinned and unpinned per task, kept in conversation order", () => {
   const storage = memoryStorage();
-  assert.equal(toggleCodeChapter("task-a", 4, "## Second step\nmore", storage), true);
-  assert.equal(toggleCodeChapter("task-a", 1, "First request", storage), true);
-  assert.equal(toggleCodeChapter("task-b", 0, "Other task", storage), true);
-  assert.deepEqual(readCodeChapters(storage)["task-a"], [{ index: 1, title: "First request" }, { index: 4, title: "Second step" }]);
-  assert.equal(toggleCodeChapter("task-a", 4, "", storage), false);
-  assert.deepEqual(readCodeChapters(storage)["task-a"], [{ index: 1, title: "First request" }]);
-  toggleCodeChapter("task-a", 1, "", storage);
+  const second = "## Second step\nmore";
+  assert.equal(toggleCodeChapter("task-a", 4, second, second, storage), true);
+  assert.equal(toggleCodeChapter("task-a", 1, "First request", undefined, storage), true);
+  assert.equal(toggleCodeChapter("task-b", 0, "Other task", undefined, storage), true);
+  assert.deepEqual(readCodeChapters(storage)["task-a"]?.map(({ index, title }) => [index, title]), [[1, "First request"], [4, "Second step"]]);
+  assert.equal(toggleCodeChapter("task-a", 4, second, second, storage), false);
+  assert.deepEqual(readCodeChapters(storage)["task-a"]?.map(({ index }) => index), [1]);
+  toggleCodeChapter("task-a", 1, "First request", undefined, storage);
   assert.equal(readCodeChapters(storage)["task-a"], undefined, "a task with no chapter leaves the record");
   assert.ok(readCodeChapters(storage)["task-b"]);
+});
+
+test("A chapter whose message a rewind replaced is gone, and pinning the new message replaces it", () => {
+  const storage = memoryStorage();
+  type Entries = Parameters<typeof liveChapters>[1];
+  const before: Entries = [{ role: "user", text: "Fix the login", turn: 0 }, { role: "assistant", text: "Fixed the login form." }];
+  toggleCodeChapter("task", 1, "Fixed the login form.", undefined, storage);
+  const rows = readCodeChapters(storage)["task"]!;
+  assert.deepEqual(liveChapters(rows, before).map(({ index }) => index), [1]);
+  assert.equal(liveChapters(rows, before), rows, "unchanged chapters keep their identity");
+  // After a rewind and a new request, another answer sits at index 1.
+  const after: Entries = [{ role: "user", text: "Fix the signup", turn: 0 }, { role: "assistant", text: "Fixed the signup form." }];
+  assert.deepEqual(liveChapters(rows, after), []);
+  assert.deepEqual(liveChapters(rows, before.slice(0, 1)), [], "a message the rewind removed takes its chapter with it");
+  assert.equal(toggleCodeChapter("task", 1, "Fixed the signup form.", undefined, storage), true, "the new message is pinned, not unpinned");
+  assert.deepEqual(readCodeChapters(storage)["task"]?.map(({ index, title }) => [index, title]), [[1, "Fixed the signup form."]]);
+  assert.notEqual(messageKey("Fixed the login form."), messageKey("Fixed the signup form."));
+  assert.equal(messageKey(" same\n"), messageKey("same"));
 });
 
 test("A damaged chapter record reads as no chapters", () => {
   const storage = memoryStorage();
   storage.setItem(CODE_CHAPTERS_PREFERENCE, "{not json");
   assert.deepEqual(readCodeChapters(storage), {});
-  storage.setItem(CODE_CHAPTERS_PREFERENCE, JSON.stringify({ a: [{ index: -1, title: "x" }, { index: 2, title: 3 }, { index: 3, title: "ok" }], b: "x" }));
-  assert.deepEqual(readCodeChapters(storage), { a: [{ index: 3, title: "ok" }], b: [] });
+  storage.setItem(CODE_CHAPTERS_PREFERENCE, JSON.stringify({ a: [{ index: -1, title: "x", key: "k" }, { index: 2, title: 3, key: "k" },
+    { index: 4, title: "no key" }, { index: 3, title: "ok", key: "k" }], b: "x" }));
+  assert.deepEqual(readCodeChapters(storage), { a: [{ index: 3, title: "ok", key: "k" }], b: [] });
 });
 
 test("A chapter's title is the message's first line, without Markdown marks, shortened", () => {

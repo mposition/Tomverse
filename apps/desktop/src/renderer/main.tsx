@@ -79,7 +79,7 @@ import { readTaskPanelOpen, reviewLine, TASK_PANEL_DRAWER_QUERY, taskListLine, t
 import { desktopTaskPanelCopy } from "../../../../locales/desktopTaskPanel";
 import { progressFor, RecordedReads, ReportedTaskList } from "./ReportedTaskList";
 import { WorkspaceContextMenu, type CodeMessageTarget } from "./ContextMenu";
-import { quoteAsContext, readCodeChapters, toggleCodeChapter, useCodeChapters } from "./code-messages";
+import { liveChapters, quoteAsContext, readCodeChapters, toggleCodeChapter, useCodeChapters } from "./code-messages";
 import { requestBrowserOpen } from "./browser-open";
 import { desktopContextMenuCopy } from "../../../../locales/desktopContextMenu";
 import { desktopProgressCopy, desktopPlanAnalysisCopy } from "../../../../locales/desktopTaskList";
@@ -268,7 +268,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
   // The changed files are listed in the task status panel; the log export stays here for a run that went wrong.
   const exportLog = hasDiagnostics && !!task.id && ["blocked", "failed", "unknown"].includes(task.status);
   const progress = progressFor(task);
-  const chapters = useCodeChapters(task.id);
+  const chapters = useCodeChapters(task);
   const chapterLabel = desktopContextMenuCopy(language).chapter;
   const nativeList = !!task.plan?.items.length;
   // The task list itself lives in the task status panel; the conversation keeps one line that points to it.
@@ -696,8 +696,8 @@ function Desktop() {
     const turn = request?.role === "user" ? request.turn : undefined;
     return {
       markdown,
-      pinned: !!taskId && !!readCodeChapters()[taskId]?.some((chapter) => chapter.index === index),
-      pin: taskId ? () => { toggleCodeChapter(taskId, index, markdown); } : undefined,
+      pinned: !!taskId && liveChapters(readCodeChapters()[taskId] ?? [], task.entries).some((chapter) => chapter.index === index),
+      pin: taskId ? () => { toggleCodeChapter(taskId, index, entry.text, markdown); } : undefined,
       attach: () => changeDraft(quoteAsContext(prompt, markdown).slice(0, MAX_CODE_PROMPT_CHARACTERS)),
       fork: taskId && task.canRewind && turn !== undefined ? () => window.desktop.forkTurn(taskId, turn) : undefined,
     };

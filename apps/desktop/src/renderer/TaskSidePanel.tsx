@@ -37,7 +37,7 @@ export function TaskSidePanel({ task, models, language, mode, pullRequest, linke
   const listTitle = desktopTaskListCopy(language).title;
   const { native, reported, active } = taskListState(task);
   const panel = useRef<HTMLElement>(null);
-  const chapters = useCodeChapters(task.id);
+  const chapters = useCodeChapters(task);
   const chaptersTitle = desktopContextMenuCopy(language).chapters;
   // A drawer takes the keyboard when it opens, as a dialog would; a column does not move the reader's focus.
   useEffect(() => { if (mode === "drawer") panel.current?.focus(); }, [mode]);
