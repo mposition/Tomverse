@@ -3,6 +3,7 @@ import { MarketingProviders } from "@/components/marketing/MarketingProviders";
 import { MarketingChatAvailabilityProvider } from "@/components/marketing/MarketingChatAvailability";
 import { PUBLIC_GUEST_CHAT_TRIAL_AVAILABLE } from "@/lib/landingWorkspaceEntry";
 import { StructuredData } from "@/components/seo/StructuredData";
+import { freePlanOfferDescription, pricingOfferUrl } from "@/components/marketing/marketingStructuredData";
 import { SITE_NAME, SITE_ORIGIN } from "@/lib/seo";
 import type { Language } from "@/lib/language";
 
@@ -29,12 +30,23 @@ export function MarketingShell({
   initialLang,
   forceInitialLang,
   nonce,
+  structuredDataLocale,
 }: Readonly<{
   children: React.ReactNode;
   initialLang?: Language;
   forceInitialLang?: boolean;
   nonce?: string | null;
+  /**
+   * Language of a statically prerendered localized page, used for the
+   * JSON-LD offer URLs and the Free offer's description. Left unset on
+   * request-time routes (public guides): the brief for AMUX-PUBLIC-005 keeps
+   * request-time values out of the structured data, so those pages carry the
+   * English graph.
+   */
+  structuredDataLocale?: Language;
 }>) {
+  const jsonLdLocale = structuredDataLocale ?? "en";
+  const offerUrl = pricingOfferUrl(jsonLdLocale);
   return (
     <>
       <StructuredData
@@ -60,12 +72,21 @@ export function MarketingShell({
               applicationSubCategory: "Artificial intelligence workspace",
               operatingSystem: "Any modern web browser",
               isAccessibleForFree: true,
-              offers: {
-                "@type": "Offer",
-                price: "0",
-                priceCurrency: "USD",
-              },
               publisher: { "@id": `${SITE_ORIGIN}/#organization` },
+              // AMUX-PUBLIC-005 (AMUX-PUBLIC-003, option C): one price-less
+              // Offer per plan, each pointing at the pricing page. A single
+              // USD 0 Offer could not describe the free/paid range, and no
+              // paid price has a verified stored source for static output.
+              offers: [
+                {
+                  "@type": "Offer",
+                  name: "Free",
+                  url: offerUrl,
+                  description: freePlanOfferDescription(jsonLdLocale),
+                },
+                { "@type": "Offer", name: "Pro", url: offerUrl },
+                { "@type": "Offer", name: "Max", url: offerUrl },
+              ],
             },
           ],
         }}
