@@ -2081,6 +2081,7 @@ export const zhHant = {
         empty: "你還沒有設定檔。建立一個，讓助理有你自己的指令。",
         publishedStatus: "已發布 — 修訂 {revision}，知識檔案 {files} 個",
         draftStatus: "草稿 — 發布後才能開始對話",
+        manageAction: "管理",
         newTitle: "新建 AI 設定檔",
         editTitle: "編輯 AI 設定檔",
         identityHeading: "名稱與說明",

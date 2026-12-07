@@ -276,6 +276,18 @@ test("the generate prompt keeps later sources out of a period's own evidence", (
   assert.match(prompt, /State each source's date/);
 });
 
+test("the generate prompt makes a table hold what its heading says it holds", () => {
+  // A generated PDF headed an example shop's profit and loss, then showed
+  // orders, ticket size, days and monthly revenue with no cost or profit row.
+  // The model wrote both the heading and the table, so the fix is an
+  // instruction, not a post-hoc table check.
+  const prompt = plan().systemPrompt;
+  assert.match(prompt, /A table keeps what its heading says it holds/);
+  assert.match(prompt, /profit and loss needs the costs and the profit rows/);
+  assert.match(prompt, /name the table for what it actually holds/);
+  assert.match(prompt, /revenue example/);
+});
+
 test("the generate prompt keeps the file's own text in one language", () => {
   // A generated workbook title mixed Korean with an English assumption label.
   // The file is written by the model, so the fix is an instruction, not a

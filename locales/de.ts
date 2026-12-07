@@ -2097,6 +2097,7 @@ export const de = {
         empty: "Sie haben noch keine Assistenten. Legen Sie einen an, um ihm eigene Anweisungen zu geben.",
         publishedStatus: "Veröffentlicht — Revision {revision}, {files} Wissensdatei(en)",
         draftStatus: "Entwurf — vor dem ersten Gespräch veröffentlichen",
+        manageAction: "Verwalten",
         newTitle: "Neuer KI-Assistent",
         editTitle: "KI-Assistent bearbeiten",
         identityHeading: "Name und Beschreibung",

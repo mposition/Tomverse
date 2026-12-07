@@ -143,6 +143,27 @@ test("on a phone the effective date sits above the title, clear of the consent b
   assert.match(frame, /<div className="legal-meta">\s*\{date \? <span className="live"/);
 });
 
+test("on a phone the document tabs stay on one scrolling line and show the current tab", () => {
+  const phone = {};
+  root.walkAtRules("media", (at) => {
+    if (!/max-width:\s*640px/.test(at.params)) return;
+    at.walkRules((rule) => rule.walkDecls((decl) => { (phone[rule.selector] ??= {})[decl.prop] = decl.value; }));
+  });
+  // One line that scrolls sideways, instead of three wrapped rows above the title.
+  const strip = phone[".tv-page.tv-policy .pol-tabs"];
+  assert.equal(strip?.["flex-wrap"], "nowrap");
+  assert.equal(strip?.["overflow-x"], "auto");
+  const tab = phone[".tv-page.tv-policy .pol-tabs a"];
+  assert.equal(tab?.["flex-shrink"], "0");
+  assert.equal(tab?.["white-space"], "nowrap");
+  // The 44px touch height is kept.
+  assert.equal(tab?.["min-height"], "44px");
+  // The current tab is brought into view by moving the strip, never the page.
+  const chrome = source("components/marketing/v2/policy/PolicyChrome.tsx");
+  assert.match(chrome, /strip\.scrollLeft \+= activeBox\.left - stripBox\.left/);
+  assert.doesNotMatch(chrome, /scrollIntoView/);
+});
+
 test("only the contents list scrolls, so the support card under it is never clipped", () => {
   const pages = postcss.parse(source("components/marketing/v2/v2-pages.css"));
   const rule = (selector) => {

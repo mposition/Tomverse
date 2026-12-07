@@ -2,7 +2,14 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, Bot, Loader2, PackageOpen, Plus } from "lucide-react";
+import {
+    AlertTriangle,
+    Bot,
+    ChevronRight,
+    Loader2,
+    PackageOpen,
+    Plus,
+} from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
 import { useSearchParams } from "next/navigation";
 import { SettingsDetailNav } from "@/components/settings/SettingsDetailNav";
@@ -318,6 +325,23 @@ export function AssistantProfileListContent({
                                                       )
                                                     : t("assistantProfiles.draftStatus")}
                                             </span>
+                                        </span>
+                                        {/*
+                                          The whole row is the link; this is
+                                          only the cue that says so. Hidden
+                                          from assistive technology because
+                                          the row's own name already is the
+                                          destination.
+                                        */}
+                                        <span
+                                            aria-hidden="true"
+                                            data-testid={`assistant-profile-manage-${profile.id}`}
+                                            className="flex shrink-0 items-center gap-0.5 self-center text-sm font-semibold text-zinc-600 dark:text-zinc-400"
+                                        >
+                                            <span>
+                                                {t("assistantProfiles.manageAction")}
+                                            </span>
+                                            <ChevronRight className="h-4 w-4" />
                                         </span>
                                     </Link>
                                 </li>
