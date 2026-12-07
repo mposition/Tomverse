@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import type { Language } from "../../../../lib/language";
 import { desktopCodeEngineCopy } from "../../../../locales/desktopCodeEngine";
 import { desktopContextMenuCopy } from "../../../../locales/desktopContextMenu";
+import { classifyBrowserAddress } from "../browser-contract";
 import type { ForkTurnResult } from "../contract";
 import type { ContextMenuEvent } from "../context-menu-contract";
 import "./context-menu.css";
@@ -137,7 +138,8 @@ function menuItems(event: ContextMenuEvent, message: HTMLElement | null,
       key: "open-browser", label: event.browser ? copy.openIn.replace("{browser}", () => event.browser!) : copy.openDefault,
       run: async () => { if (!await window.desktop.openContextLink(token).catch(() => false)) say(copy.openFailed); },
     });
-    if (openInPane) items.push({ key: "open-pane", label: copy.openPane, run: () => openInPane(link) });
+    // The browser panel loads what its address bar would (a public name over http is not one of them).
+    if (openInPane && classifyBrowserAddress(link)) items.push({ key: "open-pane", label: copy.openPane, run: () => openInPane(link) });
     items.push({ key: "copy-link", label: copy.copyLink, run: () => copyText(link) });
   }
   const index = Number(message?.dataset.codeMessage);

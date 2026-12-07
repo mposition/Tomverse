@@ -10,11 +10,11 @@ export function defaultBrowserName() {
 /**
  * The one way a web page leaves Desktop's window for the system browser: the person right-clicked a link in Desktop's own window and
  * chose "Open in <browser>". The address is the one Chromium's hit test reported for that right-click, kept by the main process under
- * a one-time token; the renderer sends only the token. Anything but http and https is refused.
+ * a one-time token; the renderer sends only the token. Anything but http and https is refused. False when the system did not open it.
  */
-export function openLinkInSystemBrowser(url: string) {
+export async function openLinkInSystemBrowser(url: string) {
   const href = contextMenuLink(url);
   if (!href) return false;
-  void shell.openExternal(href).catch(() => undefined);
-  return true;
+  try { await shell.openExternal(href); return true; }
+  catch { return false; }
 }
