@@ -353,10 +353,27 @@ const workFolderKeys = new Set(["cwd", "workdir", "work_dir", "working_directory
 /** A request to read or search is allowed in Read only when it names where, and every place is inside the project. */
 const readKinds = new Set(["read", "search"]);
 
-// The CLIs name the same argument differently (Vibe `filePath`, Antigravity `CommandLine` and `Path`, Kimi `path`): keys are matched without case.
+// The CLIs name the same argument differently (Vibe `filePath`, Antigravity `CommandLine`, `Path`, `Target` and `Replacement`, Kimi `path`):
+// keys are matched without case.
 const commandNames = ["command", "commandline", "command_line", "cmd"];
-const afterNames = ["newtext", "new_text", "new_string", "newstring", "content", "contents"];
+const afterNames = ["newtext", "new_text", "new_string", "newstring", "content", "contents", "replacement"];
 const beforeNames = ["oldtext", "old_text", "old_string", "oldstring"];
+/**
+ * Antigravity's `edit_file` names the text it replaces `Target` and the new text `Replacement` (read from its saved calls
+ * 2026-12-07). Elsewhere `target` is a path (where a move goes), so it is the old text only next to a `Replacement`, and is then
+ * no path. Read as a path, the old text made every Antigravity edit a card in Allow all, and a long one a refusal.
+ */
+const replacesText = (raw: Json | undefined) => raw !== undefined && Object.keys(raw).some((key) => key.toLowerCase() === "replacement");
+const beforeNamesOf = (raw: Json | undefined) => replacesText(raw) ? [...beforeNames, "target"] : beforeNames;
+const withoutReplacedText = (raw: Json | undefined) =>
+  raw && replacesText(raw) ? Object.fromEntries(Object.entries(raw).filter(([key]) => key.toLowerCase() !== "target")) : raw;
+/**
+ * A path the agent reports from a file URI: on Windows Antigravity writes `file:///H:/a` as `/H:/a` next to `H:/a`. Resolved as
+ * written it is `H:\H:\a`, a place that cannot exist, so the same file counted twice in the changes and read as another file.
+ */
+export function acpPath(path: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" && /^\/[A-Za-z]:[\\/]/.test(path) ? path.slice(1) : path;
+}
 const pathNames = ["path", "filepath", "file_path", "absolute_path", "absolutepath", "file", "filename", "notebook_path"];
 
 function parsedInput(value: unknown): Json | undefined {
@@ -495,16 +512,17 @@ function factsOf(call: Json, tracked?: TrackedCall): Facts {
   const content = Array.isArray(call.content) ? call.content : [];
   if (locations.length > MAX_PLACES || content.length > MAX_PLACES) limited = true;
   for (const location of locations.slice(0, MAX_PLACES)) {
-    const path = isRecord(location) ? location.path : undefined;
-    if (typeof path === "string") { if (path.length > 4_096) limited = true; paths.push(path); places.push(path); }
+    const path = isRecord(location) && typeof location.path === "string" ? acpPath(location.path) : undefined;
+    if (path !== undefined) { if (path.length > 4_096) limited = true; paths.push(path); places.push(path); }
   }
   for (const entry of content.slice(0, MAX_PLACES)) {
     if (!isRecord(entry) || entry.type !== "diff" || typeof entry.path !== "string") continue;
     if (entry.path.length > 4_096) limited = true;
-    paths.push(entry.path);
-    diffs.push({ path: entry.path, oldText: typeof entry.oldText === "string" ? entry.oldText : null, newText: typeof entry.newText === "string" ? entry.newText : "" });
+    const path = acpPath(entry.path);
+    paths.push(path);
+    diffs.push({ path, oldText: typeof entry.oldText === "string" ? entry.oldText : null, newText: typeof entry.newText === "string" ? entry.newText : "" });
   }
-  if (!collectPaths(raw, paths) || paths.length > MAX_PLACES) limited = true;
+  if (!collectPaths(withoutReplacedText(raw), paths) || paths.length > MAX_PLACES) limited = true;
   const kind = text(call.kind, 40);
   const title = text(call.title, 300);
   const command = commandOf(raw);
@@ -540,10 +558,17 @@ function diffMatchesRaw(diffs: readonly Diff[], raw: Json | undefined, cwd: stri
   }
   // Every text field, under each of its names, must be the diff's own text.
   const after = allFields(raw, afterNames);
-  const before = allFields(raw, beforeNames);
-  if (after.length > 0 && (diffs.length !== 1 || after.some((value) => value !== diffs[0]!.newText))) return false;
-  if (before.length > 0 && (diffs.length !== 1 || before.some((value) => value !== diffs[0]!.oldText))) return false;
-  return true;
+  const before = allFields(raw, beforeNamesOf(raw));
+  if (after.length === 0 && before.length === 0) return true;
+  if (diffs.length !== 1) return false;
+  const [diff] = diffs as [Diff];
+  if (after.every((value) => value === diff.newText) && before.every((value) => value === diff.oldText)) return true;
+  // A diff of the whole file is the same edit as a replacement when the replaced text is in the old file once and replacing it
+  // there gives the new file.
+  const [old, replacement] = [new Set(before), new Set(after)].map((values) => values.size === 1 ? [...values][0] : undefined);
+  if (typeof old !== "string" || old === "" || typeof replacement !== "string" || typeof diff.oldText !== "string") return false;
+  const pieces = diff.oldText.split(old);
+  return pieces.length === 2 && pieces.join(replacement) === diff.newText;
 }
 
 /** Whether two lists of diffs are the same edits: the same files (where they really are) with the same old and new text. */
@@ -596,7 +621,7 @@ function aliasGroups(raw: Json | undefined, groups: ReadonlySet<Group>): { ok: b
   if (groups.has("command")) for (const key of keysOf(commandNames)) consumed.add(key);
   const path = group("path", pathNames);
   const after = group("after", afterNames);
-  const before = group("before", beforeNames);
+  const before = group("before", beforeNamesOf(raw));
   const lists = groups.has("path") ? keysOf(listNames) : [];
   if (lists.length > 0) {
     const entries = lists.flatMap((key) => (Array.isArray(raw[key]) ? raw[key] as unknown[] : [raw[key]]));
@@ -933,11 +958,12 @@ export function createAcpClient(options: AcpClientOptions) {
     const output: string[] = [];
     for (const entry of Array.isArray(update.content) ? update.content.slice(0, 64) : []) {
       if (!isRecord(entry)) continue;
-      if (entry.type === "diff" && typeof entry.path === "string") addFile(entry.path, entry.oldText === null || entry.oldText === undefined);
+      if (entry.type === "diff" && typeof entry.path === "string") addFile(acpPath(entry.path), entry.oldText === null || entry.oldText === undefined);
       else if (entry.type === "content" && isRecord(entry.content) && typeof entry.content.text === "string") output.push(entry.content.text);
     }
     if (fileKinds[kind] || kind === "delete") for (const location of Array.isArray(update.locations) ? update.locations.slice(0, 64) : []) {
-      addFile(isRecord(location) ? text(location.path, 2_048) : undefined, false);
+      const path = isRecord(location) ? text(location.path, 2_048) : undefined;
+      addFile(path === undefined ? undefined : acpPath(path), false);
     }
     const command = known?.command ?? commandOf(raw) ?? (kind === "execute" ? title : undefined);
     const readPath = kind === "read" ? text(raw?.path, 2048) ?? text(raw?.file_path, 2048) ?? known?.readPath : undefined;
