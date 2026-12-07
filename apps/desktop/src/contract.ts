@@ -362,6 +362,8 @@ export type Task = {
   /** Why the last turn of a live CLI task failed, cleaned; saved with the task so it reopens with the reason, not an empty page. */
   failureDetail?: string;
   failureNotice?: "cliEndedWithoutAnswer";
+  /** Why Desktop stopped the turn itself (not the person), kept with a stopped task so it reopens with the reason. */
+  stopNotice?: "cliRepeatedRequest";
   liveCliSelection?: string;
   pendingNativeApproval?: { callId: string; turnId: string };
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };
