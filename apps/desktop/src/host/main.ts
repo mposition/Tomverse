@@ -651,12 +651,21 @@ async function openTaskWorktree(lane: { key: string; isolated: boolean; project:
   }
 }
 
+/** Moved tasks whose turn has ended, in order; one starts whenever no open task is running (another open task waits its turn out). */
+const waitingWorktreeStarts: Array<{ moved: { source: ProjectRoot; worktree: ManagedWorktree; prompt: string }; from: Task }> = [];
+
+function startWaitingWorktreeTask() {
+  if (state.busy || preparingNewCli) return;
+  const next = waitingWorktreeStarts.shift();
+  if (next) void startWorktreeContinuation(next.moved, next.from);
+}
+
 /** The moved task starts in its worktree on the CLI and model the earlier task used; if it cannot, the earlier task says so. */
 async function startWorktreeContinuation(moved: { source: ProjectRoot; worktree: ManagedWorktree; prompt: string }, from: Task) {
   try {
     // The open project itself (a run's copy of it is not), and only while it is still the one the worktree was made from.
     const source = projectRoot;
-    if (!from.liveCliSelection || !source || !same(source.path, moved.source.path) || source.identity !== moved.source.identity || state.busy) {
+    if (!from.liveCliSelection || !source || !same(source.path, moved.source.path) || source.identity !== moved.source.identity) {
       throw new ProviderCliStartError("cliStartUnavailable");
     }
     await startProviderCliTask(source, { prompt: moved.prompt, model: from.liveCliSelection, mode: from.readOnly ? "ask" : "agent", saveHistory: true },
@@ -5505,7 +5514,9 @@ const parallel = createParallelHost({
     }
     const moved = worktreeContinuations.get(key);
     worktreeContinuations.delete(key);
-    if (moved && task && !live?.owner.aborted) setImmediate(() => void startWorktreeContinuation(moved, task));
+    if (moved && task && !live?.owner.aborted) waitingWorktreeStarts.push({ moved, from: task });
+    // Every saved run may free the open task's place: a moved task waiting for it starts then.
+    if (waitingWorktreeStarts.length) setImmediate(startWaitingWorktreeTask);
     refreshHistory();
     lanePulls.saved(key, live?.owner.aborted ? null : task?.id ?? null, codeHistoryDisplayFile(live?.source ?? projectRoot));
     // The saved task's row may carry a pull request its run opened, not read yet.
