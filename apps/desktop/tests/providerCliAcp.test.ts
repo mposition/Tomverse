@@ -472,8 +472,9 @@ test("Antigravity's edit_file Target and Replacement are the edit's old and new 
     // The shape Antigravity saved for the edit that was refused on 2026-12-07: a 5,266-character replacement of a whole test file.
     const replacement = target + "\n" + "test(\"more\", () => { /* case */ });\n".repeat(150);
     assert.ok(replacement.length > 4_000);
-    const edit = (plan: Parameters<typeof cliPermissionPlan>[1], rawInput: Record<string, unknown>, content?: unknown[]) =>
-      classifyAcpPermission({ sessionId: "s", options: bare, toolCall: { name: "edit_file", kind: "edit", rawInput, ...(content ? { content } : {}) } }, { cwd, plan: cliPermissionPlan("google", plan) });
+    const edit = (plan: Parameters<typeof cliPermissionPlan>[1], rawInput: Record<string, unknown>, content?: unknown[], provider: LiveAcpProvider = "google") =>
+      classifyAcpPermission({ sessionId: "s", options: bare, toolCall: { name: "edit_file", kind: "edit", rawInput, ...(content ? { content } : {}) } },
+        { cwd, plan: cliPermissionPlan(provider, plan), provider });
     const rawInput = { Path: file, Target: target, Replacement: replacement };
     assert.equal(edit("allow_all", rawInput).verdict, "allow");
     const asked = edit("ask", rawInput);
@@ -486,8 +487,20 @@ test("Antigravity's edit_file Target and Replacement are the edit's old and new 
     assert.equal(edit("ask", rawInput, [whole]).verdict, "ask");
     assert.equal(edit("ask", rawInput, [{ ...whole, newText: whole.newText + "// more" }]).verdict, "refuse");
     assert.equal(edit("ask", rawInput, [{ ...whole, oldText: whole.oldText + target }]).verdict, "refuse");
-    // Without a Replacement next to it, a Target is a path (where a move goes), and one outside the project is not allowed.
-    assert.notEqual(edit("allow_all", { Path: file, Target: join(cwd, "..", "moved.ts") }).verdict, "allow");
+    // Only Antigravity's exact shape reads Target as text. Anywhere else a Target is a path (where a move goes), and one outside
+    // the project is not allowed without the person: from another CLI, with another argument, or without a Replacement.
+    const outside = join(cwd, "..", "moved.ts");
+    for (const [rawInput, provider] of [
+      [{ Path: file, Target: outside, Replacement: "x" }, "qwen"],
+      [{ Path: file, Target: outside, Replacement: "x" }, undefined],
+      [{ Path: file, Target: outside, Replacement: "x", Overwrite: true }, "google"],
+      [{ path: file, target: outside, replacement: "x" }, "google"],
+      [{ Path: file, Target: outside }, "google"],
+    ] as const) {
+      const other = classifyAcpPermission({ sessionId: "s", options: bare, toolCall: { kind: "edit", rawInput } },
+        { cwd, plan: cliPermissionPlan(provider ?? "google", "allow_all"), ...(provider ? { provider } : {}) });
+      assert.notEqual(other.verdict, "allow", JSON.stringify([rawInput, provider]));
+    }
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 

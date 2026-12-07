@@ -356,17 +356,20 @@ const readKinds = new Set(["read", "search"]);
 // The CLIs name the same argument differently (Vibe `filePath`, Antigravity `CommandLine`, `Path`, `Target` and `Replacement`, Kimi `path`):
 // keys are matched without case.
 const commandNames = ["command", "commandline", "command_line", "cmd"];
-const afterNames = ["newtext", "new_text", "new_string", "newstring", "content", "contents", "replacement"];
+const afterNames = ["newtext", "new_text", "new_string", "newstring", "content", "contents"];
 const beforeNames = ["oldtext", "old_text", "old_string", "oldstring"];
 /**
  * Antigravity's `edit_file` names the text it replaces `Target` and the new text `Replacement` (read from its saved calls
- * 2026-12-07). Elsewhere `target` is a path (where a move goes), so it is the old text only next to a `Replacement`, and is then
- * no path. Read as a path, the old text made every Antigravity edit a card in Allow all, and a long one a refusal.
+ * 2026-12-07). Read as a path and an extra argument, the old text made every Antigravity edit a card in Allow all, and a long one
+ * a refusal. Elsewhere `target` is a path (where a move goes), so the two are read as texts only from Antigravity and only in
+ * that exact shape (`Path`, `Target`, `Replacement`, all strings); `Target` is then no path.
  */
-const replacesText = (raw: Json | undefined) => raw !== undefined && Object.keys(raw).some((key) => key.toLowerCase() === "replacement");
-const beforeNamesOf = (raw: Json | undefined) => replacesText(raw) ? [...beforeNames, "target"] : beforeNames;
-const withoutReplacedText = (raw: Json | undefined) =>
-  raw && replacesText(raw) ? Object.fromEntries(Object.entries(raw).filter(([key]) => key.toLowerCase() !== "target")) : raw;
+const antigravityEdit = (raw: Json | undefined, provider: LiveAcpProvider | undefined): raw is Json =>
+  provider === "google" && raw !== undefined && Object.keys(raw).sort().join() === "Path,Replacement,Target" &&
+  typeof raw.Path === "string" && typeof raw.Target === "string" && typeof raw.Replacement === "string";
+type TextNames = { after: readonly string[]; before: readonly string[] };
+const textNamesOf = (raw: Json | undefined, provider: LiveAcpProvider | undefined): TextNames =>
+  antigravityEdit(raw, provider) ? { after: [...afterNames, "replacement"], before: [...beforeNames, "target"] } : { after: afterNames, before: beforeNames };
 /**
  * A path the agent reports from a file URI: on Windows Antigravity writes `file:///H:/a` as `/H:/a` next to `H:/a`. Resolved as
  * written it is `H:\H:\a`, a place that cannot exist, so the same file counted twice in the changes and read as another file.
@@ -491,7 +494,7 @@ function streamedInput(tracked: TrackedCall | undefined): Json | undefined {
 type Facts = { kind?: string; title?: string; raw?: Json; paths: string[]; locations: string[]; diffs: Diff[]; command?: string; commandValues: string[]; named: boolean; limited: boolean };
 
 /** What one description of a tool call (the request's own, or the tracked one) says. `limited`: it holds more than is looked at in part. */
-function factsOf(call: Json, tracked?: TrackedCall): Facts {
+function factsOf(call: Json, tracked?: TrackedCall, provider?: LiveAcpProvider): Facts {
   const paths: string[] = [];
   const places: string[] = [];
   const diffs: Diff[] = [];
@@ -522,7 +525,8 @@ function factsOf(call: Json, tracked?: TrackedCall): Facts {
     paths.push(path);
     diffs.push({ path, oldText: typeof entry.oldText === "string" ? entry.oldText : null, newText: typeof entry.newText === "string" ? entry.newText : "" });
   }
-  if (!collectPaths(withoutReplacedText(raw), paths) || paths.length > MAX_PLACES) limited = true;
+  const pathSource = antigravityEdit(raw, provider) ? { Path: raw.Path } : raw;
+  if (!collectPaths(pathSource, paths) || paths.length > MAX_PLACES) limited = true;
   const kind = text(call.kind, 40);
   const title = text(call.title, 300);
   const command = commandOf(raw);
@@ -546,7 +550,7 @@ function primaryPaths(raw: Json): string[] | null {
  * text. A diff with nothing to correspond to in the arguments, or arguments that name another file or other text, are not the
  * same edit, and the request is refused rather than shown as only the diff.
  */
-function diffMatchesRaw(diffs: readonly Diff[], raw: Json | undefined, cwd: string): boolean {
+function diffMatchesRaw(diffs: readonly Diff[], raw: Json | undefined, cwd: string, names: TextNames): boolean {
   if (!raw || diffs.length === 0) return true;
   const where = (path: string) => realPathOf(path, cwd) ?? resolve(cwd, path);
   const fromDiffs = new Set(diffs.map(({ path }) => fold(where(path))));
@@ -557,8 +561,8 @@ function diffMatchesRaw(diffs: readonly Diff[], raw: Json | undefined, cwd: stri
     if (fromRaw.size !== fromDiffs.size || [...fromRaw].some((path) => !fromDiffs.has(path))) return false;
   }
   // Every text field, under each of its names, must be the diff's own text.
-  const after = allFields(raw, afterNames);
-  const before = allFields(raw, beforeNamesOf(raw));
+  const after = allFields(raw, names.after);
+  const before = allFields(raw, names.before);
   if (after.length === 0 && before.length === 0) return true;
   if (diffs.length !== 1) return false;
   const [diff] = diffs as [Diff];
@@ -604,7 +608,7 @@ type Group = "command" | "path" | "after" | "before";
  * card does not show among them, stays on the card as it is. A list of files (`paths`) next to a file must hold just that file (and
  * is then folded into it); on its own it stays on the card.
  */
-function aliasGroups(raw: Json | undefined, groups: ReadonlySet<Group>): { ok: boolean; path?: string; after?: string; before?: string; consumed: Set<string> } {
+function aliasGroups(raw: Json | undefined, groups: ReadonlySet<Group>, names: TextNames): { ok: boolean; path?: string; after?: string; before?: string; consumed: Set<string> } {
   const consumed = new Set<string>();
   if (!raw) return { ok: true, consumed };
   let ok = true;
@@ -620,8 +624,8 @@ function aliasGroups(raw: Json | undefined, groups: ReadonlySet<Group>): { ok: b
   };
   if (groups.has("command")) for (const key of keysOf(commandNames)) consumed.add(key);
   const path = group("path", pathNames);
-  const after = group("after", afterNames);
-  const before = group("before", beforeNamesOf(raw));
+  const after = group("after", names.after);
+  const before = group("before", names.before);
   const lists = groups.has("path") ? keysOf(listNames) : [];
   if (lists.length > 0) {
     const entries = lists.flatMap((key) => (Array.isArray(raw[key]) ? raw[key] as unknown[] : [raw[key]]));
@@ -665,16 +669,16 @@ function optionFor(options: Json[], kind: "allow_once" | "reject_once") {
  *   without the person, Allow all included.
  * "Allow always" is never chosen: only `allow_once` is ever selected.
  */
-export function classifyAcpPermission(params: unknown, context: { cwd: string; plan: CliPermissionPlan; tracked?: TrackedCall }): AcpPermission {
+export function classifyAcpPermission(params: unknown, context: { cwd: string; plan: CliPermissionPlan; tracked?: TrackedCall; provider?: LiveAcpProvider }): AcpPermission {
   const body = isRecord(params) ? params : {};
   const call = isRecord(body.toolCall) ? body.toolCall : {};
   const options = Array.isArray(body.options) ? body.options.filter(isRecord) : [];
   const allowOption = optionFor(options, "allow_once");
   const rejectOption = optionFor(options, "reject_once");
   const id = text(call.toolCallId, 200) ?? "unknown";
-  const own = factsOf(call);
+  const own = factsOf(call, undefined, context.provider);
   const earlier = context.tracked ? factsOf({ kind: context.tracked.kind, title: context.tracked.title, rawInput: context.tracked.rawInput, locations: context.tracked.locations,
-    content: context.tracked.diffs }, context.tracked) : undefined;
+    content: context.tracked.diffs }, context.tracked, context.provider) : undefined;
   const kind = own.kind ?? earlier?.kind ?? "other";
   const title = own.title ?? earlier?.title;
   const raw = own.raw ?? earlier?.raw;
@@ -698,13 +702,14 @@ export function classifyAcpPermission(params: unknown, context: { cwd: string; p
   // The card reads the groups it shows: a command card the command, a Write or Edit card the file and the texts. Any other field of the
   // arguments, a group the card does not show among them, stays on it under its own name (and a group not shown is not checked: it is seen as it is).
   const groups = new Set<Group>(kind === "execute" ? ["command"] : kind === "edit" ? ["path", "after", "before"] : []);
-  const aliases = aliasGroups(raw, groups);
+  const names = textNamesOf(raw, context.provider);
+  const aliases = aliasGroups(raw, groups, names);
   // The places an edit card shows are its diffs' files, or the file of its arguments. A location of the request that is anywhere else
   // (a file outside the project) is a place the card does not show, so the request is refused rather than shown without it.
   const showsEdit = kind === "edit" && (diffs.length > 0 || (aliases.path !== undefined && aliases.after !== undefined));
   const shown = new Set((diffs.length > 0 ? diffs.map((diff) => diff.path) : aliases.path !== undefined ? [aliases.path] : []).map((path) => fold(realPathOf(path, context.cwd) ?? "")));
   const strayLocation = showsEdit && locations.some((path) => { const real = realPathOf(path, context.cwd); return real === null || !shown.has(fold(real)); });
-  const limited = own.limited || earlier?.limited === true || !sameAction || !aliases.ok || strayLocation || !diffMatchesRaw(diffs, raw, context.cwd);
+  const limited = own.limited || earlier?.limited === true || !sameAction || !aliases.ok || strayLocation || !diffMatchesRaw(diffs, raw, context.cwd, names);
 
   // The card, from the arguments the CLI will run with; the title is a description and is never taken for them.
   // The arguments the card does not show in its own fields go under one key of their own, so none can stand in for a card field
@@ -1015,7 +1020,7 @@ export function createAcpClient(options: AcpClientOptions) {
     const signal = AbortSignal.any([options.signal, controller.signal]);
     approvals = approvals.then(async () => {
       const asked = isRecord(params) && isRecord(params.toolCall) ? text(params.toolCall.toolCallId, 200) : undefined;
-      const decision = classifyAcpPermission(params, { cwd: options.cwd, plan: options.plan, ...(asked && calls.has(asked) ? { tracked: calls.get(asked) } : {}) });
+      const decision = classifyAcpPermission(params, { cwd: options.cwd, plan: options.plan, provider: options.provider, ...(asked && calls.has(asked) ? { tracked: calls.get(asked) } : {}) });
       let allowed = decision.verdict === "allow";
       if (!finished && !signal.aborted && (decision.verdict === "ask" || decision.verdict === "refuse") && options.approve && options.plan.approvals === "card") {
         try { allowed = (await options.approve(decision.approval, signal)) && decision.verdict === "ask" && !!decision.allowOption; } catch { allowed = false; }
