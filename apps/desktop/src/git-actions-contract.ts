@@ -64,6 +64,10 @@ export const agentGitAction = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("branch"), name: gitBranchName, base: gitBranchName, remote: gitRemoteName.optional(),
     commits: z.array(gitCommitId).min(1).max(50) }).strict(),
   z.object({ kind: z.literal("publish"), ...gitPublishInput.shape }).strict(),
+  // The folder holds other work: Desktop makes a new worktree from the fetched base with only these commits replayed (none: the base
+  // alone) and starts a new Code task there with this brief once the turn ends. Nothing in the folder changes.
+  z.object({ kind: z.literal("worktree"), base: gitBranchName, remote: gitRemoteName.optional(),
+    commits: z.array(gitCommitId).max(50), prompt: z.string().trim().min(1).max(4000) }).strict(),
 ]);
 export type AgentGitAction = z.infer<typeof agentGitAction>;
 
@@ -149,6 +153,8 @@ export type AgentGitResult =
   | { status: "committed"; sha: string }
   | { status: "published"; remote: string; branch: string; sha: string; pullRequest?: PullRequestOutcome; review?: AgentReviewNote }
   | { status: "branched"; branch: string; base: string; sha: string; replayed: number; skipped: number }
+  /** A new worktree starts at `sha` (the base at `baseHead` with the commits replayed); `path` once it exists, its task starts after this turn. */
+  | { status: "worktree"; base: string; baseHead: string; sha: string; replayed: number; skipped: number; path?: string }
   | { status: "denied" | "disabled" | "error"; code?: GitErrorCode; review?: AgentReviewNote };
 
 /** What the approval window shows. It is built by the main process from the repository, never from renderer text. */
