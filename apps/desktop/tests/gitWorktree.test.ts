@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realp
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreeRoot } from "../src/host/git-worktree";
+import { createManagedWorktree, discardUnstartedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreeRoot } from "../src/host/git-worktree";
 import { assertProjectRoot, bindProjectRoot } from "../src/host/project-root";
 
 const git = (root: string, ...args: string[]) => execFileSync("git",
@@ -146,6 +146,17 @@ test("a task that moves on from a folder holding other work gets a worktree at t
   const refusedId = randomUUID();
   await assert.rejects(createManagedWorktree(source, repo, home, refusedId, base, { start: unrelated }));
   assert.equal(git(root, "branch", "--list", worktreeBranch(refusedId)), "");
+
+  // The run that asked was stopped while the worktree was made: an unchanged one goes again, one with a change stays.
+  const stoppedId = randomUUID();
+  const stopped = await createManagedWorktree(source, repo, home, stoppedId, base, { start });
+  await discardUnstartedWorktree(repo, home, stopped, start);
+  assert.equal(existsSync(join(home, stoppedId)), false);
+  assert.equal(git(root, "branch", "--list", worktreeBranch(stoppedId)), "");
+  writeFileSync(join(moved.project.path, "task.txt"), "edited");
+  await discardUnstartedWorktree(repo, home, moved, start);
+  assert.equal(readFileSync(join(moved.project.path, "task.txt"), "utf8"), "edited");
+  assert.ok(readManagedWorktree(home, moved.project.path));
 });
 
 test("a worktree folder that the system redirects (packaged Desktop) is used under its final path", { skip: !gitAvailable }, async (t) => {

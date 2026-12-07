@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -226,7 +226,22 @@ async function discardUnstartedCheckout(repo: GitProject, slot: string, branch: 
   await git(repo, [...hooks, "worktree", "remove", "--", checkout]);
   const upstream = base.ref.startsWith("refs/heads/")
     ? ["-c", "branch." + branch + ".remote=.", "-c", "branch." + branch + ".merge=" + base.ref] : [];
-  await git(repo, [...hooks, ...upstream, "branch", "-d", "--", branch]);
+  // A start Desktop built on the base (replayed copies of a task's commits, whose originals stay where they are) is in no branch yet:
+  // the branch at it goes too, as the clean, unchanged checkout above was confirmed.
+  await git(repo, [...hooks, ...upstream, "branch", start === base.commit ? "-d" : "-D", "--", branch]);
+}
+
+/**
+ * Takes away a worktree Desktop made for a task that then did not start (the run that asked was stopped meanwhile), only while its
+ * checkout is exactly as made: Git keeps a checkout with any change, and its marker, so nothing in it is lost.
+ */
+export async function discardUnstartedWorktree(repo: GitProject, home: string, worktree: ManagedWorktree, start: string) {
+  const [id] = relative(home, worktree.info.path).split(sep);
+  if (!id || !z.uuid().safeParse(id).success) return;
+  const slot = join(home, id);
+  await discardUnstartedCheckout(repo, slot, worktree.info.branch, worktree.info.base, start);
+  try { lstatSync(join(slot, "checkout")); return; } catch { /* the checkout is gone: its marker and slot go too */ }
+  try { unlinkSync(join(slot, "worktree.json")); rmdirSync(slot); } catch { /* an unexpected file stays where it is */ }
 }
 
 export async function createManagedWorktree(source: ProjectRoot, repo: GitProject, home: string, id: string, base: CodeWorktreeBase,

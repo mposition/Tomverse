@@ -154,7 +154,7 @@ import { browserToolsFor, browserWebFor, createBrowserAgentSwitch } from "./code
 import { permissionForLane } from "./task-lanes";
 import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
 import { launchScheduledRun } from "./schedule-launch";
-import { createManagedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
+import { createManagedWorktree, discardUnstartedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
   WorktreeConfigError, worktreeRoot, type GitProject, type ManagedWorktree } from "./git-worktree";
 import { configureUpdates } from "./updates";
 import { mentionsGithub, type DesktopGithubSignIn } from "./provider-cli-github";
@@ -634,16 +634,24 @@ const worktreeContinuations = new Map<string, { source: ProjectRoot; worktree: M
  * start commit (the fetched base with the task's commits replayed, git-actions worktreeHead); the worktree is made here, under the
  * project's CLI worktrees, and nothing in the folder changes.
  */
-async function openTaskWorktree(lane: { key: string; isolated: boolean; project: ProjectRoot }, value: unknown,
+async function openTaskWorktree(lane: { key: string; isolated: boolean; project: ProjectRoot; active?: () => boolean }, value: unknown,
     reply: Extract<AgentGitResult, { status: "worktree" }>): Promise<AgentGitResult> {
   const action = agentGitAction.safeParse(value);
   if (!action.success || action.data.kind !== "worktree" || lane.isolated) return { status: "error", code: "managed-worktree" };
+  const running = () => lane.active?.() ?? true;
   try {
     assertProjectRoot(lane.project);
     const git = await readGitProject(lane.project);
     if (!git || git === "unavailable") return { status: "error", code: "no-git" };
-    const worktree = await createManagedWorktree(lane.project, git, liveCliWorktreeHome(lane.project), randomUUID(),
+    if (!running()) return { status: "denied" };
+    const home = liveCliWorktreeHome(lane.project);
+    const worktree = await createManagedWorktree(lane.project, git, home, randomUUID(),
       { ref: "refs/heads/" + reply.base, commit: reply.baseHead }, { start: reply.sha });
+    // Stopped while the worktree was made: no task is to start there, so the unchanged worktree goes again.
+    if (!running()) {
+      await discardUnstartedWorktree(git, home, worktree, reply.sha).catch(() => {});
+      return { status: "denied" };
+    }
     worktreeContinuations.set(lane.key, { source: lane.project, worktree, prompt: action.data.prompt });
     return { ...reply, path: worktree.info.path };
   } catch {
@@ -651,17 +659,19 @@ async function openTaskWorktree(lane: { key: string; isolated: boolean; project:
   }
 }
 
-/** Moved tasks whose turn has ended, in order; one starts whenever no open task is running (another open task waits its turn out). */
-const waitingWorktreeStarts: Array<{ moved: { source: ProjectRoot; worktree: ManagedWorktree; prompt: string }; from: Task }> = [];
-
-function startWaitingWorktreeTask() {
-  if (state.busy || preparingNewCli) return;
-  const next = waitingWorktreeStarts.shift();
-  if (next) void startWorktreeContinuation(next.moved, next.from);
+/** The earlier task says its worktree task did not start, in the open view and in its saved history. */
+function noteWorktreeNotStarted(task: Task, history?: { home: string; mode: Parameters<typeof saveNativeHistory>[2] }) {
+  task.entries.push(desktopCodeNotice("worktreeTaskNotStarted"));
+  if (history && task.id) { try { saveNativeHistory(history.home, task, history.mode); } catch { /* the open view still says it */ } }
+  if (state.task?.id === task.id) { state.task = { ...state.task, entries: [...task.entries] }; broadcast(); }
 }
 
-/** The moved task starts in its worktree on the CLI and model the earlier task used; if it cannot, the earlier task says so. */
-async function startWorktreeContinuation(moved: { source: ProjectRoot; worktree: ManagedWorktree; prompt: string }, from: Task) {
+/**
+ * The moved task starts in its worktree on the CLI and model the earlier task used. It starts only from the open task's turn, right
+ * after that turn is saved, so it never takes the view from another task; if it cannot start, the earlier task says so.
+ */
+async function startWorktreeContinuation(moved: { source: ProjectRoot; worktree: ManagedWorktree; prompt: string }, from: Task,
+    history?: { home: string; mode: Parameters<typeof saveNativeHistory>[2] }) {
   try {
     // The open project itself (a run's copy of it is not), and only while it is still the one the worktree was made from.
     const source = projectRoot;
@@ -671,10 +681,7 @@ async function startWorktreeContinuation(moved: { source: ProjectRoot; worktree:
     await startProviderCliTask(source, { prompt: moved.prompt, model: from.liveCliSelection, mode: from.readOnly ? "ask" : "agent", saveHistory: true },
       "provider_cli", [], new Set(), undefined, undefined, moved.worktree);
   } catch {
-    if (state.task?.id === from.id) {
-      state.task = { ...state.task, entries: [...state.task.entries, desktopCodeNotice("worktreeTaskNotStarted")] };
-      broadcast();
-    }
+    noteWorktreeNotStarted(from, history);
   }
 }
 
@@ -5486,6 +5493,12 @@ const parallel = createParallelHost({
   stopForeground: stop,
   taskSaved: (task, key, review) => {
     const live = interactiveCodeRuns.get(key);
+    // A worktree task starts only from the open task's turn that ended on its own (not stopped, not signed out); any other turn that
+    // made one says, in the history saved now, that its task did not start.
+    const moved = worktreeContinuations.get(key);
+    worktreeContinuations.delete(key);
+    const startMoved = !!moved && !!task && key === openCodeRunKey && task.status !== "stopped" && !live?.owner.aborted;
+    if (moved && task && !startMoved) task.entries.push(desktopCodeNotice("worktreeTaskNotStarted"));
     if (live) {
       if (task && live.apiEvidence) task = { ...task, ...live.apiEvidence };
       interactiveCodeRuns.delete(key);
@@ -5512,11 +5525,11 @@ const parallel = createParallelHost({
         finishIndependentReview(task, review.candidate);
       }
     }
-    const moved = worktreeContinuations.get(key);
-    worktreeContinuations.delete(key);
-    if (moved && task && !live?.owner.aborted) waitingWorktreeStarts.push({ moved, from: task });
-    // Every saved run may free the open task's place: a moved task waiting for it starts then.
-    if (waitingWorktreeStarts.length) setImmediate(startWaitingWorktreeTask);
+    if (startMoved && moved && task) {
+      const from = task;
+      const history = live?.history;
+      setImmediate(() => void startWorktreeContinuation(moved, from, history));
+    }
     refreshHistory();
     lanePulls.saved(key, live?.owner.aborted ? null : task?.id ?? null, codeHistoryDisplayFile(live?.source ?? projectRoot));
     // The saved task's row may carry a pull request its run opened, not read yet.
