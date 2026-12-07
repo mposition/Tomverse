@@ -31,7 +31,9 @@ const source = {
 let visible = true;
 let reserved: Record<string, unknown>[] = [];
 let assistant: Record<string, unknown> | undefined;
-let replay: { id: string; targets: unknown[] } | null = null;
+type Replay = { id: string; targets: unknown[] };
+let replay: Replay | null = null;
+let raceReplay: Replay | null = null;
 
 mock.module(mod("lib/chatRouteSession.ts"), { namedExports: {
   resolveChatRouteSession: async () => ({ session: { user: { id: "owner" } } }),
@@ -64,6 +66,13 @@ mock.module(mod("lib/prisma.ts"), { namedExports: { prisma: {
 mock.module(mod("lib/imageGenerationService.ts"), { namedExports: {
   storedImageEditSource: (snapshot: { edit?: { attachmentId?: string } }) => snapshot.edit ?? null,
   requestImageGeneration: async (input: Record<string, unknown>) => {
+    if (raceReplay) {
+      replay = raceReplay;
+      return {
+        reused: true, conversationId: "conv", groupId: raceReplay.id,
+        targets: [{ modelId: (input.modelIds as string[])[0] }],
+      };
+    }
     reserved.push(input);
     if (typeof input.onReserved === "function") {
       await input.onReserved({ message: { create: async ({ data }: { data: Record<string, unknown> }) => {
@@ -153,6 +162,28 @@ test("a paid replay returns the earlier group only for the exact original prompt
       if (before !== undefined) process.env.IMAGE_RECRAFT_EDIT_ENABLED = before;
     }
   } finally {
+    replay = null;
+  }
+});
+
+
+test("a concurrent replay is checked again after the reservation returns an existing group", async () => {
+  const { GET, POST } = await load();
+  const { quotes } = await (await GET(new Request(url), params)).json();
+  const quote = quotes.find((option: { modelId: string }) => option.modelId === recraft.id);
+  raceReplay = { id: "race-winner-group", targets: [{ modelId: quote.modelId, generations: [{
+    id: "race-winner-attempt", prompt: "Keep this prompt", size: quote.size, quality: quote.quality,
+  }] }] };
+  reserved = [];
+  try {
+    const response = await POST(post(quote, "Keep this prompt"), params);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { groupId: "race-winner-group" });
+    replay = null;
+    assert.equal((await POST(post(quote, "Different prompt"), params)).status, 409);
+    assert.deepEqual(reserved, []);
+  } finally {
+    raceReplay = null;
     replay = null;
   }
 });
