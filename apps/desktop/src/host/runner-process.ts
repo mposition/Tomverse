@@ -30,6 +30,7 @@ import type { PickedPicture } from "./browser-pick-store";
 import { assertProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
 import { cliErrorText, cliRunWithoutAnswer, cliStderrSummary, declinedRequestLabel } from "./cli-run-outcome";
+import { createCliContinuationGuard } from "./cli-continuation-guard";
 import { apiCliDirectory, canResumeNativeQuota, matchesNativeContinuation, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, recordNativeRun, restoredNativeTask, retiredHistoryDirectory,
   saveNativeCheckpoint, stagedNativeDirectory } from "./native-history";
 import { matchesHistory } from "./history-scope";
@@ -1226,10 +1227,13 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       earlierChanges.push(...transcript.changes);
       transcript = createTranscript(clean, source);
     };
-    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.gitRejected || proposals.local || proposals.memorySearch || acpResults.length) && !control.abort.signal.aborted; pass++) {
+    // No fixed number of continuations: a turn ends when the CLI stops asking, the person stops it, or the CLI repeats a request.
+    const continuation = createCliContinuationGuard();
+    let repeatedRequest = false;
+    while (result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.gitRejected || proposals.local || proposals.memorySearch || acpResults.length) && !control.abort.signal.aborted) {
       const signal = control.abort.signal;
-      if (pass >= 6) {
-        leading.push({ role: "assistant", text: "This turn reached its approval limit. Review the completed steps before continuing." });
+      if (continuation.repeats({ proposals, acp: acpResults.map(({ request }) => request) }, earlierChanges.length + transcript.changes.length)) {
+        repeatedRequest = true;
         break;
       }
       const memoryQuery = proposals.memorySearch;
@@ -1379,11 +1383,14 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     transcript.clearStreaming();
     // A turn the CLI reports as finished with no answer is not a finished task (Antigravity ends its turn silently once a request is
     // declined): it fails with the reason, which the saved task keeps, instead of reopening as an empty completed task.
-    const withoutAnswer = result.status === "completed" && !control.abort.signal.aborted ? cliRunWithoutAnswer({ cli: liveCliNames[command.provider],
+    const withoutAnswer = result.status === "completed" && !repeatedRequest && !control.abort.signal.aborted ? cliRunWithoutAnswer({ cli: liveCliNames[command.provider],
       turn: [...leading.slice(turnStart + 1), ...transcript.entries], declined, exitCode: result.exitCode, stderr: result.stderr, clean }) : null;
-    task.status = withoutAnswer ? "failed" : result.status;
+    // A turn stopped on a repeated request is not finished: it reads as stopped, with the reason after the last step, so it can be continued.
+    task.status = withoutAnswer ? "failed" : repeatedRequest ? "stopped" : result.status;
     task.entries = [...leading, ...transcript.entries];
     task.changes = changes();
+    task.stopNotice = repeatedRequest ? "cliRepeatedRequest" : undefined;
+    if (repeatedRequest) task.entries.push(desktopCodeNotice("cliRepeatedRequest"));
     if (keptNotes.length) task.entries.push({ role: "event", text: clean(`Memory · ${keptNotes.join(" · ")}`) });
     if (result.notice) task.entries.push(desktopCodeNotice(result.notice));
     if (withoutAnswer) {
