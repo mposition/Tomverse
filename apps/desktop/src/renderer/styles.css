@@ -570,6 +570,10 @@ dialog.desktop-review-analysis::backdrop { background: transparent; }
 .code-thread > .entry + .entry--user, .code-thread > .entry--user + .entry { margin-block-start: 8px; }
 .code-thread .chat-message-markdown p { margin-block: 0; }
 .code-thread .chat-message-markdown p + p { margin-block-start: 4px; }
+/* The same copy button as a Chat or Review answer, at the answer's top right; the text keeps clear of it. */
+.code-answer { position: relative; }
+.code-answer > .chat-copy-text { inset-block-start: -3px; inset-inline-end: 0; }
+.code-answer > .chat-copy-text ~ :is(.answer-source, [data-handoff-content]) { padding-inline-end: 30px; }
 
 .code-task-list { container: code-task-list / inline-size; font-size: 13px; line-height: 20px; }
 .code-task-list > summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; }
