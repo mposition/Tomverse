@@ -110,6 +110,44 @@ test("managed Agent worktrees use the selected commit and validate the original 
   await assert.rejects(createManagedWorktree(source, repo, home, randomUUID(), repo.bases[0]!), /manually prepared worktree/);
 });
 
+test("a task that moves on from a folder holding other work gets a worktree at the commit Desktop built on the base", { skip: !gitAvailable }, async (t) => {
+  const temp = realpathSync(mkdtempSync(join(tmpdir(), "tomverse-git-moved-")));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const root = join(temp, "repo");
+  const home = join(temp, "managed");
+  mkdirSync(root);
+  git(root, "init", "-b", "main");
+  writeFileSync(join(root, "tracked.txt"), "base");
+  git(root, "add", ".");
+  git(root, "commit", "-m", "baseline");
+  const baseCommit = git(root, "rev-parse", "HEAD");
+  // The task's commit replayed on the base, on no branch (git-actions worktreeHead), and the folder's own uncommitted work.
+  writeFileSync(join(temp, "task.txt"), "task");
+  const blob = git(root, "hash-object", "-w", join(temp, "task.txt"));
+  const tree = execFileSync("git", ["mktree"], { cwd: root, input: `100644 blob ${blob}\ttask.txt\n` + git(root, "ls-tree", "HEAD") + "\n", encoding: "utf8" }).trim();
+  const start = git(root, "commit-tree", tree, "-p", baseCommit, "-m", "task");
+  writeFileSync(join(root, "tracked.txt"), "other work");
+  const source = bindProjectRoot(root);
+  const repo = await readGitProject(source);
+  assert.ok(repo && repo !== "unavailable");
+  const base = { ref: "refs/heads/main", commit: baseCommit };
+
+  const moved = await createManagedWorktree(source, repo, home, randomUUID(), base, { start });
+  assert.equal(git(moved.project.path, "rev-parse", "HEAD"), start);
+  assert.equal(readFileSync(join(moved.project.path, "task.txt"), "utf8"), "task");
+  assert.equal(readFileSync(join(moved.project.path, "tracked.txt"), "utf8"), "base");
+  // Its changes are read against the base, and the folder keeps its own work as it was.
+  assert.deepEqual(readManagedWorktree(home, moved.project.path)?.info.base, base);
+  assert.equal(readFileSync(join(root, "tracked.txt"), "utf8"), "other work");
+  assert.equal(git(root, "branch", "--show-current"), "main");
+
+  // A start that is not built on the base is refused, and nothing is left behind.
+  const unrelated = git(root, "commit-tree", tree, "-m", "unrelated");
+  const refusedId = randomUUID();
+  await assert.rejects(createManagedWorktree(source, repo, home, refusedId, base, { start: unrelated }));
+  assert.equal(git(root, "branch", "--list", worktreeBranch(refusedId)), "");
+});
+
 test("a worktree folder that the system redirects (packaged Desktop) is used under its final path", { skip: !gitAvailable }, async (t) => {
   const temp = realpathSync(mkdtempSync(join(tmpdir(), "tomverse-git-redirect-")));
   t.after(() => rmSync(temp, { recursive: true, force: true }));

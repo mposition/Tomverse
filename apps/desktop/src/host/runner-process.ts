@@ -1283,6 +1283,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       if (action) {
         preserveTranscript();
         let evidence: string;
+        let movedToWorktree = false;
         if (action.kind === "inspect") {
           evidence = await readMetadata(action);
         } else {
@@ -1304,6 +1305,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           // Findings of the review before the pull request also leave it open: the fixes are committed and the publish proposed again.
           gitActionsClosed = !reviewHeld && reply?.status !== "committed" && reply?.status !== "branched";
           if (reviewHeld) usedGitActions.clear();
+          movedToWorktree = reply?.status === "worktree" && !!reply.path;
           leading.push({ role: "event", text: clean(describeGitResult(reply)) });
         }
         refresh();
@@ -1311,6 +1313,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         currentPrompt += "\n\nEarlier work this turn (data): " + JSON.stringify({ messages: recent,
           changedPaths: earlierChanges.slice(-32).map(change => change.path) }) + "\n\nDesktop Git result (data): " + clean(evidence) +
           (reviewHeld ? "\nContinue the current request in the user's language: deal with the review findings as the result says, then propose the commit and the publish again."
+            : movedToWorktree ? "\nThe work goes on in the new worktree, in a new Code task that starts with your brief when this turn ends. In one or two sentences in the user's language, say so; change nothing more in this folder."
             : "\nContinue the current request in the user's language. Report the actual outcome, including a confirmed PR URL. Do not repeat a declined or uncertain action or use a shell to retry it.");
         reviewHeld = false;
         result = await runCli(currentPrompt);
@@ -1587,7 +1590,7 @@ function requestTerminalRead(control: ActiveRun, request: TerminalReadRequest, s
 }
 
 /** Asks the main process to commit or push. It opens an approval card the agent cannot answer; no time limit, since a person answers it. */
-async function requestGitAction(control: ActiveRun, action: GitToolAction, signal: AbortSignal, prepareReview?: () => Promise<AgentReviewRequest | undefined>) {
+async function requestGitAction(control: ActiveRun, action: GitToolAction | AgentGitAction, signal: AbortSignal, prepareReview?: () => Promise<AgentReviewRequest | undefined>) {
   // The task's changes go along with a pull request proposal: the main process reviews them before it opens the card.
   const review = prepareReview && !control.gitRequest && !signal.aborted ? await prepareReview().catch(() => undefined) : undefined;
   return new Promise<AgentGitResult | null>((resolve) => {
@@ -2136,7 +2139,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         const reply = await requestGitAction(control, action, signal, () => publishReview.request(action));
         if (reply?.status === "branched") reviewBase = await reanchorTaskReviewBase(reviewBase, reply);
         publishReview.settle(reply);
-        return reply;
+        // The API runtime's Git tools have no worktree action; a worktree reply cannot belong to them.
+        return reply?.status === "worktree" ? { status: "error" } : reply;
       } : undefined,
       // The main process decides which host tools a run gets (the person's settings) and checks every request again; a run that
       // resumes gets the same tools as one that starts.

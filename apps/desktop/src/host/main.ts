@@ -149,7 +149,7 @@ import { pluginsCommand } from "../plugins-contract";
 import { desktopPluginsCopy } from "../../../../locales/desktopPlugins";
 import { createPullLinker } from "./task-pull-links";
 import { createGitDrafter } from "./git-draft";
-import { gitCommand } from "../git-actions-contract";
+import { agentGitAction, gitCommand } from "../git-actions-contract";
 import { browserToolsFor, browserWebFor, createBrowserAgentSwitch } from "./code-browser-switch";
 import { permissionForLane } from "./task-lanes";
 import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
@@ -624,6 +624,49 @@ function liveCliWorktreeHome(source: ProjectRoot) {
   const base = DESKTOP_FIXTURE_ALLOWED && fixture ? dirname(app.getPath("userData")) : app.getPath("appData");
   const scope = createHash("sha256").update(JSON.stringify([browserSession?.accountId, source.path, source.identity])).digest("hex");
   return join(worktreeRoot(realpathSync.native(base)), "cli-" + scope.slice(0, 24));
+}
+
+/** A new worktree a CLI task asked for, by its run, waiting for that run's turn to end: then its own task starts there with the brief. */
+const worktreeContinuations = new Map<string, { source: ProjectRoot; worktree: ManagedWorktree; prompt: string }>();
+
+/**
+ * A CLI task whose folder holds other work goes on in a new worktree instead of asking the person to clean the folder up. Git built the
+ * start commit (the fetched base with the task's commits replayed, git-actions worktreeHead); the worktree is made here, under the
+ * project's CLI worktrees, and nothing in the folder changes.
+ */
+async function openTaskWorktree(lane: { key: string; isolated: boolean; project: ProjectRoot }, value: unknown,
+    reply: Extract<AgentGitResult, { status: "worktree" }>): Promise<AgentGitResult> {
+  const action = agentGitAction.safeParse(value);
+  if (!action.success || action.data.kind !== "worktree" || lane.isolated) return { status: "error", code: "managed-worktree" };
+  try {
+    assertProjectRoot(lane.project);
+    const git = await readGitProject(lane.project);
+    if (!git || git === "unavailable") return { status: "error", code: "no-git" };
+    const worktree = await createManagedWorktree(lane.project, git, liveCliWorktreeHome(lane.project), randomUUID(),
+      { ref: "refs/heads/" + reply.base, commit: reply.baseHead }, { start: reply.sha });
+    worktreeContinuations.set(lane.key, { source: lane.project, worktree, prompt: action.data.prompt });
+    return { ...reply, path: worktree.info.path };
+  } catch {
+    return { status: "error", code: "unavailable" };
+  }
+}
+
+/** The moved task starts in its worktree on the CLI and model the earlier task used; if it cannot, the earlier task says so. */
+async function startWorktreeContinuation(moved: { source: ProjectRoot; worktree: ManagedWorktree; prompt: string }, from: Task) {
+  try {
+    // The open project itself (a run's copy of it is not), and only while it is still the one the worktree was made from.
+    const source = projectRoot;
+    if (!from.liveCliSelection || !source || !same(source.path, moved.source.path) || source.identity !== moved.source.identity || state.busy) {
+      throw new ProviderCliStartError("cliStartUnavailable");
+    }
+    await startProviderCliTask(source, { prompt: moved.prompt, model: from.liveCliSelection, mode: from.readOnly ? "ask" : "agent", saveHistory: true },
+      "provider_cli", [], new Set(), undefined, undefined, moved.worktree);
+  } catch {
+    if (state.task?.id === from.id) {
+      state.task = { ...state.task, entries: [...state.task.entries, desktopCodeNotice("worktreeTaskNotStarted")] };
+      broadcast();
+    }
+  }
 }
 
 function liveCliWorktree(path: string, source = projectRoot) {
@@ -1746,7 +1789,9 @@ function cleanHistory(value: string) {
  * wider than the mode. No Tomverse connection, token or credit is part of it.
  */
 async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typeof startInput>, "prompt" | "model" | "mode" | "saveHistory" | "independentReview">,
-    executionMode: CodeExecutionMode | undefined, references: NonNullable<Task["references"]>, copiedPaths: ReadonlySet<string>, previous?: Task, recoverySeq?: number) {
+    executionMode: CodeExecutionMode | undefined, references: NonNullable<Task["references"]>, copiedPaths: ReadonlySet<string>, previous?: Task, recoverySeq?: number,
+    /** A worktree Desktop already made for this new task (a task that moved on from a folder holding other work, openTaskWorktree). */
+    preset?: ManagedWorktree) {
   const choice = liveCliChoiceForModel(draft.model);
   const provider = choice?.provider;
   const file = provider ? liveCliFile[provider] : undefined;
@@ -1809,7 +1854,10 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
     if (!resolved) throw new ProviderCliStartError("cliStartUnavailable");
     checkReady();
     const prepare = (project: ProjectRoot) => carryAttachmentCopies(new Workspace(source.path, [app.getPath("userData")]), project.path, [...copiedPaths], checkReady);
-    if (previous && !same(previous.root, source.path)) {
+    if (preset) {
+      if (previous || preset.info.unavailable || parallel.lanes.folderBusy(preset.project.path)) throw new ProviderCliStartError("cliStartUnavailable");
+      worktree = preset;
+    } else if (previous && !same(previous.root, source.path)) {
       worktree = liveCliWorktree(previous.root, source) ?? (apiRecord && readManagedWorktree(managedWorktreeHome({ ...apiRecord.scope, home: apiRecord.scope.ownerHome ?? apiRecord.scope.home }), previous.root));
       if (!worktree || worktree.info.unavailable) throw new ProviderCliStartError("cliStartHistoryUnavailable");
       if (parallel.lanes.folderBusy(worktree.project.path)) throw new ProviderCliStartError("cliStartHistoryUnavailable");
@@ -5455,6 +5503,9 @@ const parallel = createParallelHost({
         finishIndependentReview(task, review.candidate);
       }
     }
+    const moved = worktreeContinuations.get(key);
+    worktreeContinuations.delete(key);
+    if (moved && task && !live?.owner.aborted) setImmediate(() => void startWorktreeContinuation(moved, task));
     refreshHistory();
     lanePulls.saved(key, live?.owner.aborted ? null : task?.id ?? null, codeHistoryDisplayFile(live?.source ?? projectRoot));
     // The saved task's row may carry a pull request its run opened, not read yet.
@@ -5464,10 +5515,13 @@ const parallel = createParallelHost({
   pumpApprovals: () => setImmediate(pumpApprovals),
   newWindow,
   // A parallel API task has no interactive run record: its review is held to the signed-in session, like its end-of-run review.
-  gitAction: (lane, action, ask, review) => gateGitReview(review, interactiveCodeRuns.get(lane.key)?.owner ?? chatSession.signal, lane.active, (gate) => gitIntegration.withGate(gate, () => gitIntegration.agentFor(() => {
-    try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
-    catch { return null; }
-  }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active, (url) => lanePulls.add(lane.key, url)))),
+  gitAction: async (lane, action, ask, review) => {
+    const reply = await gateGitReview(review, interactiveCodeRuns.get(lane.key)?.owner ?? chatSession.signal, lane.active, (gate) => gitIntegration.withGate(gate, () => gitIntegration.agentFor(() => {
+      try { assertProjectRoot(lane.project); return { folder: lane.project.path, managed: lane.isolated }; }
+      catch { return null; }
+    }, ask, action, lane.canUseCliGit, lane.allowAll, lane.active, (url) => lanePulls.add(lane.key, url))));
+    return reply.status === "worktree" ? await openTaskWorktree(lane, action, reply) : reply;
+  },
   // The open provider CLI task's browser server; browserAgent.run() names that task as the live run, so another lane is refused there.
   browserAgent: async (_lane, event) => {
     let answer: BrowserAgentReply | null = null;

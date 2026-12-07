@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
-import { agentGitAction, gitBranchName, gitCommand, type GitApprovalView } from "../src/git-actions-contract";
-import { agentResult, commitChanges, gitReplays, createBranch, openGitContext, publishBranch, readGitStatus, rebuildBranch, type GitApprovals, type GitContext } from "../src/host/git-actions";
+import { agentGitAction, gitBranchName, gitCommand, type AgentGitResult, type GitApprovalView } from "../src/git-actions-contract";
+import { agentResult, commitChanges, gitReplays, createBranch, openGitContext, publishBranch, readGitStatus, rebuildBranch, worktreeHead, type GitApprovals, type GitContext } from "../src/host/git-actions";
 import { ApprovalLedger } from "../src/host/git-approval-ledger";
 import type { GhRunner } from "../src/host/github-cli";
 import { describeGitResult, gitPrGuidance, readCliGitProposal } from "../src/host/provider-cli-github";
@@ -516,6 +516,38 @@ test("An agent's branch is built from the freshly fetched base with only the nam
   assert.equal(remoteRefs(bare), before);
   assert.equal(git(work, "for-each-ref", "refs/tomverse/"), "");
   assert.match(describeGitResult(agentResult(built)), /^Git branch · task-only from main · [0-9a-f]{12} · 1 replayed$/);
+});
+
+test("A task that moves to a new worktree gets a start commit on the fetched base with only its commits, and the folder is left as it is", async () => {
+  const { work, bare, ctx, other, task, upstreamMain } = await staleBranchWithTask();
+  // The other work in the folder: an uncommitted change, and its commit under this task's.
+  writeFileSync(join(work, "a.txt"), "other work\n");
+  const head = git(work, "rev-parse", "HEAD");
+  const before = remoteRefs(bare);
+  assert.equal(agentGitAction.safeParse({ kind: "worktree", base: "main", commits: [task], prompt: "Finish the task there." }).success, true);
+  const moved = await worktreeHead(ctx, { base: "main", commits: [task] });
+  assert.equal(moved.status, "ok");
+  if (moved.status !== "ok") return;
+  assert.equal(moved.baseHead, upstreamMain);
+  assert.equal(git(work, "rev-parse", moved.sha + "^"), upstreamMain);
+  assert.equal(git(work, "log", "-1", "--format=%an|%B", moved.sha), "Task Author|Task change\n\nWhy it changed.");
+  assert.notEqual(spawnSync("git", ["merge-base", "--is-ancestor", other, moved.sha], { cwd: work }).status, 0);
+  // Nothing in the folder changed: its branch and commit, the other work's change; nothing pushed, no fetched ref left behind.
+  assert.equal(git(work, "branch", "--show-current"), "feature");
+  assert.equal(git(work, "rev-parse", "HEAD"), head);
+  assert.equal(readFileSync(join(work, "a.txt"), "utf8"), "other work\n");
+  assert.equal(remoteRefs(bare), before);
+  assert.equal(git(work, "for-each-ref", "refs/tomverse/"), "");
+  assert.equal(describeGitResult(agentResult(moved)), "Git worktree · not created");
+  assert.match(describeGitResult({ ...agentResult(moved), path: "/tasks/new" } as AgentGitResult),
+    /^Git worktree · \/tasks\/new from main · [0-9a-f]{12} · 1 replayed · a new Code task starts there/);
+  // No commits: the base alone. A commit already in the base builds nothing, and a managed worktree cannot move again.
+  const fresh = await worktreeHead(ctx, { base: "main", commits: [] });
+  assert.equal(fresh.status === "ok" && fresh.sha, upstreamMain);
+  git(work, "fetch", "-q", "origin", "main");
+  assert.deepEqual(await worktreeHead(ctx, { base: "main", commits: [git(work, "rev-parse", "origin/main")] }), { status: "error", code: "already-in-base" });
+  const managed = await repository({ managed: true });
+  assert.deepEqual(await worktreeHead(managed.ctx, { base: "main", commits: [] }), { status: "error", code: "managed-worktree" });
 });
 
 test("An agent's branch keeps the person's uncommitted changes like git switch, and a change the switch would overwrite builds nothing", async () => {
