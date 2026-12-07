@@ -11,6 +11,7 @@ import { antigravityFixtureExecution, claudeFixtureExecution, codexFixtureExecut
 import { codeCliContinuation, codeContinuation, type CodeCliContinuation, type CodeContinuation } from "../code-fallback";
 import type { CliFixtureInput } from "./cli-fixture-input";
 import { desktopCodeNotice } from "./desktop-notice";
+import { CLI_SUMMARY_LIMIT } from "./provider-cli-summary";
 
 const nativeId = z.string().regex(/^[\w.:-]{1,160}$/);
 type Provider = NativeFixtureProvider;
@@ -47,6 +48,7 @@ const checkpoint = z.object({
   references: references.optional(),
   liveCliSelection: z.string().min(1).max(240).optional(), liveCliModel: z.string().max(240).nullable().optional(),
   liveCliReadOnly: z.boolean().optional(), liveCliTests: z.array(cliTestResult).max(24).optional(),
+  cliSummary: z.string().max(CLI_SUMMARY_LIMIT).optional(),
   failureDetail: z.string().max(1_500).optional(), failureNotice: z.enum(["cliEndedWithoutAnswer"]).optional(),
   stopNotice: z.enum(["cliRepeatedRequest"]).optional(),
   plan: plan.optional(), nativeSession: assignment.optional(), effort: startInput.shape.effort.optional(),
@@ -139,7 +141,7 @@ export function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" 
     entries: recent.map((entry) => entry.role === "plan" ? entry : { ...entry, text: entry.text.slice(0, 24_000) }),
     references: task.references,
     liveCliSelection: task.liveCliSelection,
-    liveCliModel: task.liveCliModel, liveCliTests: task.liveCliTests,
+    liveCliModel: task.liveCliModel, liveCliTests: task.liveCliTests, cliSummary: task.cliSummary,
     ...(!starting && task.status === "failed" && task.failureDetail ? { failureDetail: task.failureDetail.slice(0, 1_500), failureNotice: task.failureNotice } : {}),
     ...(!starting && task.status === "stopped" && task.stopNotice ? { stopNotice: task.stopNotice } : {}),
     liveCliReadOnly: task.liveCli ? task.readOnly : undefined,
@@ -233,7 +235,7 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
     plan: plan && saved.mode === "plan" ? asProposedCodePlan(plan) : plan,
     references: saved.references,
     liveCliSelection: saved.liveCliSelection,
-    liveCliModel: saved.liveCliModel, liveCliTests: saved.liveCliTests, failureDetail: saved.failureDetail, failureNotice: saved.failureNotice, stopNotice: saved.stopNotice,
+    liveCliModel: saved.liveCliModel, liveCliTests: saved.liveCliTests, cliSummary: saved.cliSummary, failureDetail: saved.failureDetail, failureNotice: saved.failureNotice, stopNotice: saved.stopNotice,
     readOnly: saved.liveCliReadOnly ?? (saved.mode !== "agent"), savedLocally: true, execution: fixtureExecutions[saved.provider], quota: saved.quota,
     nativeSession: saved.nativeSession, nativeRuns: saved.nativeRuns, effort: saved.effort,
     continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },
