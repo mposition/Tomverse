@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Language } from "@/lib/language";
 import { LOCALIZED_SEO_PATHS, localizedPath } from "@/lib/seo";
 import type { PolicyDocument, PolicyPageCopy } from "./policyPageContent";
@@ -54,7 +54,16 @@ export function PolicyCrumb({ lang, copy, current }: { lang: Language; copy: Pol
 }
 
 export function PolicyTabs({ lang, copy, current }: { lang: Language; copy: PolicyPageCopy; current: PolicyDocument }) {
-  return <nav className="pol-tabs" aria-label={copy.tabsLabel}>
+  const nav = useRef<HTMLElement>(null);
+  // On a phone the tabs scroll sideways, so the current one may start off-screen (Refund is last).
+  // Centre it by moving the strip only, so the page itself never scrolls.
+  useEffect(() => {
+    const strip = nav.current;
+    const active = strip?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!strip || !active || strip.scrollWidth <= strip.clientWidth) return;
+    strip.scrollLeft = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+  }, [current]);
+  return <nav ref={nav} className="pol-tabs" aria-label={copy.tabsLabel}>
     {(Object.keys(DOCUMENT_PATHS) as PolicyDocument[]).map((document) => <Link key={document} href={documentHref(lang, document)}
       aria-current={document === current ? "page" : undefined}>{copy.tabs[document]}</Link>)}
   </nav>;
