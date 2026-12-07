@@ -65,6 +65,7 @@ import { ApprovalOrigin, OrchestrationPanel } from "./OrchestrationPanel";
 import { desktopCodeExtensionsCopy } from "../../../../locales/desktopCodeExtensions";
 import { BackgroundPanel, CodeEngineBar, QueuePanel, SubagentPanel, TurnMenu, effortLabel, effortOptions, readCodeEnginePreference, writeCodeEnginePreference, type CodeEnginePreference } from "./CodeEngine";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
+import { CopyAnswer } from "./ChatTranscript";
 import { ReviewPanel, canReview } from "./ReviewPanel";
 import { REVIEW_OPEN_EVENT, parseReviewCommand } from "../review-contract";
 import { EventEntry, EventLogExport, groupCodeEntries, ToolActivityGroup } from "./EventLog";
@@ -295,7 +296,8 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
         {entry.role === "plan" ? listLink
           : entry.role === "event"
           ? tools && tools.length > 1 ? <ToolActivityGroup tools={tools} language={language} live={task.status === "running" && row === rows.length - 1} /> : <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
-          : entry.role === "assistant" ? <div>{entry.source && <small className="answer-source">{cliName(entry.source.cli, language)} · {entry.source.model ?? native.cliDefaultModel}</small>}
+          : entry.role === "assistant" ? <div className="code-answer">{(body ?? entry.text) !== "" && <CopyAnswer content={body ?? entry.text} language={language} />}
+            {entry.source && <small className="answer-source">{cliName(entry.source.cli, language)} · {entry.source.model ?? native.cliDefaultModel}</small>}
             {(body ?? entry.text) !== "" && <div data-handoff-content="code"><AnswerMessage text={body ?? entry.text} language={language} /></div>}
             {!!entry.newTasks?.length && <ProposedTasks tasks={entry.newTasks} copy={copy} onOpen={openProposedTask} />}</div> : <div>
             <div data-handoff-content="code">{entry.text}</div>
