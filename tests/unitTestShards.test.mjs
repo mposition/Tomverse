@@ -13,7 +13,7 @@ import {
 } from "../scripts/unit-test-shards.mjs";
 
 /**
- * The unit suite runs as three CI jobs (UNIT_TEST_SHARD=1/3, 2/3, 3/3). The
+ * On a develop push the unit suite runs as two CI jobs (UNIT_TEST_SHARD=1/2, 2/2). The
  * risk in any split is a file that lands in no shard: every job is green and
  * the file never ran. These tests hold the split against the real tree and
  * the workflows against the split.
@@ -57,7 +57,7 @@ test("every real test file is in exactly one shard, for any shard count", () => 
 test("security, billing and audit-chain tests are all scheduled", () => {
   // Implied by the completeness test above; stated on its own because these
   // are the files a split must never drop.
-  const shards = partitionUnitTestFiles(realEntries(), 3);
+  const shards = partitionUnitTestFiles(realEntries(), 2);
   const scheduled = new Set(shards.flatMap((shard) => shard.paths));
   const sensitive = realFiles().filter((path) =>
     /security|credit|billing|stripe|audit|ledger|pricing/i.test(path)
@@ -68,8 +68,8 @@ test("security, billing and audit-chain tests are all scheduled", () => {
 
 test("the split does not depend on the order files were listed in", () => {
   const entries = realEntries();
-  const forward = partitionUnitTestFiles(entries, 3);
-  const backward = partitionUnitTestFiles([...entries].reverse(), 3);
+  const forward = partitionUnitTestFiles(entries, 2);
+  const backward = partitionUnitTestFiles([...entries].reverse(), 2);
   assert.deepEqual(backward, forward);
 });
 
@@ -78,7 +78,7 @@ test("shards are balanced to within one file's weight", () => {
   // most the heaviest single file.
   const entries = realEntries();
   const heaviest = Math.max(...entries.map((entry) => entry.weight));
-  const weights = partitionUnitTestFiles(entries, 3).map((shard) => shard.weight);
+  const weights = partitionUnitTestFiles(entries, 2).map((shard) => shard.weight);
   assert.ok(Math.max(...weights) - Math.min(...weights) <= heaviest, JSON.stringify(weights));
 });
 
@@ -98,24 +98,23 @@ test("long path lists are chunked under the limit without losing any", () => {
   assert.deepEqual(chunkByLength(items, Number.POSITIVE_INFINITY), [items]);
 });
 
-for (const [file, jobId] of [
-  [".github/workflows/develop-push-unit-tests.yml", "unit"],
-  [".github/workflows/pr-fast-gate.yml", "unit-tests"],
-]) {
-  test(`${file} runs every shard index from 1 to N and tells the runner which`, () => {
-    const job = parseYaml(readFileSync(file, "utf8")).jobs[jobId];
-    const shards = job.strategy.matrix.shard;
-    assert.deepEqual(
-      shards,
-      Array.from({ length: shards.length }, (_, i) => i + 1),
-      "the matrix must list 1..N with no gaps, or part of the suite runs nowhere"
-    );
-    assert.equal(job.strategy["fail-fast"], false);
-    const step = job.steps.find((candidate) => candidate.run === "npm run test:unit");
-    assert.ok(step, "the job must run the whole-suite command, sharded by environment");
-    assert.equal(step.env.UNIT_TEST_SHARD, "${{ matrix.shard }}/${{ strategy.job-total }}");
-  });
-}
+test("the develop push lane runs every shard index from 1 to N and tells the runner which", () => {
+  // Same matrix shape as Admin Console E2E: `shard` lists the indices,
+  // `shards` the one total, and both reach the runner.
+  const job = parseYaml(readFileSync(".github/workflows/develop-push-unit-tests.yml", "utf8")).jobs["unit-shard"];
+  const { shard, shards } = job.strategy.matrix;
+  assert.equal(shards.length, 1, "one total for the whole matrix");
+  assert.deepEqual(
+    shard,
+    Array.from({ length: shards[0] }, (_, i) => i + 1),
+    "the matrix must list 1..shards with no gaps, or part of the suite runs nowhere"
+  );
+  assert.equal(job.strategy["fail-fast"], false);
+  assert.match(job.name, /shard \$\{\{ matrix\.shard \}\}\/\$\{\{ matrix\.shards \}\}\)$/);
+  const step = job.steps.find((candidate) => candidate.run === "npm run test:unit");
+  assert.ok(step, "the job must run the whole-suite command, sharded by environment");
+  assert.equal(step.env.UNIT_TEST_SHARD, "${{ matrix.shard }}/${{ matrix.shards }}");
+});
 
 test("the runner refuses file arguments and malformed shards instead of running everything", () => {
   const runner = (args, env = {}) =>

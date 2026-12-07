@@ -1,10 +1,10 @@
 /**
  * How the unit suite is split across CI jobs.
  *
- * The suite ran as one job of about 16 minutes on a 4-core runner, and that one
- * job set the wait for every merge to develop and every PR Fast Gate verdict.
- * Splitting it across `UNIT_TEST_SHARD=<index>/<total>` jobs runs the same
- * files in parallel machines; nothing is skipped, only spread out.
+ * On a develop push the suite ran as one job of about 13.5 minutes on a 4-core
+ * runner, and that one job was the last check Railway waited for before
+ * deploying. Splitting it across `UNIT_TEST_SHARD=<index>/<total>` jobs runs
+ * the same files on parallel machines; nothing is skipped, only spread out.
  *
  * The split is by file size, largest first, each file going to the shard with
  * the least weight so far (longest-processing-time greedy). Size is a proxy for

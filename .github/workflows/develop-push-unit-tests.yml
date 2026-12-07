@@ -85,27 +85,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # The suite in three shards on three runners, the same split PR Fast Gate's
-  # unit-tests job uses. As one job it took ~16 minutes and was the last check
-  # Railway waited for on every develop commit. scripts/unit-test-shards.mjs
-  # assigns every test file to exactly one shard (by file size, deterministic)
-  # and each shard re-checks that before it runs, so the three jobs together
-  # run the whole suite. Railway reads each shard's check run, so a failure in
-  # any of them still holds the deploy.
-  unit:
-    name: Unit and API policy tests (develop push, shard ${{ matrix.shard }}/${{ strategy.job-total }})
+  # The suite in two shards on two runners, named and laid out like Admin
+  # Console E2E's matrix. As one job it took ~13.5 minutes (median) and was the
+  # last check Railway waited for on every develop commit; everything else in
+  # this lane is under a minute. scripts/unit-test-shards.mjs assigns every
+  # test file to exactly one shard (by file size, deterministic) and each shard
+  # re-checks that before it runs, so the shards together run the whole suite.
+  # Railway reads each shard's check run, so a failure in either still holds
+  # the deploy.
+  #
+  # Two, not three: push CI is never held by CI admission, and the runner peak
+  # was 44 of a 45 budget when this was split (2026-12-07). Each extra shard
+  # is one more runner at that peak.
+  unit-shard:
+    name: Unit and API policy tests (develop push, shard ${{ matrix.shard }}/${{ matrix.shards }})
     runs-on: ubuntu-latest
-    # A shard is about a third of the suite; this is still ~2x its measured run.
-    timeout-minutes: 15
+    # A shard is about half the suite; this is still ~2x its expected run.
+    timeout-minutes: 18
     strategy:
       # Every shard reports even when one fails, so one red file does not
-      # hide whether the others pass.
+      # hide whether the other passes.
       fail-fast: false
-      # Must stay 1..N with no gaps: the runner reads N from
-      # strategy.job-total, and a missing index is a third of the suite that
-      # runs nowhere. tests/unitTestShards.test.mjs holds this.
+      # `shard` must list 1..shards with no gaps, or part of the suite runs
+      # nowhere. tests/unitTestShards.test.mjs holds this.
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2]
+        shards: [2]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -125,7 +130,7 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Unit and API policy tests
-        timeout-minutes: 12
+        timeout-minutes: 15
         env:
-          UNIT_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          UNIT_TEST_SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
         run: npm run test:unit
