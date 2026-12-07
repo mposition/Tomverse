@@ -527,14 +527,26 @@ const MAX_BRANCH_MESSAGE = 64 * 1024;
  */
 async function branchPlan(ctx: GitContext, input: GitBranchInput, baseRef: string) {
   if ((await ctx.run(["show-ref", "--verify", "--quiet", "refs/heads/" + input.name])).code === 0) return fail("branch-exists");
+  const from = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  const replay = await replayOnBase(ctx, input.commits, baseRef);
+  if ("status" in replay) return replay;
+  const { baseHead, head, replayed, picked } = replay;
+  if (!replayed) return fail("already-in-base");
+  const view: NonNullable<GitApprovalView["branch"]> = { name: input.name, base: input.base, baseHead, from,
+    commits: picked.map(({ sha, subject, author }) => ({ sha, subject: cleanExternalText(subject, 300), author: cleanExternalText(author.name, 120) })) };
+  return { view, head, replayed, skipped: picked.length - replayed, digest: digestOf({ kind: "branch", name: input.name, base: input.base, baseHead, from,
+    commits: picked.map(({ sha }) => sha) }) };
+}
+
+/** The named commits replayed in order on the fetched base without touching any working tree; a commit already in the base is skipped. */
+async function replayOnBase(ctx: GitContext, commits: readonly string[], baseRef: string) {
   // A merge driver configured for the repository is a program: the replay would run it.
   const drivers = await ctx.run(["config", "--get-regexp", "^merge\\..+\\.driver$"]);
   if (drivers.code !== 1 || !await ctx.checkConfig()) return fail("config-blocked");
   const baseHead = await text(ctx, ["rev-parse", "--verify", "--quiet", baseRef + "^{commit}"]);
-  const from = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (!baseHead) return fail("unavailable");
   const picked: Array<{ sha: string; parent: string; subject: string; author: GitAuthor; message: string }> = [];
-  for (const id of input.commits) {
+  for (const id of commits) {
     const sha = await text(ctx, ["rev-parse", "--verify", "--quiet", id + "^{commit}"]);
     if (!sha || picked.some((commit) => commit.sha === sha)) return fail("unknown-commit");
     const parents = (await text(ctx, ["rev-list", "--parents", "-n", "1", sha, "--"]))?.split(" ") ?? [];
@@ -558,11 +570,35 @@ async function branchPlan(ctx: GitContext, input: GitBranchInput, baseRef: strin
     head = sha;
     replayed += 1;
   }
-  if (!replayed) return fail("already-in-base");
-  const view: NonNullable<GitApprovalView["branch"]> = { name: input.name, base: input.base, baseHead, from,
-    commits: picked.map(({ sha, subject, author }) => ({ sha, subject: cleanExternalText(subject, 300), author: cleanExternalText(author.name, 120) })) };
-  return { view, head, replayed, skipped: picked.length - replayed, digest: digestOf({ kind: "branch", name: input.name, base: input.base, baseHead, from,
-    commits: picked.map(({ sha }) => sha) }) };
+  return { baseHead, head, replayed, picked };
+}
+
+export type GitWorktreeInput = { base: string; remote?: string; commits: string[] };
+export type GitWorktreeHead = { status: "ok"; base: string; baseHead: string; sha: string; replayed: number; skipped: number };
+
+/**
+ * The start of a new worktree for the agent's task (agentGitAction "worktree"), when the folder it works in holds other work. The base is
+ * fetched from the remote's one push address and the named commits are replayed on it, as for a branch, but nothing in this folder
+ * changes: no branch, no checkout, no working tree. The caller makes the worktree at the returned commit. Nothing is pushed.
+ */
+export async function worktreeHead(ctx: GitContext, input: GitWorktreeInput): Promise<GitWorktreeHead | GitFailure> {
+  if (ctx.managed) return fail("managed-worktree");
+  if (ctx.blocked || !await ctx.checkConfig()) return fail("config-blocked");
+  if (!gitReplays(await text(ctx, ["version"]))) return fail("git-too-old");
+  const current = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  const chosen = (await remoteChoice(ctx, current, input.remote)).chosen;
+  if (!chosen) return fail("no-remote");
+  if (chosen.addresses !== 1 || !supportedRemote(chosen.url)) return fail("remote-unsupported");
+  const baseRef = await fetchInto(ctx, chosen.url, input.base);
+  if (!baseRef) return fail("unavailable");
+  try {
+    const replay = await replayOnBase(ctx, input.commits, baseRef);
+    if ("status" in replay) return replay;
+    if (input.commits.length && !replay.replayed) return fail("already-in-base");
+    return { status: "ok", base: input.base, baseHead: replay.baseHead, sha: replay.head, replayed: replay.replayed, skipped: replay.picked.length - replay.replayed };
+  } finally {
+    await ctx.run(["update-ref", "--stdin"], { input: "delete " + baseRef + "\n" });
+  }
 }
 
 /**
@@ -608,8 +644,9 @@ export async function rebuildBranch(ctx: GitContext, input: GitBranchInput, appr
   }
 }
 
-export const agentResult = (result: { status: "ok"; sha: string } | GitPublishResult | GitBranchResult | GitFailure): AgentGitResult => {
+export const agentResult = (result: { status: "ok"; sha: string } | GitPublishResult | GitBranchResult | GitWorktreeHead | GitFailure): AgentGitResult => {
   if (result.status === "ok") {
+    if ("baseHead" in result) return { status: "worktree", base: result.base, baseHead: result.baseHead, sha: result.sha, replayed: result.replayed, skipped: result.skipped };
     if ("replayed" in result) return { status: "branched", branch: result.branch, base: result.base, sha: result.sha, replayed: result.replayed, skipped: result.skipped };
     return "remote" in result ? { status: "published", remote: result.remote, branch: result.branch, sha: result.sha, ...(result.pullRequest ? { pullRequest: result.pullRequest } : {}) }
       : { status: "committed", sha: result.sha };
