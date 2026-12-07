@@ -226,7 +226,7 @@ export async function ReviewWorkspaceShell({
   // once here so the composer quotes the prices admission will charge
   // (lib/modelCatalog.ts). Code seed when the database cannot be read.
   const imageModels = imageGenerationEnabled ? await refreshImageModelCatalog() : undefined;
-  const editQuotes = chatImageEditEnabled && imageModels ? Object.fromEntries(imageModels.flatMap(model => {
+  const editQuotes = mountedSurface === "chat" && chatImageEditEnabled && imageModels ? Object.fromEntries(imageModels.flatMap(model => {
     const quote = chooseDefaultImageQuote(model, true, "1024x1024");
     return quote ? [[model.id, { credits: quote.credits, size: quote.size }] as const] : [];
   })) : undefined;

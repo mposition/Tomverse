@@ -21,7 +21,10 @@ export async function readImageActionSource(request: Request, userId: string, ge
         select: { mimeType: true, width: true, height: true },
         take: 1,
       },
-      target: { select: { currentGenerationId: true } },
+      target: { select: {
+        currentGenerationId: true,
+        group: { select: { groupIdempotencyKey: true, targets: { select: { modelId: true } } } },
+      } },
     },
   });
   if (!image || !hasConversationUnlockGrant(

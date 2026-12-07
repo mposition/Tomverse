@@ -20,11 +20,12 @@ const source = {
   modelId: grok.id, failurePhase: null as string | null, attemptNumber: 1,
   prompt: "Original prompt", size: "1024x1024", quality: "medium",
   conversation: { kind: "chat", productKey: "chat", continuationBridge: null, archivedAt: null },
-  target: { currentGenerationId: "source-image" },
+  target: { currentGenerationId: "source-image", group: { groupIdempotencyKey: "initial-answer", targets: [{ modelId: grok.id }] } },
   assets: [{ mimeType: "image/png", width: 1200, height: 800 }],
 };
 let visible = true;
 let reserved: Record<string, unknown>[] = [];
+let assistant: Record<string, unknown> | undefined;
 
 mock.module(mod("lib/chatRouteSession.ts"), { namedExports: {
   resolveChatRouteSession: async () => ({ session: { user: { id: "owner" } } }),
@@ -48,12 +49,18 @@ mock.module(mod("lib/modelCatalog.ts"), { namedExports: {
 } });
 mock.module(mod("lib/prisma.ts"), { namedExports: { prisma: {
   imageCreditReservation: { findUnique: async () => ({ pricingSnapshot: { edit: { attachmentId: "original" } } }) },
+  message: { findFirst: async () => ({ modelId: "original-panel-chat-model" }) },
   imageGenerationTarget: { findMany: async () => [{ modelId: grok.id }] },
 } } });
 mock.module(mod("lib/imageGenerationService.ts"), { namedExports: {
   storedImageEditSource: (snapshot: { edit?: { attachmentId?: string } }) => snapshot.edit ?? null,
   requestImageGeneration: async (input: Record<string, unknown>) => {
     reserved.push(input);
+    if (typeof input.onReserved === "function") {
+      await input.onReserved({ message: { create: async ({ data }: { data: Record<string, unknown> }) => {
+        if (data.role === "assistant") assistant = data;
+      } } });
+    }
     return { conversationId: "conv", groupId: "new-group", targets: [{ modelId: (input.modelIds as string[])[0] }] };
   },
   processImageGenerationGroup: async () => undefined,
@@ -101,6 +108,7 @@ test("an altered quote and unavailable source cannot reserve or generate", async
 
 test("an alternate model keeps a failed edit's input and excludes existing models", async () => {
   source.status = "failed";
+  source.conversation.productKey = "review";
   source.failurePhase = "provider_output_invalid";
   const { GET, POST } = await load();
   const { quotes } = await (await GET(new Request(url), params)).json();
@@ -108,4 +116,5 @@ test("an alternate model keeps a failed edit's input and excludes existing model
   assert.equal((await POST(post(quotes[0]), params)).status, 202);
   assert.deepEqual(reserved.at(-1)?.editSource, { attachmentId: "original" });
   assert.equal(reserved.at(-1)?.prompt, source.prompt);
+  assert.equal(assistant?.modelId, "original-panel-chat-model");
 });

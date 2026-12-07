@@ -5,6 +5,7 @@ import { apiSecurityResponse, assertMessageCapacity, consumeApiRateLimit, readLi
 import { isImageGenerationEnabledCached } from "@/lib/appSettings";
 import { chatImageTriageModelId } from "@/lib/chatImageIntent";
 import { chatImageTurnContent } from "@/lib/chatImageTurn";
+import { CHAT_IMAGE_TURN_CONTENT_PREFIX } from "@/lib/chatImageTurnCore";
 import { resolveChatRouteSession } from "@/lib/chatRouteSession";
 import { ChatAccessError, chatErrorResponse } from "@/lib/chatSecurity";
 import { readImageActionSource } from "@/lib/imageActionSource";
@@ -113,6 +114,23 @@ export async function POST(req: Request, params: Params) {
     const key = createHash("sha256").update(JSON.stringify([userId, source.id, body.requestId])).digest("hex").slice(0, 48);
     const answerId = `image-${key}`;
     const answer = chatImageTurnContent(prompt);
+    const { groupIdempotencyKey, targets } = source.target.group;
+    const panelIndex = targets.map(target => target.modelId).sort().indexOf(source.modelId);
+    const answerIdCandidates = review && panelIndex >= 0
+      ? [`${groupIdempotencyKey}_${panelIndex}`, groupIdempotencyKey]
+      : [groupIdempotencyKey];
+    const sourceAnswer = chat || review ? await prisma.message.findFirst({
+      where: {
+        conversationId: source.conversationId, role: "assistant",
+        id: { in: answerIdCandidates }, content: { startsWith: CHAT_IMAGE_TURN_CONTENT_PREFIX },
+      },
+      select: { modelId: true },
+    }) : null;
+    // Review restores a transcript by the chat model hosting each panel.
+    // The new image model is read from the group and shown on the result card.
+    if (review && !sourceAnswer?.modelId) {
+      return Response.json({ code: "IMAGE_ALTERNATIVE_NOT_AVAILABLE" }, { status: 409 });
+    }
     const result = await requestImageGeneration({
       userId, prompt, size: quote.size, quality: quote.quality,
       modelIds: [quote.modelId], expectedPricingVersions: { [quote.modelId]: quote.pricingVersion },
@@ -127,7 +145,7 @@ export async function POST(req: Request, params: Params) {
         } });
         await tx.message.create({ data: {
           id: answerId, conversationId: source.conversationId, role: "assistant",
-          content: answer, modelId: quote.modelId,
+          content: answer, modelId: sourceAnswer?.modelId ?? null,
         } });
       } } : {}),
     });
@@ -135,6 +153,8 @@ export async function POST(req: Request, params: Params) {
         result.targets.length !== 1 || result.targets[0].modelId !== quote.modelId) {
       throw new ChatAccessError(409, "IMAGE_REQUEST_CONFLICT", "This request belongs to another image.");
     }
+    // A lost response may have left the reserved group pending. The executor
+    // claims each generation before dispatching, including when a replay wakes it.
     const pending = result.targets.filter(target => target.status === "pending").map(target => target.generationId);
     if (pending.length) after(() => processImageGenerationGroup(pending).catch(() => {
       console.error("Image follow-up execution failed", { generationIds: pending });
