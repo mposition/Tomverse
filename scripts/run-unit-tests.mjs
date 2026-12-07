@@ -47,6 +47,7 @@ const LANES = [
      * server loads it is the point.
      */
     conditions: ["--conditions=react-server"],
+    flags: [],
     required: true,
   },
   {
@@ -72,6 +73,10 @@ const LANES = [
     directory: "tests/client",
     suffixes: [".test.tsx", ".test.ts"],
     conditions: [],
+    // Client render tests that isolate server-only shell imports use Node's
+    // built-in module mocks. Keep the flag in this lane only; the server lane
+    // has its own resolver conditions and should not inherit client hooks.
+    flags: ["--experimental-test-module-mocks", "--no-warnings=ExperimentalWarning"],
     required: false,
   },
 ];
@@ -131,6 +136,7 @@ function run(lane, patterns, concurrency) {
     process.execPath,
     [
       ...lane.conditions,
+      ...lane.flags,
       "--import",
       "tsx",
       "--test",
