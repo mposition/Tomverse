@@ -1,5 +1,5 @@
 import { reportedTaskList, taskListBlock, type ReportedStep } from "../reported-task-list";
-import { detectSecrets } from "../../../../lib/engineeringAgentSecretPatterns";
+import { detectSecrets, ENGINEERING_AGENT_SECRET_RULES } from "../../../../lib/engineeringAgentSecretPatterns";
 import { splitTaskProposals } from "./provider-cli-task";
 import { CODE_GITHUB_PROMPT_CONTEXT } from "../../../../lib/codeTaskTitleContract";
 import { AMUX_DELEGATION_CONTEXT } from "../../../../lib/desktopAmuxDelegation";
@@ -182,30 +182,52 @@ const SHOWN_LIMITS = { command: 8_000, content: 20_000, path: 2_048, other: 4_00
 const JSON_LIMIT = SHOWN_LIMITS.other;
 
 /**
- * The approval card for something Claude Code asks to do, or null when it must not be asked: a request the card cannot show
- * in full (a longer command or file text would be approved unseen), or one naming a file that can hold credentials. The
- * answer is the person's alone. The runtime binds eligible in-project reads before offering approval for the rest of the run.
- * Every field of the request is on the card: the ones that have no place of their own go into the explanation.
+ * The approval card for something a CLI asks to do, or null when it must not be asked: a request the card cannot show in full (a
+ * longer command or file text would be approved unseen). The answer is the person's alone. The runtime binds eligible in-project
+ * reads before offering approval for the rest of the run. Every field of the request is on the card: the ones that have no place
+ * of their own go into the explanation.
+ *
+ * A request naming a file that can hold credentials, or a command whose words read as one (the ACP classifier's `credentialNamed`,
+ * or the same name checks here for Claude Code), is shown with that reason (`credentialNamed`), at this PC only, never remembered,
+ * and with any value on it that looks like a credential hidden (owner decision 2026-12-07). It used to be refused unseen, which
+ * also refused plain searches whose pattern held such a word.
  */
 export function approvalRequestFor(approval: CliApproval, root: string, clean: (text: string) => string): ApprovalRequest | null {
   const { input } = approval;
+  const shell = approval.tool === "Bash" || approval.tool === "PowerShell";
+  const pathText = [input.file_path, input.notebook_path, input.path].find((value): value is string => typeof value === "string");
+  const credential = approval.credentialNamed === true ||
+    (shell && typeof input.command === "string" && commandNamesSecretPath(input.command, { everyWord: true })) ||
+    (pathText !== undefined && isSecretPath(pathText));
+  // On a card that names a credential, every shown field is judged and hidden on its own. A private key is hidden whole only in
+  // file text (a written or replaced text), and only when it is a well-formed block; anywhere else (a command, an argument, the
+  // tool's name) or malformed, hiding it could hide text that runs, so the request is refused instead (null). The text is judged
+  // as the card shows it, after `clean` (which writes a carriage return as a visible marker), so what is judged is what is hidden.
+  // Outside file text a value is hidden only when what is hidden is a value alone: a match that runs into a path is refused too.
+  const show = (value: string, content = false): string | null => {
+    const shown = clean(value);
+    if (!credential) return shown;
+    if (content ? !privateKeysWellFormed(shown) : holdsPrivateKey(shown) || !hidesValuesOnly(shown)) return null;
+    return withoutSecretValues(shown);
+  };
   // A value is shown whole or not at all.
-  const whole = (value: unknown, max: number): string | null | undefined =>
-    value === undefined ? undefined : typeof value === "string" && value.length <= max ? clean(value) : null;
-  const base = { id: randomUUID(), root: clean(root), tool: clean(approval.tool.slice(0, 160)), canRemember: false } as const;
+  const whole = (value: unknown, max: number, content = false): string | null | undefined =>
+    value === undefined ? undefined : typeof value === "string" && value.length <= max ? show(value, content) : null;
+  const tool = show(approval.tool.slice(0, 160));
+  if (tool === null) return null;
+  const base = { id: randomUUID(), root: clean(root), tool, canRemember: false,
+    ...(credential ? { credentialNamed: true as const, atPcOnly: true as const } : {}) } as const;
   const rest = (shown: readonly string[]) => {
     const extras = Object.fromEntries(Object.entries(input).filter(([key]) => !shown.includes(key)));
     if (!Object.keys(extras).length) return {};
     const json = JSON.stringify(extras, null, 2);
-    return json.length <= JSON_LIMIT ? { explanation: clean(json) } : null;
+    const explanation = json.length <= JSON_LIMIT ? show(json) : null;
+    return explanation === null ? null : { explanation };
   };
-  if (approval.tool === "Bash" || approval.tool === "PowerShell") {
+  if (shell) {
     const command = whole(input.command, SHOWN_LIMITS.command);
     const extras = rest(["command", "timeout", "run_in_background"]);
-    // A command naming a credential file is refused, never shown: Claude Code's deny rules cover its file tools, and its own
-    // read-only checks cover only the commands it runs without asking, so a command it asks about could read one if approved.
-    // Every word is checked, a bare `credentials` or `secret` too: a refused command is one the CLI cannot run, never one run unseen.
-    if (typeof command !== "string" || commandNamesSecretPath(String(input.command), { everyWord: true }) || !extras ||
+    if (typeof command !== "string" || !extras ||
         (input.timeout !== undefined && typeof input.timeout !== "number") ||
         (input.run_in_background !== undefined && typeof input.run_in_background !== "boolean")) return null;
     return { ...base, ...extras, inlineCodeApproval: true, atPcOnly: true, command: { mode: "shell", file: base.tool, args: [], cwd: clean(root), display: command, env: [],
@@ -214,26 +236,65 @@ export function approvalRequestFor(approval: CliApproval, root: string, clean: (
   }
   const named = whole(input.file_path ?? input.notebook_path, SHOWN_LIMITS.path);
   if (approval.tool === "Write" || approval.tool === "Edit" || approval.tool === "MultiEdit" || approval.tool === "NotebookEdit") {
-    if (typeof named !== "string" || isSecretPath(named)) return null;
+    if (typeof named !== "string") return null;
     const file = { path: named, action: approval.tool === "Write" ? "create" : "update", eol: "lf", bom: false, preimage: null, postimage: null } as const;
     if (approval.tool === "Write") {
-      const content = whole(input.content, SHOWN_LIMITS.content);
+      const content = whole(input.content, SHOWN_LIMITS.content, true);
       const extras = rest(["file_path", "content"]);
       return typeof content === "string" && extras ? { ...base, ...extras, files: [{ ...file, before: null, after: content }] } : null;
     }
     if (approval.tool === "Edit") {
-      const old = whole(input.old_string, SHOWN_LIMITS.content);
-      const replacement = whole(input.new_string, SHOWN_LIMITS.content);
+      const old = whole(input.old_string, SHOWN_LIMITS.content, true);
+      const replacement = whole(input.new_string, SHOWN_LIMITS.content, true);
       const extras = rest(["file_path", "old_string", "new_string"]);
       return typeof old === "string" && typeof replacement === "string" && extras
         ? { ...base, ...extras, files: [{ ...file, before: old, after: replacement }] } : null;
     }
     const serialized = JSON.stringify(input, null, 2);
-    return serialized.length <= SHOWN_LIMITS.content ? { ...base, files: [{ ...file, before: null, after: clean(serialized) }] } : null;
+    const after = serialized.length <= SHOWN_LIMITS.content ? show(serialized) : null;
+    return after === null ? null : { ...base, files: [{ ...file, before: null, after }] };
   }
   // Any other tool: its whole input is the card.
   const json = JSON.stringify(input, null, 2);
-  const path = typeof input.file_path === "string" ? input.file_path : typeof input.path === "string" ? input.path : undefined;
-  if (json.length > JSON_LIMIT || (path !== undefined && isSecretPath(path))) return null;
-  return { ...base, explanation: clean(json) };
+  const explanation = json.length <= JSON_LIMIT ? show(json) : null;
+  return explanation === null ? null : { ...base, explanation };
+}
+
+const privateKeyHeader = /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/g;
+/**
+ * A well-formed private key block: its header, the encryption header lines of a legacy PEM key (`Proc-Type: 4,ENCRYPTED`,
+ * `DEK-Info: AES-128-CBC,<hex>`, in their fixed shapes) and a blank line, then base64 lines only, and the end line of the same
+ * kind. Nothing but key text fits between the two, so hiding the block hides nothing else. A line ends with a newline after an
+ * optional carriage return, raw or as the `\u{d}` marker `clean` writes for it.
+ */
+const privateKeyBlock = /-----BEGIN ((?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?)PRIVATE KEY-----(?:\r|\\u\{d\})?\n(?:Proc-Type: \d+,[A-Z-]+(?:\r|\\u\{d\})?\nDEK-Info: [A-Z0-9-]+,[0-9A-Fa-f]+(?:\r|\\u\{d\})?\n(?:\r|\\u\{d\})?\n)?(?:[A-Za-z0-9+/=]+(?:\r|\\u\{d\})?\n)+-----END \1PRIVATE KEY-----/g;
+/** Whether the text holds anything that starts a private key. */
+export function holdsPrivateKey(text: string): boolean {
+  return (text.match(privateKeyHeader)?.length ?? 0) > 0;
+}
+/** Whether every private key the text holds is a well-formed block, so each can be hidden whole and nothing else with it. */
+export function privateKeysWellFormed(text: string): boolean {
+  return (text.match(privateKeyHeader)?.length ?? 0) === (text.match(privateKeyBlock)?.length ?? 0);
+}
+/** Every span of the text the app's secret rules would hide. */
+function secretSpans(text: string): string[] {
+  return ENGINEERING_AGENT_SECRET_RULES.flatMap((rule) =>
+    [...text.matchAll(new RegExp(rule.pattern.source, rule.pattern.flags.includes("g") ? rule.pattern.flags : rule.pattern.flags + "g"))].map((match) => match[0]));
+}
+/**
+ * Whether hiding the text's credential values would hide nothing but values. The assignment rules take `/` as a value character
+ * (base64 has it) and stop at no word boundary, so in `cp token=<value>/.ssh/id_rsa out` they would hide the path that
+ * is copied. A span holding a path separator is therefore not a value alone; a connection string's own `scheme://` is allowed.
+ */
+export function hidesValuesOnly(text: string): boolean {
+  return secretSpans(text).every((span) => !/[\\/]/.test(span.replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\//, "")));
+}
+/**
+ * The text with every value that looks like a credential (the app's own secret rules) replaced, for a card that names one. A
+ * well-formed private key block is hidden whole: its rule matches the header only, and the body is the key.
+ */
+export function withoutSecretValues(text: string): string {
+  return ENGINEERING_AGENT_SECRET_RULES.reduce((shown, rule) =>
+    shown.replace(new RegExp(rule.pattern.source, rule.pattern.flags.includes("g") ? rule.pattern.flags : rule.pattern.flags + "g"), "[credential hidden]"),
+  text.replace(privateKeyBlock, "[credential hidden]"));
 }

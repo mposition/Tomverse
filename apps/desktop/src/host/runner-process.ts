@@ -29,6 +29,7 @@ import type { Connection, RecordedSession, WorkerCommand, WorkerEvent } from "./
 import type { PickedPicture } from "./browser-pick-store";
 import { assertProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
+import { cliErrorText, cliRunWithoutAnswer, cliStderrSummary, declinedRequestLabel } from "./cli-run-outcome";
 import { apiCliDirectory, canResumeNativeQuota, matchesNativeContinuation, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, recordNativeRun, restoredNativeTask, retiredHistoryDirectory,
   saveNativeCheckpoint, stagedNativeDirectory } from "./native-history";
 import { matchesHistory } from "./history-scope";
@@ -41,7 +42,7 @@ import type { BrowserAgentRequest } from "../../../tomverse-cli/src/browser-tool
 import type { ComputerAgentRequest } from "../../../tomverse-cli/src/computer-tools";
 import { createReviewWorker } from "./review-worker";
 import { createGitDraftWorker } from "./git-draft-worker";
-import { claudeSearchGuidance, CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli } from "./provider-cli-exec";
+import { claudeSearchGuidance, CODEX_PROJECT_WRITE_GUIDANCE, credentialStartCard, readCodexWriteRequest, runProviderCli, type ExecRun } from "./provider-cli-exec";
 import { CLI_BROWSER_SERVER, cliBrowserGuidance, cliBrowserToolNames, createCliBrowserTools } from "./provider-cli-browser";
 import { cliComputerGuidance, cliComputerToolNames, createCliComputerTools } from "./provider-cli-computer";
 import { startNativeMcpServer } from "./native-mcp-server";
@@ -661,6 +662,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
   const earlierChanges: Task["changes"] = [];
   const leading: Task["entries"] = [...task.entries];
   const turnStart = leading.length - 1;
+  task.failureDetail = undefined;
+  task.failureNotice = undefined;
   const changes = () => {
     const byId = new Map((command.previous?.changes ?? []).map((change) => [change.id, change]));
     for (const change of earlierChanges) byId.set(change.id, mergeReportedChange(byId.get(change.id), change));
@@ -981,10 +984,19 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       tools: [...(browserTools ? cliBrowserToolNames(acts) : []), ...(computerTools ? cliComputerToolNames(acts) : [])],
       guidance: [...(browserTools ? [cliBrowserGuidance({ web: command.browserWeb === true, chrome: command.browserChrome === true, acts })] : []),
         ...(computerTools ? [cliComputerGuidance(acts)] : [])].join(" ") };
+    // The last request of the current pass that Desktop refused or the person declined, named in a failure that follows it.
+    let declined: string | undefined;
+    // A request answered no (refused unseen or declined on the card, not one Desktop answered itself) is the one named.
+    const noteDeclined = (approve: NonNullable<ExecRun["approve"]>): NonNullable<ExecRun["approve"]> => async (approval, signal) => {
+      const decision = await approve(approval, signal);
+      if (decision === false || (typeof decision === "object" && !decision.byHost)) declined = declinedRequestLabel(approval, clean);
+      return decision;
+    };
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
       const hostSignal = AbortSignal.any([control.abort.signal, passAbort.signal]);
       const pendingResults: Promise<void>[] = [];
+      declined = undefined;
       acpResults.length = 0;
       proposals.local = null;
       proposals.ssh = null;
@@ -1109,12 +1121,12 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           transcript.apply(event);
           refreshSoon();
         },
-        approve: async (approval, signal) => {
+        approve: noteDeclined(async (approval, signal) => {
           signal.throwIfAborted();
           // A request holding the Z.ai key is refused too: the card would show it removed, so the person could not see what they approve.
           const holdsKey = [...(zaiKey ? [zaiKey] : []), ...redactableValues(grantedEnv)].some((value) => holdsText({ tool: approval.tool, input: approval.input }, value));
           const request = holdsKey || approval.refused ? null : approvalRequestFor(approval, command.project.path, clean);
-          // A request the card cannot show in full, or that names a credential file, is refused without asking.
+          // A request the card cannot show as it would run is refused without asking.
           if (!request) {
             if (!leading.some((entry) => entry.role === "event" && entry.notice === "cliApprovalRefused")) leading.push(desktopCodeNotice("cliApprovalRefused"));
             refresh();
@@ -1122,6 +1134,12 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           }
           if (runMode === "allow_all" && isGithubSignInProbe(approval)) {
             return { denied: true as const, byHost: true, note: githubCliGuidance(command.githubSignIn, !command.project.remote) };
+          }
+          // A request naming a credential is the person's to answer on the card, in every mode, Allow all included: no host answer,
+          // no remembered read, no approval without the card (owner decision 2026-12-07). A run no one watches is answered no by its host.
+          if (request.credentialNamed) {
+            const decision = await askDecision({ ...request, canRemember: false, ...(claude ? { inlineCodeApproval: true as const, codeReply: true as const } : {}) }, signal);
+            return decision.action === "once" ? true : claude && decision.note ? { denied: true as const, note: decision.note } : false;
           }
           // A plain `gh api` contents read is answered by the host with this computer's gh sign-in (asking first outside Allow all).
           const github = command.project.remote ? null : githubReadForShell(approval);
@@ -1165,8 +1183,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             } catch { hostReadFailed = true; /* A changed project or permission falls back to the card. */ }
           }
           // Allow all (owner decision 2026-12-06): like Codex's full access and Claude Code's bypass mode, every request runs
-          // without the card. A request naming a credential file or holding a granted value was refused above, and an ACP
-          // request its classifier refused stays refused (provider-cli-acp.ts); a project with a restrictive rule still asks.
+          // without the card. A request naming a credential went to the card above, one holding a granted value was refused, and
+          // an ACP request its classifier refused stays refused (provider-cli-acp.ts); a project with a restrictive rule still asks.
           // That refusal reads the names in the request only: a command it approves can read whatever the account can (a link
           // to a .env, a path built at run time), as under Codex's full access and Claude Code's bypass mode.
           if (canInspect("script") && !hostReadFailed) return true;
@@ -1184,7 +1202,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             return true;
           }
           return decision.action === "once" ? true : decision.note ? { denied: true as const, note: decision.note } : false;
-        },
+        }),
       }).then(result => {
         if (result.status !== "completed") passAbort.abort();
         return result;
@@ -1358,15 +1376,26 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       earlierSsh.push({ ...evidence, stdout: evidence.stdout.slice(0, 2000), stderr: evidence.stderr.slice(0, 600) });
     }
     clearTimeout(timer);
-    task.status = result.status;
     transcript.clearStreaming();
+    // A turn the CLI reports as finished with no answer is not a finished task (Antigravity ends its turn silently once a request is
+    // declined): it fails with the reason, which the saved task keeps, instead of reopening as an empty completed task.
+    const withoutAnswer = result.status === "completed" && !control.abort.signal.aborted ? cliRunWithoutAnswer({ cli: liveCliNames[command.provider],
+      turn: [...leading.slice(turnStart + 1), ...transcript.entries], declined, exitCode: result.exitCode, stderr: result.stderr, clean }) : null;
+    task.status = withoutAnswer ? "failed" : result.status;
     task.entries = [...leading, ...transcript.entries];
     task.changes = changes();
     if (keptNotes.length) task.entries.push({ role: "event", text: clean(`Memory · ${keptNotes.join(" · ")}`) });
     if (result.notice) task.entries.push(desktopCodeNotice(result.notice));
-    if (result.status === "failed" || result.status === "unknown") {
-      const detail = clean([result.error, result.stderr.trim()].filter(Boolean).join("\n")).slice(0, 1_500);
+    if (withoutAnswer) {
+      task.entries.push(desktopCodeNotice("cliEndedWithoutAnswer"), { role: "event", text: withoutAnswer });
+      task.failureDetail = withoutAnswer;
+      task.failureNotice = "cliEndedWithoutAnswer";
+    } else if (result.status === "failed" || result.status === "unknown") {
+      const stderr = cliStderrSummary(result.stderr, clean);
+      const detail = [result.error ? cliErrorText(result.error, clean) : "", result.exitCode !== null ? `Exit code: ${result.exitCode}` : "",
+        stderr ? `Error output:\n${stderr}` : ""].filter(Boolean).join("\n").slice(0, 1_500);
       if (detail) task.entries.push({ role: "event", text: detail });
+      if (detail && result.status === "failed") task.failureDetail = detail;
     }
   } catch (error) {
     clearTimeout(timer);
@@ -1389,7 +1418,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     await browserServer?.close().catch(() => undefined);
     if (task.status === "unknown") task.entries.push(desktopCodeNotice("runUnknown"));
     if (task.status === "failed" && !refusedReadOnly && !refusedStart && !task.entries.slice(turnStart).some((entry) =>
-      entry.role === "event" && (entry.notice === "workspaceBusy" || entry.notice === "cliCredentialProfileTooLong"))) {
+      entry.role === "event" && (entry.notice === "workspaceBusy" || entry.notice === "cliCredentialProfileTooLong" || entry.notice === "cliEndedWithoutAnswer"))) {
       task.entries.push(desktopCodeNotice("runtimeFailed"));
     }
     active = undefined;

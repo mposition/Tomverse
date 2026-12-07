@@ -68,6 +68,7 @@ type Copy = {
   approvalEnvHeading: string;
   approvalEnvNote: string;
   approvalOutsideSandbox: string;
+  approvalCredentialNamed: string;
   approvalCredentialStartMore: string;
   approvalBrowserClick: string;
   approvalBrowserType: string;
@@ -204,6 +205,7 @@ export const desktopCodeEngineCopy = {
     approvalEnvHeading: "Environment variables for this task's commands",
     approvalEnvNote: "The task asks for these variables from this computer's environment. If you allow, its commands get their values for the rest of this turn; the values are not shown here, in the task or in its history. Reason given by the task:",
     approvalOutsideSandbox: "This command runs once on this computer outside the task's sandbox, with your permissions: it, and any script it starts, can reach the network and every file your account can. The task asked because its sandbox stopped it. Allow it only if you trust what it runs.",
+    approvalCredentialNamed: "This request names a credential file, or a word that reads as one, so Desktop asks you first in every mode. Check the exact request: allow it only if it should read or change that, and deny it otherwise. Any value that looks like a credential is hidden on this card.",
     approvalCredentialStartMore: "and {count} more",
     approvalBrowserClick: "Click in the browser tab",
     approvalBrowserType: "Type in the browser tab",
@@ -338,6 +340,7 @@ export const desktopCodeEngineCopy = {
     approvalEnvHeading: "이 작업의 명령에 줄 환경 변수",
     approvalEnvNote: "작업이 이 컴퓨터의 환경에서 아래 변수를 요청합니다. 허용하면 이번 턴이 끝날 때까지 작업의 명령이 그 값을 받습니다. 값은 여기, 작업, 기록 어디에도 보이지 않습니다. 작업이 밝힌 이유:",
     approvalOutsideSandbox: "이 명령은 작업의 sandbox 밖에서, 이 컴퓨터의 내 권한으로 한 번 실행됩니다. 명령과 그 명령이 시작하는 스크립트는 네트워크와 내 계정이 열 수 있는 모든 파일에 접근할 수 있습니다. sandbox가 막아서 작업이 요청했습니다. 실행 내용을 믿을 수 있을 때만 허용하세요.",
+    approvalCredentialNamed: "자격 증명 파일 이름이나 그렇게 읽히는 단어가 들어 있어 확인을 요청합니다. 이런 요청은 어떤 모드에서도 먼저 묻습니다. 요청 원문을 확인하고, 그 내용을 읽거나 바꿔도 될 때만 허용하세요. 자격 증명처럼 보이는 값은 이 카드에서 가려집니다.",
     approvalCredentialStartMore: "외 {count}개",
     approvalBrowserClick: "브라우저 탭에서 클릭",
     approvalBrowserType: "브라우저 탭에 입력",
@@ -472,6 +475,7 @@ export const desktopCodeEngineCopy = {
     approvalEnvHeading: "此任务命令所需的环境变量",
     approvalEnvNote: "任务请求此电脑环境中的以下变量。允许后，本轮剩余的命令会获得这些值；这些值不会显示在此处、任务或其历史中。任务给出的原因：",
     approvalOutsideSandbox: "此命令将在任务沙盒之外、以你的权限在此电脑上运行一次：它及其启动的任何脚本都可以访问网络和你的账户能访问的所有文件。任务因沙盒阻止而请求。仅在你信任其运行内容时才允许。",
+    approvalCredentialNamed: "此请求包含凭据文件名或类似的词，因此在任何模式下都会先询问你。请检查请求原文：仅在它应当读取或更改该内容时允许，否则拒绝。此卡片会隐藏看起来像凭据的值。",
     approvalCredentialStartMore: "以及另外 {count} 个",
     approvalBrowserClick: "在浏览器标签页中点击",
     approvalBrowserType: "在浏览器标签页中输入",
@@ -606,6 +610,7 @@ export const desktopCodeEngineCopy = {
     approvalEnvHeading: "此工作指令所需的環境變數",
     approvalEnvNote: "工作要求此電腦環境中的以下變數。允許後，本輪剩餘的指令會取得這些值；這些值不會顯示在此處、工作或其記錄中。工作提供的原因：",
     approvalOutsideSandbox: "此指令將在工作沙盒之外、以你的權限在此電腦上執行一次：它及其啟動的任何指令碼都能存取網路與你的帳戶能存取的所有檔案。工作因沙盒阻擋而提出要求。只有在你信任其執行內容時才允許。",
+    approvalCredentialNamed: "此要求包含憑證檔案名稱或類似的字詞，因此在任何模式下都會先詢問你。請檢查要求原文：只有在它應該讀取或變更該內容時才允許，否則拒絕。此卡片會隱藏看起來像憑證的值。",
     approvalCredentialStartMore: "以及另外 {count} 個",
     approvalBrowserClick: "在瀏覽器分頁中點擊",
     approvalBrowserType: "在瀏覽器分頁中輸入",
@@ -740,6 +745,7 @@ export const desktopCodeEngineCopy = {
     approvalEnvHeading: "Variables d’environnement pour les commandes de cette tâche",
     approvalEnvNote: "La tâche demande ces variables de l’environnement de cet ordinateur. Si vous autorisez, ses commandes reçoivent leurs valeurs jusqu’à la fin de ce tour ; les valeurs ne sont affichées ni ici, ni dans la tâche, ni dans son historique. Raison donnée par la tâche :",
     approvalOutsideSandbox: "Cette commande s’exécute une fois sur cet ordinateur, hors du bac à sable de la tâche, avec vos autorisations : elle, et tout script qu’elle lance, peut accéder au réseau et à tous les fichiers de votre compte. La tâche la demande parce que son bac à sable l’a bloquée. N’autorisez que si vous faites confiance à ce qu’elle exécute.",
+    approvalCredentialNamed: "Cette demande nomme un fichier d’identifiants, ou un mot qui s’y apparente : Desktop vous la soumet donc dans tous les modes. Vérifiez la demande exacte : n’autorisez que si elle doit lire ou modifier cela, sinon refusez. Toute valeur qui ressemble à un identifiant est masquée sur cette carte.",
     approvalCredentialStartMore: "et {count} de plus",
     approvalBrowserClick: "Cliquer dans l’onglet du navigateur",
     approvalBrowserType: "Saisir dans l’onglet du navigateur",
@@ -874,6 +880,7 @@ export const desktopCodeEngineCopy = {
     approvalEnvHeading: "Umgebungsvariablen für die Befehle dieser Aufgabe",
     approvalEnvNote: "Die Aufgabe fragt nach diesen Variablen aus der Umgebung dieses Computers. Wenn du es erlaubst, erhalten ihre Befehle die Werte bis zum Ende dieses Durchgangs; die Werte erscheinen weder hier noch in der Aufgabe oder ihrem Verlauf. Begründung der Aufgabe:",
     approvalOutsideSandbox: "Dieser Befehl läuft einmal auf diesem Computer außerhalb der Sandbox der Aufgabe, mit deinen Berechtigungen: Er und jedes Skript, das er startet, erreichen das Netzwerk und jede Datei, auf die dein Konto zugreifen kann. Die Aufgabe fragt, weil ihre Sandbox ihn blockiert hat. Erlaube ihn nur, wenn du dem vertraust, was er ausführt.",
+    approvalCredentialNamed: "Diese Anfrage nennt eine Datei mit Zugangsdaten oder ein Wort, das so gelesen wird, deshalb fragt Desktop in jedem Modus zuerst dich. Prüfe die genaue Anfrage: Erlaube sie nur, wenn sie das lesen oder ändern soll, sonst lehne sie ab. Werte, die wie Zugangsdaten aussehen, sind auf dieser Karte verborgen.",
     approvalCredentialStartMore: "und {count} weitere",
     approvalBrowserClick: "Im Browser-Tab klicken",
     approvalBrowserType: "Im Browser-Tab eingeben",
@@ -1008,6 +1015,7 @@ export const desktopCodeEngineCopy = {
     approvalEnvHeading: "Variables de entorno para los comandos de esta tarea",
     approvalEnvNote: "La tarea pide estas variables del entorno de este equipo. Si lo permites, sus comandos reciben sus valores durante el resto de este turno; los valores no se muestran aquí, en la tarea ni en su historial. Motivo indicado por la tarea:",
     approvalOutsideSandbox: "Este comando se ejecuta una vez en este equipo, fuera del entorno aislado de la tarea, con tus permisos: él y cualquier script que inicie pueden acceder a la red y a todos los archivos de tu cuenta. La tarea lo pide porque su entorno aislado lo bloqueó. Permítelo solo si confías en lo que ejecuta.",
+    approvalCredentialNamed: "Esta solicitud nombra un archivo de credenciales, o una palabra que lo parece, así que Desktop te pregunta primero en cualquier modo. Revisa la solicitud exacta: permítela solo si debe leer o cambiar eso; si no, recházala. Los valores que parecen credenciales se ocultan en esta tarjeta.",
     approvalCredentialStartMore: "y {count} más",
     approvalBrowserClick: "Hacer clic en la pestaña del navegador",
     approvalBrowserType: "Escribir en la pestaña del navegador",
@@ -1142,6 +1150,7 @@ export const desktopCodeEngineCopy = {
     approvalEnvHeading: "Variáveis de ambiente para os comandos desta tarefa",
     approvalEnvNote: "A tarefa pede estas variáveis do ambiente deste computador. Se permitir, os seus comandos recebem os valores até ao fim desta vez; os valores não aparecem aqui, na tarefa nem no seu histórico. Motivo indicado pela tarefa:",
     approvalOutsideSandbox: "Este comando é executado uma vez neste computador, fora da sandbox da tarefa, com as suas permissões: ele, e qualquer script que inicie, pode aceder à rede e a todos os ficheiros da sua conta. A tarefa pede-o porque a sandbox o bloqueou. Permita apenas se confiar no que executa.",
+    approvalCredentialNamed: "Este pedido nomeia um ficheiro de credenciais, ou uma palavra que se lê como tal, por isso o Desktop pergunta-lhe primeiro em qualquer modo. Verifique o pedido exato: permita apenas se ele deve ler ou alterar isso; caso contrário, recuse. Os valores que parecem credenciais ficam ocultos neste cartão.",
     approvalCredentialStartMore: "e mais {count}",
     approvalBrowserClick: "Clicar no separador do navegador",
     approvalBrowserType: "Escrever no separador do navegador",

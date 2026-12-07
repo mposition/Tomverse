@@ -124,6 +124,17 @@ async function prompt(id, params) {
   const sessionId = params.sessionId;
   const text = params.prompt.map((part) => part.text).join("");
   state.prompt = text;
+  if (text.includes("[declined-stop]")) {
+    // As Antigravity 1.5.19 does (its logs, 2026-12-06): reads and searches with no message, then one declined request cancels
+    // the whole turn, which still ends with end_turn and no answer. The search names `credentialStartCard`, which Desktop refuses.
+    notify(sessionId, { sessionUpdate: "tool_call", toolCallId: "read", kind: "read", title: "File notes.txt", status: "completed", rawInput: { path: "notes.txt" } });
+    const reply = await permission(sessionId, { toolCallId: "search", kind: "execute", title: "Search",
+      rawInput: { command: 'rg -n "credentialStartCard|approvalRequestFor" src' } });
+    state.outcomes.push({ name: "declined-stop", outcome: reply.result?.outcome ?? reply.error });
+    save();
+    out({ id, result: { stopReason: "end_turn" } });
+    return;
+  }
   const tag = scenario !== "auto" ? scenario : ["hang", "fail", "quiet", "flood", "linger", "simple", "flip", "formats"].find((name) => text.includes(`[${name}]`)) ?? "script";
   notify(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } });
   notify(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "I will " } });
