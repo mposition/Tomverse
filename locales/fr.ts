@@ -2094,6 +2094,7 @@ export const fr = {
         empty: "Vous n'avez encore aucun assistant. Créez-en un pour donner vos propres instructions à un assistant.",
         publishedStatus: "Publié — révision {revision}, {files} fichier(s) de connaissances",
         draftStatus: "Brouillon — publiez-le avant de démarrer une conversation",
+        manageAction: "Gérer",
         newTitle: "Nouveau assistant IA",
         editTitle: "Modifier l'assistant IA",
         identityHeading: "Nom et description",

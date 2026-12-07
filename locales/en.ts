@@ -2111,6 +2111,7 @@ export const en = {
         empty: "You have no assistants yet. Create one to give an assistant your own instructions.",
         publishedStatus: "Published — revision {revision}, {files} knowledge file(s)",
         draftStatus: "Draft — publish it before starting a conversation",
+        manageAction: "Manage",
         newTitle: "New AI assistant",
         editTitle: "Edit AI assistant",
         identityHeading: "Name and description",

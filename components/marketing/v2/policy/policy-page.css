@@ -81,6 +81,11 @@
   .tv-page.tv-policy .legal-hero .legal-meta { margin: 0 0 24px; }
   /* The document tabs are 44px tall on a phone so each one is easy to tap. */
   .tv-page.tv-policy .pol-tabs a { display: inline-flex; align-items: center; min-height: 44px; }
+  /* The four tabs stay on one line on a phone and scroll sideways instead of wrapping into three
+     stacked rows that push the page title down. The current tab is scrolled into view by PolicyTabs. */
+  .tv-page.tv-policy .pol-tabs { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+  .tv-page.tv-policy .pol-tabs::-webkit-scrollbar { display: none; }
+  .tv-page.tv-policy .pol-tabs a { flex-shrink: 0; white-space: nowrap; }
 }
 
 /* ===== Safety ===== */
