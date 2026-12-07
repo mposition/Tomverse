@@ -18,6 +18,7 @@ import type { GitApprovalView, GitCommand, GitResultMap } from "./git-actions-co
 import type { DictationClip, DictationReply } from "./dictation-contract";
 import type { VoiceConversationCapability, VoiceReply, VoiceRequestInput, VoiceStreamEvent } from "./voice-contract";
 import type { BrowserCommand, BrowserState, ElementPick } from "./browser-contract";
+import type { ContextMenuEvent } from "./context-menu-contract";
 import type { ComputerCommand, ComputerResult, ComputerState } from "./computer-contract";
 import type { TerminalCommand, TerminalEvent, TerminalInfo, TerminalListing, TerminalReplayResult } from "./terminal-contract";
 import type { WebViewCommand, WebViewState } from "./web-view-contract";
@@ -362,6 +363,8 @@ export type Task = {
   /** Why the last turn of a live CLI task failed, cleaned; saved with the task so it reopens with the reason, not an empty page. */
   failureDetail?: string;
   failureNotice?: "cliEndedWithoutAnswer";
+  /** Why Desktop stopped the turn itself (not the person), kept with a stopped task so it reopens with the reason. */
+  stopNotice?: "cliRepeatedRequest";
   liveCliSelection?: string;
   pendingNativeApproval?: { callId: string; turnId: string };
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };
@@ -563,7 +566,8 @@ export type ApprovalRequest = {
   atPcOnly?: true;
   /**
    * A CLI request that names a credential file, a provider settings folder or a word that reads as one: the card says so, at this PC
-   * only, in every mode (owner decision 2026-12-07). An unattended run answers it no without a card (task-lanes.ts).
+   * only, in every mode but Allow all, where the runner approves it without the card (owner decisions 2026-12-07). An unattended run
+   * answers it no without a card (task-lanes.ts).
    */
   credentialNamed?: true;
   command?: { mode: string; file: string; args: string[]; cwd: string; display: string; env: string[]; timeoutMs: number; background?: boolean };
@@ -574,6 +578,11 @@ export type ApprovalRequest = {
    * task's reason, never a value. Approved at this computer only; the values reach the commands of the rest of that turn.
    */
   envGrant?: { names: string[]; reason: string };
+  /**
+   * Allow all (owner decision 2026-12-07): the main process answers this environment request itself, without showing it, when its
+   * own mode for the run is Allow all too; the values come from its environment, as Codex and Claude Code pass theirs on.
+   */
+  envGrantAuto?: true;
   /** The command runs on this computer outside the CLI's own sandbox (host-command.ts); the card says so. */
   outsideSandbox?: true;
   /** A provider CLI that reads without asking is about to start in a project holding credential files: the CLI and those files. */
@@ -623,6 +632,10 @@ export type DesktopApi = {
   subscribeCodeComputer: (listener: (state: ComputerState) => void) => () => void;
   subscribeCodeBrowser: (listener: (state: BrowserState) => void) => () => void;
   subscribeCodeBrowserPick: (listener: (pick: ElementPick) => void) => () => void;
+  /** A right-click in the workspace window that the page did not handle itself; a web link under it comes with a one-time token. */
+  subscribeContextMenu: (listener: (menu: ContextMenuEvent) => void) => () => void;
+  /** Opens the right-clicked link in the system browser by its token; false when the token is spent, old or not a web link. */
+  openContextLink: (token: string) => Promise<boolean>;
   /** A question the person asked from the Tomverse Chrome side panel, to put into the open Code task as if typed there. */
   subscribeChromeAsk: (listener: (ask: { id: string; text: string }) => void) => () => void;
   chromeAskResult: (id: string, ok: boolean) => Promise<void>;

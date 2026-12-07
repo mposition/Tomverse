@@ -3,6 +3,7 @@ import { PanelRightClose } from "lucide-react";
 import type { Language } from "../../../../lib/language";
 import { desktopTaskListCopy } from "../../../../locales/desktopTaskList";
 import { desktopTaskPanelCopy } from "../../../../locales/desktopTaskPanel";
+import { desktopContextMenuCopy } from "../../../../locales/desktopContextMenu";
 import type { Model, Task } from "../contract";
 import type { TaskPull } from "../github-pr-contract";
 import { DiffPanel } from "./DiffPanel";
@@ -10,6 +11,7 @@ import { IndependentReviewPanel } from "./IndependentReviewPanel";
 import { ReportedTaskList } from "./ReportedTaskList";
 import { TaskList } from "./TaskList";
 import { TaskPullCard } from "./TaskPullBadge";
+import { revealCodeMessage, useCodeChapters } from "./code-messages";
 import { taskListState, type TaskPanelMode, type TaskPanelSection } from "./task-panel";
 import "./task-panel.css";
 
@@ -35,6 +37,8 @@ export function TaskSidePanel({ task, models, language, mode, pullRequest, linke
   const listTitle = desktopTaskListCopy(language).title;
   const { native, reported, active } = taskListState(task);
   const panel = useRef<HTMLElement>(null);
+  const chapters = useCodeChapters(task);
+  const chaptersTitle = desktopContextMenuCopy(language).chapters;
   // A drawer takes the keyboard when it opens, as a dialog would; a column does not move the reader's focus.
   useEffect(() => { if (mode === "drawer") panel.current?.focus(); }, [mode]);
   // The review keeps its own labelled region inside, so its section is not labelled a second time.
@@ -62,6 +66,16 @@ export function TaskSidePanel({ task, models, language, mode, pullRequest, linke
             ? <ReportedTaskList rows={reported.rows} requested={reported.requested} active={active} language={language} />
             : <><h3>{listTitle}</h3><p className="code-task-panel-empty">{copy.noTaskList}</p></>}
       </section>
+      {chapters.length > 0 && <section {...sectionProps("chapters", chaptersTitle)}>
+        <h3>{chaptersTitle}</h3>
+        <ol className="code-task-panel-chapters">{chapters.map((chapter) => <li key={chapter.index}>
+          <button type="button" className="soft" data-testid="code-chapter" onClick={() => {
+            // A drawer covers the conversation: it steps aside for the message it brings into view.
+            if (mode === "drawer") onClose();
+            requestAnimationFrame(() => revealCodeMessage(chapter.index));
+          }}>{chapter.title || "#" + (chapter.index + 1)}</button>
+        </li>)}</ol>
+      </section>}
       <section {...sectionProps("changes", copy.changes)}>
         {task.changes.length > 0 ? <DiffPanel key={`changes-${task.id}`} changes={task.changes} language={language} open />
           : <><h3>{copy.changes}</h3><p className="code-task-panel-empty">{copy.noChanges}</p></>}

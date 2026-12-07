@@ -1040,11 +1040,11 @@ test("A CLI that can read credential files without asking starts in a project ho
       assert.notEqual(desktopNativeCopy[language].cliCredentialsDeclined, desktopNativeCopy.en.cliCredentialsDeclined, language);
     }
   }
-  // The runner asks before the CLI is started, in every mode, and a declined card ends the task with its own note and no
-  // second "could not start" line; the CLI's own approvals use the same answer path.
+  // The runner asks before the CLI is started, except under Allow all (owner decision 2026-12-07), and a declined card ends the
+  // task with its own note and no second "could not start" line; the CLI's own approvals use the same answer path.
   const runner = await readFile(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "host", "runner-process.ts"), "utf8");
   const body = runner.slice(runner.indexOf("async function executeProviderCli"), runner.indexOf("async function approveNativePatch"));
-  const gate = body.indexOf("const credentialCard = await credentialStartCard(command.provider, command.project.path, clean);");
+  const gate = body.indexOf("const credentialCard = canInspect(\"script\") ? null : await credentialStartCard(command.provider, command.project.path, clean);");
   assert.ok(gate > 0);
   assert.ok(gate < body.indexOf("return runProviderCli("), "asked before the CLI starts");
   assert.match(body, /if \(credentialCard && !await ask\(credentialCard, control\.abort\.signal\)\) \{\s*refusedStart = true;\s*leading\.push\(desktopCodeNotice\("cliCredentialsDeclined"\)\);\s*task\.status = "failed";\s*task\.entries = \[\.\.\.leading\];\s*return;/);
@@ -1053,7 +1053,7 @@ test("A CLI that can read credential files without asking starts in a project ho
   assert.match(body, /return signal\.aborted \? \{ action: "deny" as const \} : decision;/);
   assert.match(body, /const ask = .*\(await askDecision\(request, signal\)\)\.action === "once";/);
   assert.equal(body.match(/credentialStartCard\(/g)?.length, 1);
-  assert.ok(!/permission[^\n]*credentialStartCard|credentialStartCard[^\n]*permission/.test(body), "not tied to the mode");
+  assert.ok(body.indexOf("const canInspect = ") > 0 && body.indexOf("const canInspect = ") < gate, "Allow all is judged by the same check as every other card");
 });
 
 test("A Read only task on Antigravity is refused before it starts, with the reason in every language; the other CLIs are not", async () => {

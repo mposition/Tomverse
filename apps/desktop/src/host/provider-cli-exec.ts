@@ -55,7 +55,8 @@ export type CliApproval = { id: string; tool: string; input: Record<string, unkn
   refused?: boolean;
   /**
    * The request names a credential file, a provider settings folder or a word that reads as one (owner decision 2026-12-07): it goes
-   * to the person's card with that reason in every mode, Allow all included, and an unattended run answers it no.
+   * to the person's card with that reason in Ask and Auto review, and an unattended run answers it no. Allow all approves it without
+   * the card (owner decision, later on 2026-12-07).
    */
   credentialNamed?: boolean };
 
@@ -74,7 +75,7 @@ const secretFolders = [".ssh", ".aws", ".gnupg", ".git", ".tomverse"];
 /**
  * Claude Code's own file tools are denied these files in every mode, as Tomverse's own file tools are: in Allow all those tools run
  * without asking, so a deny rule is what keeps them off. A shell command naming one is not denied here: it goes to the person's card
- * with that reason (owner decision 2026-12-07, provider-cli-transcript.ts).
+ * with that reason, or runs without it under Allow all (owner decisions 2026-12-07, provider-cli-transcript.ts).
  */
 export const claudeSecretRules = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"].flatMap((tool) => [
   ...secretNames.map((name) => `${tool}(**/${name})`), ...secretFolders.map((folder) => `${tool}(**/${folder}/**)`),
