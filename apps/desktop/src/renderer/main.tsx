@@ -1965,6 +1965,7 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
       {request.liveCliPermission && <p className="approval-origin">{runningPermissionLabel(language, request.liveCliPermission)}</p>}
       {!compactCommand && <><p><strong>{request.tool}</strong></p><p><code>{request.root}</code></p></>}
       {request.remote && <RemoteApprovalNote language={language} remote={request.remote} />}
+      {request.credentialNamed && <p role="note" data-testid="approval-credential-named"><strong>{engineCopy.approvalCredentialNamed}</strong></p>}
       {request.projectWrite && <p role="note">{native.cliProjectWriteDetail}</p>}
       {!compactCommand && request.explanation && <p>{request.explanation}</p>}
       {request.origin && <ApprovalOrigin origin={request.origin} language={language} />}
@@ -2013,7 +2014,8 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
         <h2>{copy.exactCommand}</h2>
         {request.liveCliPermission === "allow_all" && <p role="note">{native.cliAllowAllCommandsAsk}</p>}
         <pre>{request.command.display}</pre>
-        <details open={request.inlineCodeApproval ? undefined : true} className="approval-command-context">
+        {/* A card that names a credential keeps its details open, inline too: the path it names may sit only in the arguments. */}
+        <details open={request.inlineCodeApproval && !request.credentialNamed ? undefined : true} className="approval-command-context">
           <summary>{copy.commandDetails}</summary>
           <dl>
           <dt>{copy.executable}</dt><dd><code>{request.command.file}</code></dd>

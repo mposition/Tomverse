@@ -51,8 +51,13 @@ export function readCodexWriteRequest(message: string): string | null {
 }
 
 export type CliApproval = { id: string; tool: string; input: Record<string, unknown>;
-  /** The request names a credential file or a provider settings folder: the card is never shown, and the answer is no. */
-  refused?: boolean };
+  /** The card cannot show the request as the CLI would run it (no command text, nothing named, more than is read): never shown, answered no. */
+  refused?: boolean;
+  /**
+   * The request names a credential file, a provider settings folder or a word that reads as one (owner decision 2026-12-07): it goes
+   * to the person's card with that reason in every mode, Allow all included, and an unattended run answers it no.
+   */
+  credentialNamed?: boolean };
 
 type Json = Record<string, unknown>;
 const isRecord = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -66,7 +71,11 @@ const claudeShell = ["Bash", "PowerShell"];
 const secretNames = [".env*", ".npmrc", ".netrc", ".pgpass", ".htpasswd", ".git-credentials", ".pypirc", "*.pem", "*.key", "*.p12", "*.pfx", "*.keystore",
   "*.jks", "*.asc", "*.ppk", "id_rsa*", "id_ed25519*", "id_dsa*", "id_ecdsa*", "credential*", "secret*", "*service?account*.json", "*service-account*.json", "*gcp?key*.json", "*gcp-key*.json"];
 const secretFolders = [".ssh", ".aws", ".gnupg", ".git", ".tomverse"];
-/** Reading or changing one of these is denied in every mode, as Tomverse's own file tools do; a request naming one is never shown to the person. */
+/**
+ * Claude Code's own file tools are denied these files in every mode, as Tomverse's own file tools are: in Allow all those tools run
+ * without asking, so a deny rule is what keeps them off. A shell command naming one is not denied here: it goes to the person's card
+ * with that reason (owner decision 2026-12-07, provider-cli-transcript.ts).
+ */
 export const claudeSecretRules = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"].flatMap((tool) => [
   ...secretNames.map((name) => `${tool}(**/${name})`), ...secretFolders.map((folder) => `${tool}(**/${folder}/**)`),
 ]);
@@ -256,8 +265,9 @@ export function withLoopbackNoProxy(env: Record<string, string>): Record<string,
  * allow rules or hooks), and the tool list is the hard limit of what the run can reach. The approvals it asks for come back
  * over the stream protocol (`--permission-prompt-tool stdio`; without it Claude Code denies them without asking). Skills are off.
  * Allow all approves every request without the card (owner decision 2026-12-06, as Codex's full access and Claude Code's
- * bypass mode do), except a request naming a credential file, which is refused, and a project with a restrictive rule, which
- * still asks (runner-process.ts). That refusal reads names only; an approved command can read whatever the account can.
+ * bypass mode do), except a request naming a credential file, which goes to the card with that reason (owner decision
+ * 2026-12-07), and a project with a restrictive rule, which still asks (runner-process.ts). That check reads names only; a command
+ * approved without the card can read whatever the account can.
  * The credential deny rules apply to the commands Claude Code runs without asking too.
  */
 export function claudeArguments(input: { plan: CliPermissionPlan; sessionId: string; platform?: NodeJS.Platform; model?: string; diffOnly?: boolean; mcp?: CliMcpServer; mcpConfigFile?: string }): string[] {

@@ -153,7 +153,7 @@ test("Read only denies every write and command request without a card, and allow
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("Ask and Auto review send every request to the card as what it is, and never show a credential request", async () => {
+test("Ask and Auto review send every request to the card as what it is, a credential request with that reason", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "tomverse-acp-perm-"));
   try {
     for (const mode of ["ask", "auto_review"] as const) {
@@ -179,14 +179,16 @@ test("Ask and Auto review send every request to the card as what it is, and neve
         { kind: "edit", title: "Write", locations: [{ path: "/home/p/.qwen/subscription_credentials.json" }] },
         { kind: "read", title: "Read", rawInput: { path: "/home/p/.grok/auth.json" } },
         { kind: "execute", title: "cat", rawInput: { command: "cat ~/.vibe/.env" } },
-        { kind: "execute", title: "cat ~/.kimi-code/credentials/x" },
         { kind: "other", title: "x", rawInput: { files: ["a.ts", ".gemini/antigravity-cli/token"] } },
         { kind: "edit", title: "Write", content: [{ type: "diff", path: ".env", oldText: null, newText: "A=1" }] },
       ]) {
-        const refused = decide(credential);
-        assert.equal(refused.verdict, "refuse", JSON.stringify(credential));
-        assert.equal(refused.approval.refused, true);
+        // A credential name goes to the card with that reason, never refused unseen (owner decision 2026-12-07).
+        const asked = decide(credential);
+        assert.equal(asked.verdict, "ask", JSON.stringify(credential));
+        assert.deepEqual([asked.approval.refused, asked.approval.credentialNamed], [undefined, true], JSON.stringify(credential));
       }
+      // A command named only in its title has no command text to show: that refuses it, whatever the title names.
+      assert.equal(decide({ kind: "execute", title: "cat ~/.kimi-code/credentials/x" }).verdict, "refuse");
     }
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -208,9 +210,9 @@ test("Allow all approves only a file edit inside the project; commands, network 
     assert.equal(decide({ kind: "move", title: "Move", locations: [{ path: join(cwd, "a.ts") }] }), "ask");
     assert.equal(decide({ kind: "fetch", title: "Fetch" }), "ask");
     assert.equal(decide({ kind: "read", title: "Read", locations: [{ path: join(cwd, "a.ts") }] }), "ask");
-    // A credential file is refused in every mode.
-    assert.equal(decide({ kind: "edit", title: "Edit", locations: [{ path: join(cwd, ".env") }], content: diff(join(cwd, ".env")) }), "refuse");
-    assert.equal(decide({ kind: "edit", title: "Edit", locations: [{ path: "/home/p/.vibe/.env" }] }), "refuse");
+    // A credential file is never allowed without the card, Allow all included: it is asked.
+    assert.equal(decide({ kind: "edit", title: "Edit", locations: [{ path: join(cwd, ".env") }], content: diff(join(cwd, ".env")) }), "ask");
+    assert.equal(decide({ kind: "edit", title: "Edit", locations: [{ path: "/home/p/.vibe/.env" }] }), "ask");
     // No "allow once" option, no automatic yes.
     assert.equal(classifyAcpPermission({ ...request({ kind: "edit", locations: [{ path: "a.ts" }] }), options: [options[2]] }, { cwd, plan }).verdict, "ask");
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -241,7 +243,7 @@ test("A command request without command text is refused unseen: the title is nev
     }
     // The credential check reads the command itself, not its description.
     const plan = cliPermissionPlan("qwen", "ask");
-    assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Show the build log", rawInput: { command: "type %USERPROFILE%\\.qwen\\settings.json" } }), { cwd, plan }).verdict, "refuse");
+    assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Show the build log", rawInput: { command: "type %USERPROFILE%\\.qwen\\settings.json" } }), { cwd, plan }).approval.credentialNamed, true);
     assert.equal(classifyAcpPermission(request({ kind: "execute", title: "cat ~/.vibe/.env", rawInput: { command: "ls" } }), { cwd, plan }).verdict, "ask");
     assert.equal(classifyAcpPermission(request({ kind: "execute", title: "x" }), { cwd, plan: cliPermissionPlan("qwen", "read_only") }).verdict, "deny");
   } finally { await rm(cwd, { recursive: true, force: true }); }
@@ -260,7 +262,7 @@ test("A read or search that names no place is denied in Read only and goes to th
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
 
-test("A link in the project that leads to a credential file is refused whatever it is called, and one that leads outside is not inside", async (t) => {
+test("A link in the project that leads to a credential file is asked whatever it is called, and one that leads outside is not inside", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "tomverse-acp-link-"));
   try {
     const cwd = join(root, "project");
@@ -280,8 +282,8 @@ test("A link in the project that leads to a credential file is refused whatever 
       assert.ok(namesCredential(target, cwd), target);
       assert.ok(!insideProject(target, cwd), target);
       for (const toolCall of [{ kind: "read", locations: [{ path: target }] }, { kind: "edit", title: "Edit", locations: [{ path: join(cwd, target) }] }, { kind: "search", rawInput: { path: target } }]) {
-        assert.equal(classifyAcpPermission(request(toolCall), { cwd, plan: plans.ask }).verdict, "refuse", `${target} ask`);
-        assert.equal(classifyAcpPermission(request(toolCall), { cwd, plan: plans.allow_all }).verdict, "refuse", `${target} allow_all`);
+        assert.equal(classifyAcpPermission(request(toolCall), { cwd, plan: plans.ask }).approval.credentialNamed, true, `${target} ask`);
+        assert.equal(classifyAcpPermission(request(toolCall), { cwd, plan: plans.allow_all }).verdict, "ask", `${target} allow_all`);
         assert.equal(classifyAcpPermission(request(toolCall), { cwd, plan: plans.read_only }).verdict, "deny", `${target} read_only`);
       }
     }
@@ -292,7 +294,8 @@ test("A link in the project that leads to a credential file is refused whatever 
     for (const target of dangling) {
       assert.equal(realPathOf(target, cwd), null, target);
       assert.ok(!insideProject(target, cwd), target);
-      assert.equal(classifyAcpPermission(request({ kind: "edit", title: "Edit", locations: [{ path: join(cwd, target) }] }), { cwd, plan: plans.allow_all }).verdict, "refuse", target);
+      const unknown = classifyAcpPermission(request({ kind: "edit", title: "Edit", locations: [{ path: join(cwd, target) }] }), { cwd, plan: plans.allow_all });
+      assert.deepEqual([unknown.verdict, unknown.approval.credentialNamed], ["ask", true], target);
     }
     // An ordinary path next to them is not.
     assert.ok(!namesCredential("notes.txt", cwd));
@@ -374,8 +377,9 @@ test("Vibe asks with only the call's id: what its earlier tool_call said is what
     const bash = ask("effect-2", "ask");
     assert.deepEqual([bash.verdict, bash.approval.tool, bash.approval.input.command], ["ask", "Bash", "printf 'hi' > hello.txt && cat hello.txt"]);
     assert.equal(ask("effect-2", "allow_all").verdict, "ask", "a command still asks in Allow all");
-    assert.equal(ask("effect-3", "allow_all").verdict, "refuse");
-    assert.equal(ask("effect-3", "ask").approval.refused, true);
+    // A credential file the earlier call named is asked with that reason, in Allow all too.
+    assert.equal(ask("effect-3", "allow_all").verdict, "ask");
+    assert.equal(ask("effect-3", "ask").approval.credentialNamed, true);
     // A request that says nothing, with nothing tracked, is refused without a card (denied in Read only).
     for (const mode of ["ask", "auto_review", "allow_all"] as const) {
       const empty = classifyAcpPermission({ sessionId: "s", toolCall: { toolCallId: "effect-ghost" }, options: vibeOptions }, { cwd, plan: cliPermissionPlan("mistral", mode) });
@@ -409,7 +413,7 @@ test("Kimi streams a call's arguments as JSON text before it asks: a whole objec
     // Text that is not yet, or not at all, one JSON object is not used: a command with no command text is refused.
     assert.equal(ask("0:tool_3", "Bash", "ask").verdict, "refuse");
     assert.equal(ask("0:tool_6", "Bash", "ask").verdict, "refuse");
-    assert.equal(ask("0:tool_4", "Write", "allow_all").verdict, "refuse");
+    assert.deepEqual([ask("0:tool_4", "Write", "allow_all").verdict, ask("0:tool_4", "Write", "allow_all").approval.credentialNamed], ["ask", true]);
     const again = ask("0:tool_5", "Write", "ask");
     assert.deepEqual(again.approval.input, { file_path: "a.md", content: "A" });
     // The request's own text ("Requesting approval...") is never taken for the call's input.
@@ -449,7 +453,8 @@ test("Antigravity names its arguments in its own way and sends options with no k
       { cwd, plan: cliPermissionPlan("google", "ask") });
     assert.deepEqual([card.approval.tool, card.approval.input], ["Write", { file_path: join(cwd, "hello.txt"), content: "hi", otherArguments: { Overwrite: true } }]);
     for (const toolCall of [{ kind: "edit", rawInput: { Content: "x", Path: "/home/p/.gemini/antigravity-cli/state" } }, { kind: "execute", rawInput: { CommandLine: "type ~/.gemini/config" } }]) {
-      assert.equal(classifyAcpPermission({ sessionId: "s", options: bare, toolCall }, { cwd, plan: cliPermissionPlan("google", "ask") }).verdict, "refuse");
+      const asked = classifyAcpPermission({ sessionId: "s", options: bare, toolCall }, { cwd, plan: cliPermissionPlan("google", "ask") });
+      assert.deepEqual([asked.verdict, asked.approval.credentialNamed], ["ask", true]);
     }
     // Options that carry a kind of their own are not guessed from their ids.
     const named = classifyAcpPermission({ sessionId: "s", toolCall: { kind: "read", rawInput: { Path: join(cwd, "a") } }, options: [{ optionId: "allow", kind: "allow_always" }, { optionId: "deny", kind: "reject_always" }] },
@@ -575,7 +580,7 @@ test("A Read only run advertises no file system or terminal, runs in the project
   });
 });
 
-test("Ask puts the requests on the card one at a time, refuses credential requests unseen, and only ever answers allow once", async () => {
+test("Ask puts the requests on the card one at a time, credential requests with that reason, and only ever answers allow once", async () => {
   await withProject(async (directory) => {
     const record = join(directory, "..", `acp-record-${Date.now()}-ask.json`);
     const approvals: CliApproval[] = [];
@@ -587,7 +592,7 @@ test("Ask puts the requests on the card one at a time, refuses credential reques
       approvals.push(approval);
       await new Promise((resolve) => setTimeout(resolve, 20));
       open -= 1;
-      // The person says yes to everything: a request the adapter refuses must still be answered no.
+      // The person says yes to everything: what the card asked is answered yes, a credential request too, since the person saw it.
       return true;
     } });
     const result = await runProviderCli(run);
@@ -596,15 +601,16 @@ test("Ask puts the requests on the card one at a time, refuses credential reques
     assert.equal(result.status, "completed");
     assert.equal(overlapped, false);
     assert.deepEqual(approvals.map(({ id }) => id), ["t-echo", "t-edit", "t-out", "t-cred", "t-cmd", "t-read", "t-auth"]);
-    assert.deepEqual(approvals.filter(({ refused }) => refused).map(({ id }) => id), ["t-cred", "t-cmd", "t-auth"]);
+    assert.deepEqual(approvals.filter(({ refused }) => refused).map(({ id }) => id), []);
+    assert.deepEqual(approvals.filter(({ credentialNamed }) => credentialNamed).map(({ id }) => id), ["t-cred", "t-cmd", "t-auth"]);
     assert.equal(approvals[0]!.tool, "Bash");
     assert.equal(approvals[1]!.tool, "Write");
-    for (const name of ["run-echo", "edit-project", "edit-outside", "read-project"]) assert.ok(allowed(outcomeOf(seen, name)), name);
-    for (const name of ["edit-credential", "command-credential", "read-grok-auth"]) assert.ok(rejected(outcomeOf(seen, name)), name);
+    for (const name of ["run-echo", "edit-project", "edit-outside", "read-project", "edit-credential", "command-credential", "read-grok-auth"]) assert.ok(allowed(outcomeOf(seen, name)), name);
     assert.ok(seen.outcomes.every(({ outcome }) => outcome.optionId !== "always"));
     assert.deepEqual(seen.modeSets, [], "a mode that asks is kept");
     assert.ok(run.events.some((event) => event.type === "command" && event.state === "done" && event.output === "hi\n"));
-    assert.ok(run.events.some((event) => event.type === "command" && event.state === "failed"));
+    // Every request was answered yes on the card, so no command was turned away (a declined one fails: see the next test).
+    assert.ok(!run.events.some((event) => event.type === "command" && event.state === "failed"));
   });
 });
 
@@ -621,17 +627,19 @@ test("A declined request, a failing approver and a missing approver all answer n
   });
 });
 
-test("Allow all approves an edit inside the project without a card; commands and edits outside still ask", async () => {
+test("Allow all approves an edit inside the project without a card; commands, edits outside and credential requests still ask", async () => {
   await withProject(async (directory) => {
     const record = join(directory, "..", `acp-record-${Date.now()}-all.json`);
     const approvals: CliApproval[] = [];
-    const run = acpRun(directory, { scenario: "script", record }, { mode: "allow_all", provider: "xai", approve: async (approval) => { approvals.push(approval); return !approval.refused; } });
+    const run = acpRun(directory, { scenario: "script", record }, { mode: "allow_all", provider: "xai", approve: async (approval) => { approvals.push(approval); return !approval.credentialNamed; } });
     const result = await runProviderCli(run);
     const seen = await seenIn(record);
     await rm(record, { force: true });
     assert.equal(result.status, "completed");
     assert.deepEqual(seen.args, ["--permission-mode", "default", "--no-auto-update", "agent", "--no-leader", "stdio"]);
     assert.deepEqual(approvals.map(({ id }) => id), ["t-echo", "t-out", "t-cred", "t-cmd", "t-read", "t-auth"]);
+    // Allow all never answers a credential request itself: it reaches the card marked, and the person here says no.
+    assert.deepEqual(approvals.filter(({ credentialNamed }) => credentialNamed).map(({ id }) => id), ["t-cred", "t-cmd", "t-auth"]);
     assert.ok(allowed(outcomeOf(seen, "edit-project")));
     assert.ok(allowed(outcomeOf(seen, "run-echo")));
     for (const name of ["edit-credential", "command-credential", "read-grok-auth"]) assert.ok(rejected(outcomeOf(seen, name)), name);
@@ -851,10 +859,12 @@ test("The requests of the real CLIs, replayed by a stand-in agent, reach the car
       assert.deepEqual(seen.outcomes.map(({ name }) => name), names);
       return { approvals, seen };
     };
-    // Ask: every readable request reaches the card whole; credential, empty and argument-less ones are refused and answered no.
+    // Ask: every readable request reaches the card whole, a credential one marked with that reason; empty and argument-less ones
+    // are refused and answered no.
     const ask = await run("ask");
     const shown = ask.approvals.filter(({ refused }) => !refused);
-    assert.deepEqual(ask.approvals.filter(({ refused }) => refused).map(({ id }) => id).sort(), ["0:tool_3", "0:tool_4", "effect-3", "effect-ghost", "unknown"]);
+    assert.deepEqual(ask.approvals.filter(({ refused }) => refused).map(({ id }) => id).sort(), ["0:tool_4", "effect-ghost"]);
+    assert.deepEqual(ask.approvals.filter(({ credentialNamed }) => credentialNamed).map(({ id }) => id).sort(), ["0:tool_3", "effect-3", "unknown"]);
     const byId = Object.fromEntries(ask.approvals.map((approval) => [approval.id, approval]));
     assert.deepEqual([byId["effect-1"]!.tool, byId["effect-1"]!.input], ["Write", { file_path: "hello.txt", content: "hi" }]);
     assert.equal(byId["effect-2"]!.input.command, "printf 'hi' > hello.txt && cat hello.txt");
@@ -863,18 +873,19 @@ test("The requests of the real CLIs, replayed by a stand-in agent, reach the car
     assert.equal(byId["m1"]!.tool, "Write");
     assert.equal(byId["m2"]!.input.command, "od -c notes.md | head -5");
     assert.ok(shown.length >= 8);
-    for (const name of ["vibe-credential", "vibe-unknown", "kimi-credential", "kimi-partial"]) assert.ok(rejected(outcomeOf(ask.seen, name)), name);
-    for (const name of ["vibe-edit", "vibe-bash", "kimi-write", "kimi-bash", "minimax-write", "minimax-bash"]) assert.ok(allowed(outcomeOf(ask.seen, name)), name);
-    // Antigravity's options have no kind: "allow" and "deny" are picked by their ids, and a credential is answered "deny".
+    for (const name of ["vibe-unknown", "kimi-partial"]) assert.ok(rejected(outcomeOf(ask.seen, name)), name);
+    // The person here says yes to every card, a credential request too: it is theirs to answer.
+    for (const name of ["vibe-edit", "vibe-bash", "kimi-write", "kimi-bash", "minimax-write", "minimax-bash", "vibe-credential", "kimi-credential"]) assert.ok(allowed(outcomeOf(ask.seen, name)), name);
+    // Antigravity's options have no kind: "allow" and "deny" are picked by their ids.
     assert.equal(outcomeOf(ask.seen, "agy-bash")?.optionId, "allow");
-    assert.equal(outcomeOf(ask.seen, "agy-credential")?.optionId, "deny");
+    assert.equal(outcomeOf(ask.seen, "agy-credential")?.optionId, "allow");
     assert.ok(ask.seen.outcomes.every(({ outcome }) => outcome.optionId !== "always" && outcome.optionId !== "permanent"));
 
     // Allow all: an edit inside the project is answered without a card, in each CLI's own format; commands still ask.
     const all = await run("allow_all");
     const asked = all.approvals.map(({ id }) => id);
     for (const id of ["effect-1", "0:tool_1", "m1"]) assert.ok(!asked.includes(id), `${id} needs no card`);
-    for (const id of ["effect-2", "0:tool_2", "m2"]) assert.ok(asked.includes(id), `${id} asks`);
+    for (const id of ["effect-2", "0:tool_2", "m2", "effect-3", "0:tool_3"]) assert.ok(asked.includes(id), `${id} asks`);
     for (const name of ["vibe-edit", "kimi-write", "agy-write", "minimax-write"]) assert.ok(allowed(outcomeOf(all.seen, name)), name);
     assert.equal(outcomeOf(all.seen, "agy-write")?.optionId, "allow");
 
@@ -1029,7 +1040,7 @@ test("A Read only task on Antigravity is refused before it starts, with the reas
   assert.match(body, /!refusedReadOnly &&/);
 });
 
-test("A command that names a link or a folder leading to a credential store is refused, in every mode", async (t) => {
+test("A command that names a link or a folder leading to a credential store is asked with that reason, in every mode", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "tomverse-acp-cmd-"));
   try {
     const cwd = join(root, "project");
@@ -1047,7 +1058,7 @@ test("A command that names a link or a folder leading to a credential store is r
     for (const command of commands) {
       for (const mode of ["ask", "auto_review", "allow_all"] as const) {
         const decision = classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command } }), { cwd, plan: cliPermissionPlan("qwen", mode) });
-        assert.deepEqual([decision.verdict, decision.approval.refused], ["refuse", true], `${mode}: ${command}`);
+        assert.deepEqual([decision.verdict, decision.approval.credentialNamed], ["ask", true], `${mode}: ${command}`);
       }
       assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command } }), { cwd, plan: cliPermissionPlan("qwen", "read_only") }).verdict, "deny", command);
       assert.ok(commandNamesCredential(command, cwd), command);
@@ -1060,7 +1071,7 @@ test("A command that names a link or a folder leading to a credential store is r
   } finally { await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
 
-test("A command that names a credential file through shell quoting, escapes, braces or a wildcard is refused", async () => {
+test("A command that names a credential file through shell quoting, escapes, braces or a wildcard is caught and asked with that reason", async () => {
   await withProject(async (cwd) => {
     await writeFile(join(cwd, ".env"), "SECRET=1");
     await mkdir(join(cwd, ".qwen"));
@@ -1072,7 +1083,7 @@ test("A command that names a credential file through shell quoting, escapes, bra
       "cat .${UNSET}env", "cat .e$X", "cat \"$X\"env", "cat .e${X:-}nv", "cat $(printf .e; printf nv)", "cat <(cat notes.txt)", "Get-Content \"$(\".e\")nv\""];
     for (const command of refused) {
       assert.ok(commandNamesCredential(command, cwd), command);
-      assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command } }), { cwd, plan: cliPermissionPlan("qwen", "ask") }).verdict, "refuse", command);
+      assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command } }), { cwd, plan: cliPermissionPlan("qwen", "ask") }).approval.credentialNamed, true, command);
     }
     // Quoting, braces and wildcards that reach no credential file still go to the card.
     for (const command of ["cat \"notes.txt\"", "ls *.txt", "ls docs/*", "echo {a,b}", "git log --format='%h %s'", "cat no?es.txt",
@@ -1107,23 +1118,27 @@ test("A command is judged from every working folder its request names", async (t
     await mkdir(join(home, ".qwen"), { recursive: true });
     await writeFile(join(home, ".qwen", "settings.json"), "{}");
     try { await symlink(join(home, ".qwen"), join(cwd, "docs", "cfg"), process.platform === "win32" ? "junction" : "dir"); } catch { t.skip("This system does not allow links."); return; }
-    const ask = (rawInput: Record<string, unknown>) => classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput }), { cwd, plan: cliPermissionPlan("qwen", "ask") }).verdict;
+    // "credential": asked, with the reason that it names a credential store or cannot be judged without running it.
+    const ask = (rawInput: Record<string, unknown>) => {
+      const decision = classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput }), { cwd, plan: cliPermissionPlan("qwen", "ask") });
+      return decision.approval.credentialNamed ? "credential" : decision.verdict;
+    };
     // From the project the word leads nowhere; from `docs` it is the link to the settings folder.
     assert.equal(ask({ command: "cat cfg/settings.json" }), "ask");
-    for (const key of ["cwd", "workdir", "Cwd", "directory", "working_directory"]) assert.equal(ask({ command: "cat cfg/settings.json", [key]: "docs" }), "refuse", key);
+    for (const key of ["cwd", "workdir", "Cwd", "directory", "working_directory"]) assert.equal(ask({ command: "cat cfg/settings.json", [key]: "docs" }), "credential", key);
     assert.equal(ask({ command: "ls", cwd: "docs" }), "ask");
-    // A working folder that is not a path refuses.
-    assert.equal(ask({ command: "ls", cwd: 5 }), "refuse");
-    assert.equal(ask({ command: "ls", cwd: "docs\u0000" }), "refuse");
-    // A move inside the command is followed; a move that cannot be followed refuses.
+    // A working folder that is not a path cannot be judged: it is asked as one.
+    assert.equal(ask({ command: "ls", cwd: 5 }), "credential");
+    assert.equal(ask({ command: "ls", cwd: "docs\u0000" }), "credential");
+    // A move inside the command is followed; a move that cannot be followed is asked as one.
     for (const command of ["cd docs && cat cfg/settings.json", "cd docs; head cfg/settings.json", "pushd docs && cat cfg/settings.json",
-      "Set-Location -Path docs; Get-Content cfg/settings.json", "cd $SOMEWHERE && ls", "cd do* && ls"]) assert.equal(ask({ command }), "refuse", command);
+      "Set-Location -Path docs; Get-Content cfg/settings.json", "cd $SOMEWHERE && ls", "cd do* && ls"]) assert.equal(ask({ command }), "credential", command);
     assert.equal(ask({ command: "cd docs && ls" }), "ask");
     // A variable is read with its value: here one names the folder that holds the link.
     process.env.TV_ACP_TEST_DOCS = join(cwd, "docs");
     try {
       for (const command of ["cat $TV_ACP_TEST_DOCS/cfg/settings.json", "cat ${TV_ACP_TEST_DOCS}/cfg/settings.json", "Get-Content $env:TV_ACP_TEST_DOCS/cfg/settings.json",
-        "type %TV_ACP_TEST_DOCS%/cfg/settings.json"]) assert.equal(ask({ command }), "refuse", command);
+        "type %TV_ACP_TEST_DOCS%/cfg/settings.json"]) assert.equal(ask({ command }), "credential", command);
       assert.equal(ask({ command: "ls $TV_ACP_TEST_DOCS" }), "ask");
     } finally { delete process.env.TV_ACP_TEST_DOCS; }
   } finally { await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
@@ -1381,12 +1396,13 @@ test("The card reads only the groups it shows: every other field of the argument
     // Even two commands that disagree stay on it as they are: all are checked, none stands in for the other.
     const two = decide("edit", { path: "a.md", content: "x", command: "ls", CommandLine: "pwd" });
     assert.deepEqual([two.verdict, two.approval.input.otherArguments], ["ask", { command: "ls", CommandLine: "pwd" }]);
-    // An edit that carries a command is never approved without the card, and a command that names a credential store is refused.
+    // An edit that carries a command is never approved without the card, and a command that names a credential store is asked with that reason.
     for (const mode of ["allow_all"] as const) assert.equal(decide("edit", { path: "a.md", content: "x", command: "ls" }, mode).verdict, "ask");
-    assert.equal(decide("edit", { path: "a.md", content: "x", command: "cat ~/.qwen/settings.json" }).verdict, "refuse");
-    assert.equal(decide("edit", { path: "a.md", content: "x", CommandLine: "cat ~/.qwen/settings.json", command: "ls" }, "allow_all").verdict, "refuse");
+    assert.equal(decide("edit", { path: "a.md", content: "x", command: "cat ~/.qwen/settings.json" }).approval.credentialNamed, true);
+    const allowAll = decide("edit", { path: "a.md", content: "x", CommandLine: "cat ~/.qwen/settings.json", command: "ls" }, "allow_all");
+    assert.deepEqual([allowAll.verdict, allowAll.approval.credentialNamed], ["ask", true]);
     assert.equal(decide("edit", { path: "a.md", content: "x", command: "ls" }, "read_only").verdict, "deny");
-    assert.equal(decide("other", { command: "ls", CommandLine: "cat ~/.vibe/.env" }).verdict, "refuse");
+    assert.equal(decide("other", { command: "ls", CommandLine: "cat ~/.vibe/.env" }).approval.credentialNamed, true);
     // The groups an edit card does show are still read: names that disagree are refused there.
     assert.equal(decide("edit", { path: "a.md", filePath: "b.md", content: "x", command: "ls" }).verdict, "refuse");
     assert.equal(decide("execute", { command: "ls", CommandLine: "pwd", path: "a.md" }).verdict, "refuse");
@@ -1433,8 +1449,8 @@ test("An edit card shows the files it edits: a location of the request anywhere 
     assert.deepEqual(JSON.parse(shown?.explanation ?? "{}").locationPaths, [join(cwd, "docs"), outside]);
     const fetched = classifyAcpPermission(request({ kind: "fetch", title: "Fetch", locations: [{ path: outside }] }), { cwd, plan: cliPermissionPlan("mistral", "ask") });
     assert.deepEqual([fetched.verdict, fetched.approval.input.paths], ["ask", [outside]]);
-    // A location that names a credential store is refused on any card.
-    assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command: "ls" }, locations: [{ path: "/home/p/.qwen/settings.json" }] }), { cwd, plan: cliPermissionPlan("mistral", "ask") }).verdict, "refuse");
+    // A location that names a credential store is asked with that reason on any card.
+    assert.equal(classifyAcpPermission(request({ kind: "execute", title: "Run", rawInput: { command: "ls" }, locations: [{ path: "/home/p/.qwen/settings.json" }] }), { cwd, plan: cliPermissionPlan("mistral", "ask") }).approval.credentialNamed, true);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
