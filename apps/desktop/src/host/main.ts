@@ -1928,7 +1928,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   const liveCliPermission = cliPermissionPlan(provider, permission).grants;
   const task: Task = { ...liveCliConversation(history, text, references), id, root: project.path, status: "starting",
     worktree: worktree?.info, execution: liveCliExecution(provider), effort: "default", checks: [], transmission: [],
-    readOnly: liveCliPermission === "read_only", liveCliPermission, savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model, liveCliTests: history?.liveCliTests };
+    readOnly: liveCliPermission === "read_only", liveCliPermission, savedLocally: !!home, liveCli: true, liveCliModel, liveCliSelection: draft.model, liveCliTests: history?.liveCliTests, cliSummary: history?.cliSummary };
   const selected = state.task;
   const apiEvidence = linkedHome && previous ? { transmission: previous.transmission, apiUsage: previous.apiUsage, checks: previous.checks } : undefined;
   interactiveCodeRuns.set(run, { source, owner: session, taskId: id, apiEvidence, ...(home ? { history: { home, mode } } : {}) });
@@ -1945,7 +1945,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
         ...(!project.remote && browserTools().agent ? { browserAgent: true, ...(browserTools().web ? { browserWeb: true } : {}), ...(browserTools().chrome ? { browserChrome: true } : {}) } : {}),
         // The screen too, when the person turned it on; only the open task's requests are answered (codeAgentRun).
         ...(!project.remote && computer.host.toolsAvailable() ? { computerUse: true } : {}), projectTrustKey: !worktree ? projectTrustKeyFor(project) : undefined, selection: draft.model, independentReview: draft.independentReview,
-        ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests },
+        ...(history ? { previous: { title: history.title, plan: history.plan, entries: history.entries, changes: history.changes, references: history.references, liveCliTests: history.liveCliTests, cliSummary: history.cliSummary },
           historyContext: liveCliContext(history, cleanHistory) } : {}),
         ...(chosen ? { model: chosen, modelName: liveCliModel ?? undefined } : {}),
         protectedRoot: app.getPath("userData"), references, ...(home && id ? { history: { id, directory: nativeSessionDirectory(home, id) } } : {}),
