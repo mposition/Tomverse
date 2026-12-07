@@ -13,7 +13,12 @@ const grok = IMAGE_MODEL_REGISTRY.find((model: { id: string }) => model.id === "
 assert.ok(grok);
 const recraft = IMAGE_MODEL_REGISTRY.find((model: { id: string }) => model.id === "recraftv4_pro");
 assert.ok(recraft);
+const previousEditFlag = process.env.IMAGE_RECRAFT_EDIT_ENABLED;
 process.env.IMAGE_RECRAFT_EDIT_ENABLED = "true";
+test.after(() => {
+  if (previousEditFlag === undefined) delete process.env.IMAGE_RECRAFT_EDIT_ENABLED;
+  else process.env.IMAGE_RECRAFT_EDIT_ENABLED = previousEditFlag;
+});
 
 const source = {
   id: "source-image", conversationId: "conv", groupId: "group", status: "succeeded",
@@ -26,6 +31,7 @@ const source = {
 let visible = true;
 let reserved: Record<string, unknown>[] = [];
 let assistant: Record<string, unknown> | undefined;
+let replay: { id: string; targets: unknown[] } | null = null;
 
 mock.module(mod("lib/chatRouteSession.ts"), { namedExports: {
   resolveChatRouteSession: async () => ({ session: { user: { id: "owner" } } }),
@@ -48,7 +54,10 @@ mock.module(mod("lib/modelCatalog.ts"), { namedExports: {
   refreshImageModelCatalog: async () => [{ ...grok, disabledReason: null }, { ...recraft, disabledReason: null }],
 } });
 mock.module(mod("lib/prisma.ts"), { namedExports: { prisma: {
-  imageCreditReservation: { findUnique: async () => ({ pricingSnapshot: { edit: { attachmentId: "original" } } }) },
+  imageGenerationGroup: { findFirst: async () => replay },
+  imageCreditReservation: { findUnique: async () => ({
+    pricingSnapshot: { edit: { attachmentId: "original" } }, reservedCredits: 350, pricingVersion: recraft.pricingVersion,
+  }) },
   message: { findFirst: async () => ({ modelId: "original-panel-chat-model" }) },
   imageGenerationTarget: { findMany: async () => [{ modelId: grok.id }] },
 } } });
@@ -117,4 +126,33 @@ test("an alternate model keeps a failed edit's input and excludes existing model
   assert.deepEqual(reserved.at(-1)?.editSource, { attachmentId: "original" });
   assert.equal(reserved.at(-1)?.prompt, source.prompt);
   assert.equal(assistant?.modelId, "original-panel-chat-model");
+});
+
+
+test("a paid replay returns the earlier group only for the exact original prompt and quote", async () => {
+  source.status = "succeeded";
+  source.conversation.productKey = "chat";
+  const { GET, POST } = await load();
+  const { quotes } = await (await GET(new Request(url), params)).json();
+  const quote = quotes.find((option: { modelId: string }) => option.modelId === recraft.id);
+  replay = { id: "earlier-group", targets: [{ modelId: quote.modelId, generations: [{
+    id: "earlier-attempt", prompt: "Change the date", size: quote.size, quality: quote.quality,
+  }] }] };
+  reserved = [];
+  try {
+    const before = process.env.IMAGE_RECRAFT_EDIT_ENABLED;
+    delete process.env.IMAGE_RECRAFT_EDIT_ENABLED;
+    try {
+      const accepted = await POST(post(quote, "Change the date"), params);
+      assert.equal(accepted.status, 200);
+      assert.deepEqual(await accepted.json(), { groupId: "earlier-group" });
+      assert.equal((await POST(post(quote, "Change the logo"), params)).status, 409);
+      assert.equal((await POST(post({ ...quote, credits: 351 }, "Change the date"), params)).status, 409);
+      assert.deepEqual(reserved, []);
+    } finally {
+      if (before !== undefined) process.env.IMAGE_RECRAFT_EDIT_ENABLED = before;
+    }
+  } finally {
+    replay = null;
+  }
 });

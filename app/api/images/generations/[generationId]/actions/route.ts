@@ -31,6 +31,42 @@ const submitSchema = z.object({
   credits: z.number().int().positive(),
 }).strict();
 
+const imageRequestConflict = () => Response.json({ code: "IMAGE_REQUEST_CONFLICT" }, { status: 409 });
+
+async function readReplay(userId: string, conversationId: string, answerId: string) {
+  return prisma.imageGenerationGroup.findFirst({
+    where: { userId, conversationId, groupIdempotencyKey: answerId },
+    select: {
+      id: true,
+      targets: { take: 2, select: {
+        modelId: true,
+        generations: { where: { attemptNumber: 1 }, take: 1, select: {
+          id: true, prompt: true, size: true, quality: true,
+        } },
+      } },
+    },
+  });
+}
+
+async function answerReplay(
+  prior: NonNullable<Awaited<ReturnType<typeof readReplay>>>,
+  body: z.infer<typeof submitSchema>,
+  prompt: string | undefined,
+) {
+  const [target] = prior.targets;
+  const attempt = target?.generations[0];
+  if (prior.targets.length !== 1 || target.modelId !== body.modelId || !attempt ||
+      attempt.prompt !== prompt || attempt.size !== body.size || attempt.quality !== body.quality) {
+    return imageRequestConflict();
+  }
+  const reservation = await prisma.imageCreditReservation.findUnique({
+    where: { generationId: attempt.id }, select: { reservedCredits: true, pricingVersion: true },
+  });
+  return reservation?.reservedCredits === body.credits && reservation.pricingVersion === body.pricingVersion
+    ? Response.json({ groupId: prior.id })
+    : imageRequestConflict();
+}
+
 async function prepare(req: Request, { params }: Params, submit: boolean) {
   const auth = await resolveChatRouteSession(req);
   if (auth.response) return auth.response;
@@ -44,6 +80,16 @@ async function prepare(req: Request, { params }: Params, submit: boolean) {
   if (!source) return Response.json({ code: "IMAGE_GENERATION_NOT_FOUND" }, { status: 404 });
 
   const { conversation } = source;
+  const body = submit ? await readLimitedJson(req, 16 * 1024, submitSchema) : null;
+  const key = body ? createHash("sha256").update(JSON.stringify([userId, source.id, body.requestId])).digest("hex").slice(0, 48) : null;
+  const answerId = key ? `image-${key}` : null;
+  const prompt = source.status === "succeeded" ? body?.prompt : source.prompt;
+  if (body && answerId) {
+    // A previously paid result stays readable after price changes or a hold.
+    // The exact original request must match before returning its group.
+    const prior = await readReplay(userId, source.conversationId, answerId);
+    if (prior) return answerReplay(prior, body, prompt);
+  }
   const chat = conversation.kind === "chat" && conversation.productKey === "chat";
   const review = conversation.kind === "chat" && conversation.productKey === "review";
   const editResult = source.status === "succeeded";
@@ -84,7 +130,7 @@ async function prepare(req: Request, { params }: Params, submit: boolean) {
       credits: option.credits, pricingVersion: model.pricingVersion,
     }] : [];
   });
-  return { source, userId, chat, review, editResult, editSource, preferred, quotes };
+  return { source, userId, chat, review, editResult, editSource, preferred, quotes, body, answerId, prompt };
 }
 
 export async function GET(req: Request, params: Params) {
@@ -102,17 +148,13 @@ export async function POST(req: Request, params: Params) {
   try {
     const prepared = await prepare(req, params, true);
     if (prepared instanceof Response) return prepared;
-    const { source, userId, chat, review, editResult, editSource, quotes } = prepared;
-    const body = await readLimitedJson(req, 16 * 1024, submitSchema);
+    const { source, userId, chat, review, editResult, editSource, quotes, body, answerId, prompt } = prepared;
+    if (!body || !answerId || !prompt) return Response.json({ code: "INVALID_REQUEST" }, { status: 400 });
     const quote = quotes.find(candidate => candidate.modelId === body.modelId);
     if (!quote || quote.pricingVersion !== body.pricingVersion || quote.size !== body.size ||
         quote.quality !== body.quality || quote.credits !== body.credits) {
       return Response.json({ code: "IMAGE_PRICE_CHANGED" }, { status: 409 });
     }
-    const prompt = editResult ? body.prompt : source.prompt;
-    if (!prompt) return Response.json({ code: "INVALID_REQUEST" }, { status: 400 });
-    const key = createHash("sha256").update(JSON.stringify([userId, source.id, body.requestId])).digest("hex").slice(0, 48);
-    const answerId = `image-${key}`;
     const answer = chatImageTurnContent(prompt);
     const { groupIdempotencyKey, targets } = source.target.group;
     const panelIndex = targets.map(target => target.modelId).sort().indexOf(source.modelId);
@@ -153,13 +195,15 @@ export async function POST(req: Request, params: Params) {
         result.targets.length !== 1 || result.targets[0].modelId !== quote.modelId) {
       throw new ChatAccessError(409, "IMAGE_REQUEST_CONFLICT", "This request belongs to another image.");
     }
-    // A lost response may have left the reserved group pending. The executor
-    // claims each generation before dispatching, including when a replay wakes it.
+    if (result.reused) {
+      const prior = await readReplay(userId, source.conversationId, answerId);
+      return prior ? answerReplay(prior, body, prompt) : imageRequestConflict();
+    }
     const pending = result.targets.filter(target => target.status === "pending").map(target => target.generationId);
     if (pending.length) after(() => processImageGenerationGroup(pending).catch(() => {
       console.error("Image follow-up execution failed", { generationIds: pending });
     }));
-    return Response.json({ groupId: result.groupId }, { status: result.reused ? 200 : 202 });
+    return Response.json({ groupId: result.groupId }, { status: 202 });
   } catch (error) {
     return apiSecurityResponse(error) ?? chatErrorResponse(error) ??
       Response.json({ code: "IMAGE_GENERATION_FAILED" }, { status: 500 });
