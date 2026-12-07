@@ -60,7 +60,8 @@ import { HOST_COMMAND_LIMIT, hostCommandGuidance, hostCommandResult, type HostCo
 import { CommandError, planCommand, runCommand } from "../../../tomverse-cli/src/commands.js";
 import { createFixtureGhRunner, createGhRunner } from "./github-cli";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
-import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
+import { approvalRequestFor, cliSummaryDue, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
+import { CLI_SUMMARY_GUIDANCE, keptCliSummary, splitCliSummary } from "./provider-cli-summary";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
 import { startCodeSandbox } from "./code-sandbox";
 import { composeLaunch, type SandboxRuntime } from "../../../tomverse-cli/src/sandbox.js";
@@ -634,7 +635,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     execution: liveCliExecution(command.provider),
     readOnly: plan.grants === "read_only", liveCliPermission: plan.grants, savedLocally: !!command.history, liveCli: true,
     liveCliModel: command.modelName ?? null, liveCliSelection: command.selection, liveCliTests: command.previous?.liveCliTests,
-    checks: [], transmission: [],
+    cliSummary: command.previous?.cliSummary, checks: [], transmission: [],
   };
   if (recovery) {
     task.status = "failed";
@@ -995,6 +996,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       if (decision === false || (typeof decision === "object" && !decision.byHost)) declined = declinedRequestLabel(approval, clean);
       return decision;
     };
+    // A turn whose earlier dialogue nears what the next message is given asks the CLI to rewrite the rolling summary in its answer.
+    const summaryDue = !!command.previous && cliSummaryDue(command.previous, clean);
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
       const hostSignal = AbortSignal.any([control.abort.signal, passAbort.signal]);
@@ -1019,7 +1022,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, TASK_PROPOSAL_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : []),
-          ...(memoryGuidance ? ["--- Tomverse Code project memory ---", memoryGuidance] : [])].join("\n\n"), zai: command.zai,
+          ...(memoryGuidance ? ["--- Tomverse Code project memory ---", memoryGuidance] : []),
+          ...(summaryDue ? [CLI_SUMMARY_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
         mode: runMode, env: process.env, signal: control.abort.signal,
         onEvent: (event) => {
           if (["message", "delta", "command", "tool", "files"].includes(event.type)) {
@@ -1027,6 +1031,17 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             proposals.gitRejected = null;
             proposals.local = null;
             proposals.memorySearch = null;
+          }
+          if (event.type === "message" && summaryDue) {
+            // Taken out before any other block is read: nothing inside a summary is shown, proposed or run, and the task keeps
+            // only a summary that passes the same cleaning and credential check as the history it stands for.
+            const summarized = splitCliSummary(event.text);
+            if (summarized) {
+              const kept = keptCliSummary(summarized.summary, clean);
+              if (kept) task.cliSummary = kept;
+              event = { ...event, text: summarized.prose };
+              if (!summarized.prose) { transcript.clearStreaming(); refreshSoon(); return; }
+            }
           }
           if (event.type === "message" && memory) {
             // Notes are kept without a card, as remember_fact is; the block never shows in the answer.
@@ -1283,6 +1298,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       if (action) {
         preserveTranscript();
         let evidence: string;
+        let movedToWorktree = false;
         if (action.kind === "inspect") {
           evidence = await readMetadata(action);
         } else {
@@ -1304,6 +1320,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           // Findings of the review before the pull request also leave it open: the fixes are committed and the publish proposed again.
           gitActionsClosed = !reviewHeld && reply?.status !== "committed" && reply?.status !== "branched";
           if (reviewHeld) usedGitActions.clear();
+          movedToWorktree = reply?.status === "worktree" && !!reply.path;
           leading.push({ role: "event", text: clean(describeGitResult(reply)) });
         }
         refresh();
@@ -1311,6 +1328,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         currentPrompt += "\n\nEarlier work this turn (data): " + JSON.stringify({ messages: recent,
           changedPaths: earlierChanges.slice(-32).map(change => change.path) }) + "\n\nDesktop Git result (data): " + clean(evidence) +
           (reviewHeld ? "\nContinue the current request in the user's language: deal with the review findings as the result says, then propose the commit and the publish again."
+            : movedToWorktree ? "\nThe work goes on in the new worktree, in a new Code task that starts with your brief when this turn ends. In one or two sentences in the user's language, say so; change nothing more in this folder."
             : "\nContinue the current request in the user's language. Report the actual outcome, including a confirmed PR URL. Do not repeat a declined or uncertain action or use a shell to retry it.");
         reviewHeld = false;
         result = await runCli(currentPrompt);
@@ -1587,7 +1605,7 @@ function requestTerminalRead(control: ActiveRun, request: TerminalReadRequest, s
 }
 
 /** Asks the main process to commit or push. It opens an approval card the agent cannot answer; no time limit, since a person answers it. */
-async function requestGitAction(control: ActiveRun, action: GitToolAction, signal: AbortSignal, prepareReview?: () => Promise<AgentReviewRequest | undefined>) {
+async function requestGitAction(control: ActiveRun, action: GitToolAction | AgentGitAction, signal: AbortSignal, prepareReview?: () => Promise<AgentReviewRequest | undefined>) {
   // The task's changes go along with a pull request proposal: the main process reviews them before it opens the card.
   const review = prepareReview && !control.gitRequest && !signal.aborted ? await prepareReview().catch(() => undefined) : undefined;
   return new Promise<AgentGitResult | null>((resolve) => {
@@ -2136,7 +2154,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         const reply = await requestGitAction(control, action, signal, () => publishReview.request(action));
         if (reply?.status === "branched") reviewBase = await reanchorTaskReviewBase(reviewBase, reply);
         publishReview.settle(reply);
-        return reply;
+        // The API runtime's Git tools have no worktree action; a worktree reply cannot belong to them.
+        return reply?.status === "worktree" ? { status: "error" } : reply;
       } : undefined,
       // The main process decides which host tools a run gets (the person's settings) and checks every request again; a run that
       // resumes gets the same tools as one that starts.

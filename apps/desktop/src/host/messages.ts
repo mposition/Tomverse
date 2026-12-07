@@ -65,7 +65,7 @@ export type WorkerCommand =
     model?: string;
     modelName?: string;
     selection: string;
-    previous?: Pick<Task, "title" | "entries" | "changes" | "references" | "liveCliTests" | "plan">; historyContext?: string;
+    previous?: Pick<Task, "title" | "entries" | "changes" | "references" | "liveCliTests" | "plan" | "cliSummary">; historyContext?: string;
     /** A test runs a stand-in script through the Node binary this way; set only where fixtures are allowed. */
     argsPrefix?: string[];
     /** The Z.ai route only: its key and Claude Code settings folder, held in memory for this run. */

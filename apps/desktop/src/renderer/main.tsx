@@ -66,6 +66,7 @@ import { desktopCodeExtensionsCopy } from "../../../../locales/desktopCodeExtens
 import { BackgroundPanel, CodeEngineBar, QueuePanel, SubagentPanel, TurnMenu, effortLabel, effortOptions, readCodeEnginePreference, writeCodeEnginePreference, type CodeEnginePreference } from "./CodeEngine";
 import { AnswerBasis, AnswerMessage } from "./AnswerPanel";
 import { CopyAnswer } from "./ChatTranscript";
+import { codeTurnAnswers } from "./codeTurnAnswers";
 import { ReviewPanel, canReview } from "./ReviewPanel";
 import { REVIEW_OPEN_EVENT, parseReviewCommand } from "../review-contract";
 import { EventEntry, EventLogExport, groupCodeEntries, ToolActivityGroup } from "./EventLog";
@@ -282,6 +283,9 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
   const analysis = task.plan?.analysis;
   const analysisPosition = analysis ? Math.max(task.entries.findIndex(({ role }) => role === "plan"),
     task.entries.findLastIndex(({ role }) => role === "user") + 1) : -1;
+  // One copy button per finished turn copies the whole answer, as Claude Code and Codex do; a prompt has its own.
+  const turnAnswers = codeTurnAnswers(task.entries, progress.answers, task.status === "running");
+  const copyMessage = desktopContextMenuCopy(language).copyMessage;
   return <>
     <ol className={task.entries.length > 40 ? "thread code-thread long-thread" : "thread code-thread"} aria-label={copy.taskConversation}>
       {groupCodeEntries(task.entries).map(({ entry, index, tools }, row, rows) => {
@@ -297,7 +301,7 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
         {entry.role === "plan" ? listLink
           : entry.role === "event"
           ? tools && tools.length > 1 ? <ToolActivityGroup tools={tools} language={language} live={task.status === "running" && row === rows.length - 1} /> : <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
-          : entry.role === "assistant" ? <div className="code-answer">{(body ?? entry.text) !== "" && <CopyAnswer content={body ?? entry.text} language={language} />}
+          : entry.role === "assistant" ? <div className="code-answer">
             {entry.source && showCodeAnswerSource(task.entries, index, entry.source) && <small className="answer-source">{cliName(entry.source.cli, language)} · {entry.source.model ?? native.cliDefaultModel}</small>}
             {(body ?? entry.text) !== "" && <div data-handoff-content="code"><AnswerMessage text={body ?? entry.text} language={language} /></div>}
             {!!entry.newTasks?.length && <ProposedTasks tasks={entry.newTasks} copy={copy} onOpen={openProposedTask} />}</div> : <div>
@@ -309,6 +313,10 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
             </ul>}
           </div>}
       </li>}
+      {entry.role === "user" && entry.text.trim() !== "" && <li className="code-message-actions code-message-actions--user">
+        <CopyAnswer content={entry.text} language={language} label={copyMessage} /></li>}
+      {turnAnswers.has(index) && <li className="code-message-actions">
+        <CopyAnswer content={turnAnswers.get(index)!} language={language} /></li>}
       {entry.role === "user" && !current && (progress.reports.has(index) || progress.requests.has(index) && !nativeList) &&
         <li className="entry entry--plan"><ReportedTaskList rows={progress.reports.get(index)} requested={progress.requests.get(index)}
           active={false} language={language} /></li>}

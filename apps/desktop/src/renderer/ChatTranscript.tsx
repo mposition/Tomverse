@@ -26,12 +26,12 @@ const providerImages = import.meta.glob<string>("../../../../public/model-icons/
   eager: true, import: "default", query: "?url&no-inline",
 });
 
-function CopyText({ text, code = false }: { text(): string; code?: boolean }) {
+function CopyText({ text, code = false, name }: { text(): string; code?: boolean; name?: string }) {
   const copy = locales[useContext(TranscriptLanguage)].chat;
   const [copied, setCopied] = useState(false);
   const reset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(reset.current), []);
-  const label = copied ? copy.responseCopied : code ? copy.copyCode : copy.copyResponse;
+  const label = copied ? copy.responseCopied : name ?? (code ? copy.copyCode : copy.copyResponse);
   return <button className="chat-copy-text" type="button" title={label} aria-label={label} onClick={async () => {
     const value = text();
     if (!value) return;
@@ -118,8 +118,9 @@ export function AnswerModel({ id, provider }: { id?: string | null; provider?: s
   </div>;
 }
 
-export function CopyAnswer({ content, language }: { content: string; language: Language }) {
+/** A copy button for one message; `label` names what it copies when that is not an answer (a person's own prompt). */
+export function CopyAnswer({ content, language, label }: { content: string; language: Language; label?: string }) {
   return <TranscriptLanguage.Provider value={language}>
-    <CopyText text={() => content} />
+    <CopyText text={() => content} name={label} />
   </TranscriptLanguage.Provider>;
 }

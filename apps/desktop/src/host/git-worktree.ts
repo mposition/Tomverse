@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -212,7 +212,7 @@ async function checkCommittedPaths(repo: GitProject, commit: string, references:
   }));
 }
 
-async function discardUnstartedCheckout(repo: GitProject, slot: string, branch: string, base: CodeWorktreeBase) {
+async function discardUnstartedCheckout(repo: GitProject, slot: string, branch: string, base: CodeWorktreeBase, start = base.commit) {
   const checkout = join(slot, "checkout");
   if (!same(realpathSync(checkout), checkout)) return;
   const hooks = ["-c", "core.hooksPath=" + join(slot, "disabled-hooks")];
@@ -221,24 +221,45 @@ async function discardUnstartedCheckout(repo: GitProject, slot: string, branch: 
     verifyGitRepository(repo), gitCommonDirectory(linked),
     git(linked, ["rev-parse", "HEAD"]), git(linked, ["symbolic-ref", "HEAD"]),
   ]);
-  if (!same(common, linkedCommon) || head !== base.commit || ref !== "refs/heads/" + branch ||
+  if (!same(common, linkedCommon) || head !== start || ref !== "refs/heads/" + branch ||
       await git(linked, [...hooks, "status", "--porcelain", "--untracked-files=all", "--ignored"])) return;
   await git(repo, [...hooks, "worktree", "remove", "--", checkout]);
   const upstream = base.ref.startsWith("refs/heads/")
     ? ["-c", "branch." + branch + ".remote=.", "-c", "branch." + branch + ".merge=" + base.ref] : [];
-  await git(repo, [...hooks, ...upstream, "branch", "-d", "--", branch]);
+  // A start Desktop built on the base (replayed copies of a task's commits, whose originals stay where they are) is in no branch yet:
+  // the branch at it goes too, as the clean, unchanged checkout above was confirmed.
+  await git(repo, [...hooks, ...upstream, "branch", start === base.commit ? "-d" : "-D", "--", branch]);
+}
+
+/**
+ * Takes away a worktree Desktop made for a task that then did not start (the run that asked was stopped meanwhile), only while its
+ * checkout is exactly as made: Git keeps a checkout with any change, and its marker, so nothing in it is lost.
+ */
+export async function discardUnstartedWorktree(repo: GitProject, home: string, worktree: ManagedWorktree, start: string) {
+  const [id] = relative(home, worktree.info.path).split(sep);
+  if (!id || !z.uuid().safeParse(id).success) return;
+  const slot = join(home, id);
+  await discardUnstartedCheckout(repo, slot, worktree.info.branch, worktree.info.base, start);
+  try { lstatSync(join(slot, "checkout")); return; } catch { /* the checkout is gone: its marker and slot go too */ }
+  try { unlinkSync(join(slot, "worktree.json")); rmdirSync(slot); } catch { /* an unexpected file stays where it is */ }
 }
 
 export async function createManagedWorktree(source: ProjectRoot, repo: GitProject, home: string, id: string, base: CodeWorktreeBase,
-  { references = [], checkReady, prepare, unprepare }: { references?: readonly WorkspaceReference[]; checkReady?: (project: ProjectRoot) => void;
+  { references = [], checkReady, prepare, unprepare, start }: { references?: readonly WorkspaceReference[]; checkReady?: (project: ProjectRoot) => void;
     /** Puts what Git does not carry into the new checkout; `unprepare` takes it out again if the worktree does not start. */
-    prepare?: (project: ProjectRoot) => Promise<void>; unprepare?: (project: ProjectRoot) => Promise<void> } = {}): Promise<ManagedWorktree> {
+    prepare?: (project: ProjectRoot) => Promise<void>; unprepare?: (project: ProjectRoot) => Promise<void>;
+    /** A commit Desktop built on `base` (a fetched base with a task's commits replayed, git-actions worktreeHead): the checkout starts there. */
+    start?: string } = {}): Promise<ManagedWorktree> {
   assertProjectRoot(source);
-  if (!repo.bases.some(choice => choice.ref === base.ref && choice.commit === base.commit)) throw new Error("Choose a current starting branch.");
+  if (!start && !repo.bases.some(choice => choice.ref === base.ref && choice.commit === base.commit)) throw new Error("Choose a current starting branch.");
   const [commit, commonDirectory] = await Promise.all([
-    git(repo, ["rev-parse", "--verify", "--end-of-options", base.ref + "^{commit}"]), verifyGitRepository(repo),
+    git(repo, ["rev-parse", "--verify", "--end-of-options", (start ?? base.ref) + "^{commit}"]), verifyGitRepository(repo),
   ]);
-  if (codeWorktreeCommit.parse(commit) !== base.commit) throw new Error("The starting branch changed. Review the new starting commit.");
+  if (start) {
+    // The start is the base itself or built on it: the worktree's changes are then read against the base, as for any other worktree.
+    if (codeWorktreeCommit.parse(commit) !== start) throw new Error("The starting commit is unavailable.");
+    if (start !== base.commit) await git(repo, ["merge-base", "--is-ancestor", "--end-of-options", base.commit, start]);
+  } else if (codeWorktreeCommit.parse(commit) !== base.commit) throw new Error("The starting branch changed. Review the new starting commit.");
   await checkCommittedPaths(repo, commit, references);
   assertProjectRoot(source);
   mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -264,7 +285,7 @@ export async function createManagedWorktree(source: ProjectRoot, repo: GitProjec
     writeFileSync(join(slot, "worktree.json"), JSON.stringify({ identity: project.identity, gitDirectory, base }), { flag: "wx", mode: 0o600 });
     return { project: managed, info: { path: project.path, branch, base } };
   } catch (error) {
-    await discardUnstartedCheckout(repo, slot, branch, base).catch(() => {});
+    await discardUnstartedCheckout(repo, slot, branch, base, commit).catch(() => {});
     try { rmdirSync(slot); } catch { /* Keep a checkout Git could not confirm as unchanged. */ }
     throw error;
   }

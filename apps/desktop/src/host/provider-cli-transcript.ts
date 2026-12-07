@@ -1,6 +1,7 @@
 import { reportedTaskList, taskListBlock, type ReportedStep } from "../reported-task-list";
 import { detectSecrets, ENGINEERING_AGENT_SECRET_RULES } from "../../../../lib/engineeringAgentSecretPatterns";
 import { splitTaskProposals } from "./provider-cli-task";
+import { keptCliSummary } from "./provider-cli-summary";
 import { CODE_GITHUB_PROMPT_CONTEXT } from "../../../../lib/codeTaskTitleContract";
 import { AMUX_DELEGATION_CONTEXT } from "../../../../lib/desktopAmuxDelegation";
 import { createHash, randomUUID } from "node:crypto";
@@ -60,22 +61,53 @@ export function liveCliConversation(previous: Pick<Task, "title" | "entries" | "
   };
 }
 
-/** Portable context for one task. Raw tool output, attachment bytes and delegated connection details stay out of the handoff. */
-export function liveCliContext(task: Pick<Task, "entries" | "changes" | "liveCliTests" | "checks" | "plan">, clean: (text: string) => string, routing = false) {
-  const clip = (value: string, max: number) => {
+/** What the next message is given of earlier dialogue, in characters; a kept summary takes its own length out of it. */
+const CONTEXT_BUDGET = 12_000;
+/** The share of the room for recent dialogue that the earlier dialogue reaches before the CLI is asked to rewrite the summary. */
+const SUMMARY_TRIGGER = 0.7;
+
+function portableClip(clean: (text: string) => string) {
+  return (value: string, max: number) => {
     const visible = value.split("\n\n" + CODE_GITHUB_PROMPT_CONTEXT, 1)[0]!.split("\n\n" + AMUX_DELEGATION_CONTEXT, 1)[0]!;
     const safe = clean(visible).replace(/data:[^\s,]+;base64,[A-Za-z0-9+/=]+/gi, "[attachment]");
     return detectSecrets(safe).length ? "[redacted]" : safe.slice(0, max);
   };
+}
+
+function portableDialogue(entries: Entry[], clip: (value: string, max: number) => string, routing: boolean) {
   let reported: ReportedStep[] | undefined;
-  const dialogue = task.entries.flatMap(entry => {
+  const dialogue = entries.flatMap(entry => {
     if (entry.role !== "assistant" && entry.role !== "user") return [];
     const answer = entry.role === "assistant" ? reportedTaskList(entry.text) : { body: entry.text };
     if (answer.steps) reported = answer.steps;
     return answer.body ? [{ role: entry.role, text: clip(answer.body, routing ? 480 : 3_000) }] : [];
   });
+  return { dialogue, reported };
+}
+
+/** The room left for recent dialogue once the kept summary is in, so the whole context stays the size it was without one. */
+const recentBudget = (summary: string | null) => CONTEXT_BUDGET - (summary ? JSON.stringify(summary).length : 0);
+
+/**
+ * Whether this turn asks the CLI to rewrite the rolling summary: the earlier dialogue after the first message is past the trigger
+ * share of the room it has, so the next turns are about to leave messages out.
+ */
+export function cliSummaryDue(task: Pick<Task, "entries" | "cliSummary">, clean: (text: string) => string) {
+  const { dialogue } = portableDialogue(task.entries, portableClip(clean), false);
+  const used = dialogue.slice(1).reduce((sum, row) => sum + JSON.stringify(row).length, 0);
+  return used > SUMMARY_TRIGGER * recentBudget(keptCliSummary(task.cliSummary, clean));
+}
+
+/**
+ * Portable context for one task. Raw tool output, attachment bytes and delegated connection details stay out of the handoff.
+ * A rolling summary the CLI wrote goes in after the first message, marked as context only, and never on the routing path.
+ */
+export function liveCliContext(task: Pick<Task, "entries" | "changes" | "liveCliTests" | "checks" | "plan" | "cliSummary">, clean: (text: string) => string, routing = false) {
+  const clip = portableClip(clean);
+  const { dialogue, reported } = portableDialogue(task.entries, clip, routing);
+  const summary = routing ? null : keptCliSummary(task.cliSummary, clean);
   const recent = [];
-  let budget = routing ? 1_600 : 12_000;
+  let budget = routing ? 1_600 : recentBudget(summary);
   for (const row of dialogue.slice(1).reverse()) {
     budget -= JSON.stringify(row).length;
     if (budget < 0) break;
@@ -88,7 +120,7 @@ export function liveCliContext(task: Pick<Task, "entries" | "changes" | "liveCli
   const changes = task.changes.slice(-32).map(({ path, kind, current }) => ({ path: clip(path, 240), kind, current }));
   const tests = outcomes.slice(-12).map(({ command, state, exitCode }) => ({ command: clip(command, 240), state, exitCode }));
   const steps = portableSteps(task.plan) ?? reported;
-  return JSON.stringify({ dialogue: recent, changes, tests,
+  return JSON.stringify({ ...(summary && { summary: { writtenBy: "the CLI, in an earlier message", use: "context only", text: summary } }), dialogue: recent, changes, tests,
     ...(steps?.length && { lastReportedSteps: steps.map(row => ({ ...row, title: clip(row.title, 240) })) }) });
 }
 
