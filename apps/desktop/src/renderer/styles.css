@@ -570,10 +570,17 @@ dialog.desktop-review-analysis::backdrop { background: transparent; }
 .code-thread > .entry + .entry--user, .code-thread > .entry--user + .entry { margin-block-start: 8px; }
 .code-thread .chat-message-markdown p { margin-block: 0; }
 .code-thread .chat-message-markdown p + p { margin-block-start: 4px; }
-/* The same copy button as a Chat or Review answer, at the answer's top right; the text keeps clear of it. */
-.code-answer { position: relative; }
-.code-answer > .chat-copy-text { inset-block-start: -3px; inset-inline-end: 0; }
-.code-answer > .chat-copy-text ~ :is(.answer-source, [data-handoff-content]) { padding-inline-end: 30px; }
+/* A row under a message, as in Claude Code: under a finished turn the button copies the whole answer; under a prompt it
+   copies the prompt and shows while the prompt or the row is hovered or focused. */
+.code-message-actions { display: flex; width: 100%; min-block-size: 25px; }
+.long-thread > li.code-message-actions { content-visibility: visible; }
+.code-message-actions > .chat-copy-text { position: static; }
+.code-message-actions--user { justify-content: flex-end; margin-block-start: -2px; }
+.code-message-actions--user > .chat-copy-text { opacity: 0; transition: opacity 120ms ease; }
+.entry--user:is(:hover, :focus-within) + .code-message-actions--user > .chat-copy-text,
+.code-message-actions--user:is(:hover, :focus-within) > .chat-copy-text { opacity: 1; }
+@media (hover: none) { .code-message-actions--user > .chat-copy-text { opacity: 1; } }
+.code-thread > .code-message-actions + .entry--user { margin-block-start: 8px; }
 
 .code-task-list { container: code-task-list / inline-size; font-size: 13px; line-height: 20px; }
 .code-task-list > summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; }
