@@ -55,7 +55,7 @@ export default async function LocalizedMarketingLayout({
 
   return (
     <DocumentShell lang={lang}>
-      <MarketingShell>{children}</MarketingShell>
+      <MarketingShell structuredDataLocale={lang}>{children}</MarketingShell>
     </DocumentShell>
   );
 }
