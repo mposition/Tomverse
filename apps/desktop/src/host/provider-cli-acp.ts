@@ -718,7 +718,8 @@ export function classifyAcpPermission(params: unknown, context: { cwd: string; p
   }
   if (commandMissing || blank || limited) return result("refuse", { ...approval, refused: true });
   // A credential name is a reason to ask, not to refuse: the name filter is best effort and reads search words too (a `credential`
-  // in an `rg` pattern, a `s*` read as a wildcard), so the person decides on the card, in every mode (owner decision 2026-12-07).
+  // in an `rg` pattern, a `s*` read as a wildcard), so the person decides on the card (owner decision 2026-12-07); under Allow all the
+  // runner approves it without the card.
   if (secret) return result("ask", { ...approval, credentialNamed: true });
   // Allow all is the person's choice to let edits inside the project run without a card, whatever they write: what it checks is
   // where an edit goes, not what it writes, so the size of a diff and an edit known only by its file (Mistral Vibe's requests carry

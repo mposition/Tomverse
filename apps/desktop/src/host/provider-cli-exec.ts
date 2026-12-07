@@ -75,7 +75,7 @@ const secretFolders = [".ssh", ".aws", ".gnupg", ".git", ".tomverse"];
 /**
  * Claude Code's own file tools are denied these files in every mode, as Tomverse's own file tools are: in Allow all those tools run
  * without asking, so a deny rule is what keeps them off. A shell command naming one is not denied here: it goes to the person's card
- * with that reason (owner decision 2026-12-07, provider-cli-transcript.ts).
+ * with that reason, or runs without it under Allow all (owner decisions 2026-12-07, provider-cli-transcript.ts).
  */
 export const claudeSecretRules = ["Read", "Edit", "Write", "MultiEdit", "NotebookEdit"].flatMap((tool) => [
   ...secretNames.map((name) => `${tool}(**/${name})`), ...secretFolders.map((folder) => `${tool}(**/${folder}/**)`),

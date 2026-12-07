@@ -27,7 +27,7 @@ async function withProject(run: (cwd: string) => Promise<void>) {
   } finally { await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 }
 
-test("The two searches Antigravity was refused on now reach the card, with the reason, in Ask, Auto review and Allow all", async () => {
+test("The two searches Antigravity was refused on are marked for the card, with the reason, in Ask, Auto review and Allow all (where the runner then approves them)", async () => {
   await withProject(async (cwd) => {
     for (const command of refusedSearches) {
       for (const mode of ["ask", "auto_review", "allow_all"] as const) {
@@ -43,7 +43,7 @@ test("The two searches Antigravity was refused on now reach the card, with the r
   });
 });
 
-test("A real read of a credential file reaches the card too, Allow all included, and is never allowed without it", async () => {
+test("A real read of a credential file is marked for the card too, Allow all included, and is never allowed by the classifier itself", async () => {
   await withProject(async (cwd) => {
     for (const mode of ["ask", "allow_all"] as const) {
       for (const toolCall of [{ kind: "read", title: "Read", locations: [{ path: join(cwd, ".env") }] }, { kind: "execute", title: "cat", rawInput: { command: "cat .env" } },
@@ -58,7 +58,7 @@ test("A real read of a credential file reaches the card too, Allow all included,
   });
 });
 
-test("Desktop answers a credential request on the card only: before any host answer and before Allow all approves without one", async () => {
+test("Desktop answers a credential request before any host answer: on the card, or without it under Allow all", async () => {
   const source = await readFile(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "host", "runner-process.ts"), "latin1");
   // The live CLI run's answer to each request, from its start to the end of the run.
   const start = source.indexOf("approve: noteDeclined(async (approval, signal) => {");
@@ -72,7 +72,8 @@ test("Desktop answers a credential request on the card only: before any host ans
     "const shellRead = claude && canInspect()", "if (canInspect(\"script\") && !hostReadFailed) return true;", "if (initial && rememberedReads.has(initial)) return true;"]) {
     assert.ok(card < at(later), later);
   }
-  assert.match(runner.slice(card, card + 400), /askDecision\(\{ \.\.\.request, canRemember: false/);
+  // Allow all approves it without the card (owner decision 2026-12-07); every other mode asks.
+  assert.match(runner.slice(card, card + 400), /if \(request\.credentialNamed\) \{\s*if \(canInspect\("script"\)\) return true;\s*const decision = await askDecision\(\{ \.\.\.request, canRemember: false/);
 });
 
 test("The card says why it asks, in every language", () => {

@@ -563,7 +563,8 @@ export type ApprovalRequest = {
   atPcOnly?: true;
   /**
    * A CLI request that names a credential file, a provider settings folder or a word that reads as one: the card says so, at this PC
-   * only, in every mode (owner decision 2026-12-07). An unattended run answers it no without a card (task-lanes.ts).
+   * only, in every mode but Allow all, where the runner approves it without the card (owner decisions 2026-12-07). An unattended run
+   * answers it no without a card (task-lanes.ts).
    */
   credentialNamed?: true;
   command?: { mode: string; file: string; args: string[]; cwd: string; display: string; env: string[]; timeoutMs: number; background?: boolean };

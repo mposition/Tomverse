@@ -834,8 +834,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       const result = await readGithubFile(run, read, { signal, withhold: (text) => detectSecrets(text).length > 0 });
       return detectSecrets(result).length ? JSON.stringify({ repo: read.repo, path: read.path, error: "The content looks like it holds a credential, so Desktop withheld it." }) : clean(result);
     };
-    // Environment variables the command environment withholds (env-grant.ts): asked on a card at this computer in every mode, never
-    // remembered past this turn. The values come from the main process with the answer and reach the CLI of the next passes.
+    // Environment variables the command environment withholds (env-grant.ts): asked on a card at this computer in every mode but
+    // Allow all (handed over without it there, owner decision 2026-12-07), never remembered past this turn. The values come from the main process with the answer and reach the CLI of the next passes.
     let envCards = 0;
     const grantEnv = async (action: EnvGrantAction, signal: AbortSignal) => {
       const request = { names: action.names, reason: action.reason };
@@ -854,7 +854,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       refresh();
       return envGrantResult({ ...request, names }, { approved: true, values: Object.fromEntries(names.filter((name) => Object.hasOwn(grantedEnv, name)).map((name) => [name, ""])), already, blocked, hostOnly: true });
     };
-    // One command the CLI's own sandbox stopped (host-command.ts): shown on a card at this computer in every mode, never remembered,
+    // One command the CLI's own sandbox stopped (host-command.ts): shown on a card at this computer outside Allow all, never remembered,
     // and run here once, outside that sandbox, with the variables granted this turn. Project deny rules and the command boundaries
     // (sending data elsewhere, credentials, the app's data) refuse it before the card; an uncertain outcome is never run again.
     let hostCommands = 0;
