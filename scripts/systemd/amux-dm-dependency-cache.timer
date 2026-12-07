@@ -1,10 +1,10 @@
 [Unit]
-Description=Daily refresh of the AMUX Decision Maker offline dependency cache
+Description=Hourly check of the AMUX Decision Maker offline dependency cache against develop's lockfile
 
 [Timer]
-# 03:30 in Brisbane (AEST, UTC+10, no daylight saving).
-OnCalendar=*-*-* 17:30:00 UTC
-RandomizedDelaySec=15min
+# Every hour; a run whose develop lockfile is already cached stops after the clone.
+OnCalendar=*-*-* *:20:00 UTC
+RandomizedDelaySec=5min
 Persistent=true
 
 [Install]

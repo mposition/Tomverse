@@ -405,7 +405,8 @@ test("the cache script fills the paths the launcher's jail reads, as nobody for 
   assert.equal(directive(service, "Type"), "oneshot");
   assert.doesNotMatch(service, /^\[Install\]$/m);
   const timer = read("scripts/systemd/amux-dm-dependency-cache.timer");
-  assert.equal(directive(timer, "OnCalendar"), "*-*-* 17:30:00 UTC");
+  // Hourly (2026-12-06): a daily refresh left the DM's installs failing for most of a day after a lockfile change.
+  assert.equal(directive(timer, "OnCalendar"), "*-*-* *:20:00 UTC");
   assert.equal(directive(timer, "Persistent"), "true");
 });
 
@@ -432,6 +433,36 @@ test("the launcher units leave out ProtectKernelTunables= so the DM jail can mou
     // No unit setting that would stop the jail: user namespaces and netlink (bwrap's --unshare-net brings up loopback).
     assert.equal(directive(service, "RestrictNamespaces"), undefined);
     assert.equal(directive(service, "RestrictAddressFamilies"), undefined);
+  }
+});
+
+test("a refresh stops after the clone when develop's lockfile is the one the cache was filled from", { skip: process.platform === "win32" && !readdirSync(join(bashPath, "..")).includes("bash.exe") && "bash is not installed" }, () => {
+  // AMUX-PUBLIC-006 (2026-12-06): ten dependency merges after the daily refresh left every DM install ENOTCACHED.
+  const dir = mkdtempSync(join(tmpdir(), "amux-dm-cache-lock-"));
+  try {
+    const root = dir.replaceAll("\\", "/");
+    const digest = "a".repeat(64);
+    const other = "b".repeat(64);
+    const current = (value) => spawnSync(bashPath, ["-c", `source ${CACHE_SCRIPT}\ndm_cache_lock_current "$1" "$2"`, "test", root, value],
+      { cwd: repositoryRoot, encoding: "utf8" }).status;
+    // Never filled: refresh.
+    assert.equal(current(digest), 1);
+    const record = spawnSync(bashPath, ["-c", `source ${CACHE_SCRIPT}\ndm_cache_record_lock "$1" "$2"`, "test", root, digest],
+      { cwd: repositoryRoot, encoding: "utf8" });
+    assert.equal(record.status, 0, record.stderr);
+    assert.deepEqual(readdirSync(dir), [cacheConstant("DM_CACHE_LOCK_DIGEST")], "recorded in one rename, no temporary left");
+    // Recorded but a cache is missing: refresh.
+    assert.equal(current(digest), 1);
+    spawnSync(bashPath, ["-c", `mkdir -p "${root}/npm" "${root}/prisma"`]);
+    assert.equal(current(digest), 0, "same lockfile, both caches in place: nothing to add");
+    assert.equal(current(other), 1, "develop's lockfile changed: refresh");
+    assert.equal(current("not-a-digest"), 1);
+    // The swap records the lockfile only after both caches are in place.
+    const code = cacheScript.replace(/^\s*#.*$/gm, "");
+    assert.match(code, /dm_cache_swap "\$work\/xdg\/prisma" prisma\n\s*dm_cache_record_lock "\$DM_CACHE_ROOT" "\$lock"/);
+    assert.ok(code.indexOf("dm_cache_lock_current \"$DM_CACHE_ROOT\"") < code.indexOf("ci --ignore-scripts"), "checked before the install");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -1,0 +1,37 @@
+/* The Code tab's task status panel: a column beside the conversation, or a drawer over it on a narrow window. */
+.code-with-browser { position: relative; }
+.code-task-panel { flex: 0 0 clamp(260px, 24vw, 340px); min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--history); }
+.code-task-panel:focus { outline: none; }
+.code-task-panel[data-mode="drawer"] { position: absolute; z-index: 6; inset: 0 0 0 auto; width: min(340px, calc(100% - 48px)); background: var(--surface); box-shadow: -14px 0 32px #0a102033; }
+.code-task-panel-header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 10px 6px 18px; }
+.code-task-panel-header h2 { font-size: 13px; font-weight: 600; }
+.code-task-panel-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 4px 18px 24px; display: flex; flex-direction: column; gap: 20px; font-size: 13px; }
+.code-task-panel-section { min-width: 0; border-radius: 6px; }
+.code-task-panel-section:focus { outline: none; }
+.code-task-panel-section:focus-visible { outline: 2px solid var(--focus); outline-offset: 4px; }
+.code-task-panel-section h3 { margin-bottom: 6px; font-size: 13px; font-weight: 600; }
+.code-task-panel-section > details > summary { font-weight: 600; }
+.code-task-panel-section > small { display: block; margin-block: 2px 4px; color: var(--muted); font-size: 11px; }
+.code-task-panel-empty { color: var(--muted); font-size: 12px; }
+.code-task-panel-section[data-section="changes"] ul { margin: 8px 0; padding: 0; list-style: none; display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.code-task-panel-section[data-section="changes"] li { overflow-wrap: anywhere; }
+.code-task-panel-section[data-section="changes"] li button { min-height: 28px; max-width: 100%; padding: 3px 8px; }
+/* Everything in the panel reads from the left edge, buttons included (the shared .soft button centres its label). */
+.code-task-panel .soft { justify-content: flex-start; text-align: start; }
+.code-task-panel .soft code { overflow-wrap: anywhere; text-align: start; }
+.code-task-panel-section[data-section="changes"] pre { max-height: 50vh; margin-top: 6px; padding: 8px; border-radius: 8px; background: var(--raised); font-size: 11px; line-height: 16px; }
+.code-task-panel-section .evidence { margin: 0; }
+.code-task-panel .code-task-panel-pull { width: 100%; min-height: 0; flex-direction: column; align-items: flex-start; gap: 2px; text-align: start; }
+.code-task-panel-pull span { display: inline-flex; align-items: center; gap: 6px; }
+.code-task-panel-pull small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.task-github-inline { margin: 6px 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.task-github-inline li { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.task-github-inline small { color: var(--muted); font-size: 12px; }
+.task-github-open { margin-top: 8px; min-height: 30px; padding: 5px 10px; font-size: 12px; }
+/* The conversation's one line for what moved into the panel. */
+.code-task-panel-link { padding: 0; color: var(--muted); font-size: 13px; text-align: start; }
+.code-task-panel-link:hover { color: var(--text); text-decoration: underline; }
+.code-task-panel-line { margin-block: 14px 4px; }
+@media (forced-colors: active) {
+  .code-task-panel[data-mode="drawer"] { border: 1px solid CanvasText; }
+}

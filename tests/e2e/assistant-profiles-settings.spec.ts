@@ -212,6 +212,19 @@ test.describe("assistant profile settings", () => {
         );
     });
 
+    test("each assistant row shows a Manage cue and opens its detail page", async ({
+        page,
+    }) => {
+        await prepareGuestPage(page);
+        await mockProfileApis(page);
+        await page.goto("/settings/assistants");
+
+        const row = page.getByTestId("assistant-profile-p-published");
+        await expect(page.getByTestId("assistant-profile-manage-p-published")).toBeVisible();
+        await expect(row).toContainText(/Manage|관리/);
+        await expect(row).toHaveAttribute("href", "/settings/assistants/p-published");
+    });
+
     test("the back link goes to settings, from a cold URL", async ({ page }) => {
         // No history at all: a direct visit is exactly the case `router.back()`
         // cannot serve, which is why the link is addressed explicitly.

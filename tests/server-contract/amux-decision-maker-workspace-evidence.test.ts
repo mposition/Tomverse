@@ -246,9 +246,13 @@ test("CONTEXT.md carries each dependency's change after its result, then the ear
     options: [], unblocks: "u", context: "c", contextPaths: [] });
   const earlier = [{ cardId: "AOS-42", askedAt: new Date("2026-12-03T03:00:00Z"), cardText: card, resultKind: "proposal",
     optionId: "retry", answer: null, rationale: "It tests points.note.", escalationReason: null, judgment: "reject",
-    operatorAnswer: null },
+    operatorAnswer: null, appliedForOwner: false },
   { cardId: "ETR-37", askedAt: new Date("2026-12-04T03:00:00Z"), cardText: "not a card", resultKind: "proposal",
-    optionId: "apply", answer: null, rationale: null, escalationReason: null, judgment: null, operatorAnswer: null }];
+    optionId: "apply", answer: null, rationale: null, escalationReason: null, judgment: null, operatorAnswer: null,
+    appliedForOwner: false },
+  { cardId: "CC3-2", askedAt: new Date("2026-12-06T11:21:00Z"), cardText: "not a card", resultKind: "proposal",
+    optionId: null, answer: "Keep the criterion for keys with a placeholder.", rationale: null, escalationReason: null,
+    judgment: null, operatorAnswer: null, appliedForOwner: true }];
   const context = (files: Array<{ name: string; text: string }>) => files.find((file) => file.name === "CONTEXT.md")?.text;
   const review = (await openDecisionMakerWorkspaceEvidence({ kind: "result_review", ...sealed,
     dependencies: [dependency("AMUX-PUBLIC-004", true), dependency("AMUX-PUBLIC-005", false)], earlier }))!;
@@ -262,6 +266,9 @@ test("CONTEXT.md carries each dependency's change after its result, then the ear
   assert.ok(judgments.includes("## AOS-42 (2026-12-03)\n\nShould this run's change be applied?\nTask AMUX-PUBLIC-006 (impl).\n\n" +
     "Proposed option: retry\nWhy: It tests points.note.\nThe operator rejected this proposal; it was not followed."));
   assert.ok(!judgments.includes("A paragraph left out."));
+  // 2026-12-06: an answer applied for the owner says it was followed, not that nobody judged it.
+  const { DM_APPLIED_FOR_OWNER_TEXT } = await import(mod("lib/amux/decisionMakerWorkspaceCore.ts"));
+  assert.ok(judgments.includes("Proposed answer: Keep the criterion for keys with a placeholder.\n" + DM_APPLIED_FOR_OWNER_TEXT));
   assert.ok(judgments.includes("## ETR-37 (2026-12-04)\n\n(The question could not be read.)\n\nProposed option: apply\nNo person has judged it."));
   assert.deepEqual(review.excluded, {});
   // A question gets the same section after what the worker found; with none earlier, nothing is added.

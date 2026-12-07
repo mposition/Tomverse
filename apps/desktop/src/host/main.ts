@@ -3,7 +3,7 @@ import { desktopResearchAnswerId } from "../../../../lib/desktopResearchAnswerId
 import { DEEP_RESEARCH_MODEL_ID } from "../../../../lib/deepResearchModel";
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, globalShortcut, ipcMain, nativeImage, Notification, powerMonitor, protocol, safeStorage, screen, session, shell, utilityProcess, WebContentsView } from "electron";
 import { createHash, randomUUID } from "node:crypto";
-import { addTaskPull, readCodeHistoryDisplay, saveTaskPull, writeCodeHistoryDisplay } from "./code-history-display";
+import { addTaskPull, deleteTaskReview, readCodeHistoryDisplay, readTaskReview, saveTaskPull, saveTaskReview, taskReviewOwner, writeCodeHistoryDisplay } from "./code-history-display";
 import { snapshotCodeTask } from "./code-history-share";
 import { codeTaskShareManagement } from "../../../../lib/codeTaskShareContract";
 import { CODE_GITHUB_PROMPT_CONTEXT, CODE_TASK_TITLE_INPUT_LIMIT } from "../../../../lib/codeTaskTitleContract";
@@ -13,6 +13,7 @@ import { githubPullUrl, pullEvidence, taskPullCommand } from "../github-pr-contr
 import { dictationClip } from "../dictation-contract";
 import { voiceRequestInput } from "../voice-contract";
 import { createVoiceHost } from "./voice-host";
+import { workspaceRendererLost } from "./workspace-recovery";
 import { createCodeBrowserView } from "./code-browser-view";
 import { admitTypedAddress, browserProfile } from "./code-browser-policy";
 import { flushBrowserProfiles, openBrowserProfile } from "./code-browser-profile";
@@ -26,6 +27,8 @@ import { createDesktopComputer } from "./computer-wiring";
 import { createFixtureBackend } from "./computer-fixture-backend";
 import type { ComputerBackend } from "./computer-backend";
 import { createWebViewHost } from "./web-view-host";
+import { defaultBrowserName, openLinkInSystemBrowser } from "./context-menu";
+import { contextLinkToken, contextMenuLink, createContextLinks, type ContextMenuEvent } from "../context-menu-contract";
 import { browserCommand, classifyBrowserAddress, MAX_CODE_BROWSER_TABS, type BrowserKind, type BrowserState } from "../browser-contract";
 import { createAccountSettingsApi } from "./account-settings-api";
 import { createConnectorApi } from "./connector-api";
@@ -93,8 +96,9 @@ import { desktopProviderCliCopy } from "../../../../locales/desktopProviderCli";
 import { desktopProviderCliScanCopy } from "../../../../locales/desktopProviderCliScan";
 import { cliPathStillMatches, inspectCliPath, releaseArchiveName, supportsCliPath, applyCliReleaseFixture, watchVerifiedCliPath } from "./provider-cli-path";
 import { createProviderCliHost } from "./provider-cli-host";
+import { restoreIndependentReview, saveIndependentReview } from "./independent-review-core";
 import { createIndependentReviews, gateAgentGit, reviewThroughApi, reviewThroughCli } from "./independent-review-host";
-import { independentReviewDecision, type IndependentReviewCandidate } from "../independent-review-contract";
+import { independentReviewDecision, type IndependentReviewCandidate, type IndependentReviewView } from "../independent-review-contract";
 import { desktopIndependentReviewCopy } from "../../../../locales/desktopIndependentReview";
 import { readProviderCliModels, runtimeProcessEnvironment } from "./provider-cli-exec";
 import { readGrantedValues } from "./env-grant";
@@ -338,6 +342,8 @@ let workspaceHandoff: {
 } | null = null;
 let pending: ApprovalRequest | null = null;
 let closing = false;
+/** The app is quitting (nothing held it back): its windows and their renderers are expected to end. */
+let quitting = false;
 let suspended = false;
 let quitTimer: ReturnType<typeof setTimeout> | undefined;
 let canRestartWorker = true;
@@ -437,6 +443,8 @@ const cliPathsFile = () => join(app.getPath("userData"), "provider-cli-paths.jso
 const storedCliPaths = z.partialRecord(cliProvider, cliFilePath);
 const languagePath = () => join(app.getPath("userData"), "language.txt");
 const nativeCopy = () => desktopNativeCopy[state.language ?? "en"];
+// The link of the newest right-click in the workspace window, which only "Open in <browser>" can open, once.
+const contextLinks = createContextLinks();
 const windowBoundsPath = () => join(app.getPath("userData"), "window-bounds.json");
 const windowBounds = z.object({
   x: z.int().min(-1_000_000).max(1_000_000), y: z.int().min(-1_000_000).max(1_000_000),
@@ -974,9 +982,17 @@ function refreshParallel() {
 const reviewAuthorizations = new Set<string>();
 const reviewOwner = () => state.account.stage === "connected" ? state.account.draftNamespace
   : codeConnection() ? createHash("sha256").update(codeConnection()!.key).digest("hex") : "local";
+/** The last saved review read for the selected task, so a broadcast does not read the display data again. */
+let savedReviewRead: { key: string; view: IndependentReviewView | undefined } | null = null;
 const independentReviews = createIndependentReviews({
   owner: reviewOwner,
   changed: broadcast,
+  save(place, owner, taskId, root, view) {
+    const clean = (text: string) => cleanText(cleanText(text, codeConnection()?.key), zaiKey ?? undefined);
+    const saved = saveIndependentReview(view, clean);
+    if (saved) saveTaskReview(place, taskId, { owner: taskReviewOwner(owner), root, view: saved });
+    savedReviewRead = null;
+  },
   async run(input, signal, reviewer) {
     if (signingOut || closing) return { reason: "interrupted" };
     const connection = codeConnection();
@@ -1009,17 +1025,32 @@ const independentReviews = createIndependentReviews({
   },
 });
 
-function finishIndependentReview(task: Task | null, input?: IndependentReviewCandidate, owner = chatSession.signal) {
-  if (task?.id && task.status === "completed" && input && owner === chatSession.signal && !owner.aborted && !closing && !signingOut) {
-    independentReviews.finish(task.id, task.root, input, owner);
-  }
+function finishIndependentReview(task: Task | null, input?: IndependentReviewCandidate, owner = chatSession.signal, source = projectRoot) {
+  if (!task?.id || task.status !== "completed" || owner !== chatSession.signal || owner.aborted || closing || signingOut) return;
+  // A saved task keeps the final view beside its display data; one not saved locally keeps it for this session only.
+  const place = task.savedLocally === false ? undefined : codeHistoryDisplayFile(source) ?? undefined;
+  if (input) return independentReviews.finish(task.id, task.root, input, owner, place);
+  // A run that ended without a review: an earlier run's review no longer describes the task's changes, so it is not shown as this one's.
+  independentReviews.forget(task.id);
+  if (place) try { deleteTaskReview(place, task.id); } catch { /* Read back only for the same account and folder anyway. */ }
+  savedReviewRead = null;
+}
+
+/** The final review an earlier session saved for the task, read-only, for the same account and folder only. */
+function savedIndependentReview(task: Task & { id: string }) {
+  const file = task.savedLocally === false ? null : codeHistoryDisplayFile();
+  if (!file) return undefined;
+  const owner = reviewOwner();
+  const key = JSON.stringify([file, task.id, task.root, taskReviewOwner(owner)]);
+  if (savedReviewRead?.key !== key) savedReviewRead = { key, view: restoreIndependentReview(readTaskReview(file, task.id, owner, task.root)) };
+  return savedReviewRead.view;
 }
 
 function broadcast() {
   state.codeProjects = codeProjectHost.view();
   refreshParallel();
   if (state.task) state.task.independentReview = state.task.id && state.task.status === "completed"
-    ? independentReviews.view(state.task.id, state.task.root) : undefined;
+    ? independentReviews.view(state.task.id, state.task.root) ?? savedIndependentReview({ ...state.task, id: state.task.id }) : undefined;
   refreshWorktreeDraft();
   if (codePluginScope && !currentCodePlugin(codePluginScope)) revokeCodePlugin();
   const scope = currentBrowserScope();
@@ -2071,6 +2102,12 @@ function onWorkerMessage(event: WorkerEvent) {
     if ("task" in event && event.task.entries.some((entry) => entry.role === "event" && entry.notice === "remoteLost")) remoteHost.markLost();
     if (event.type === "approval") {
       if (state.task?.status === "stopping") return;
+      // Allow all: the environment request is answered here without the card (owner decision 2026-12-07), when this process's own
+      // mode is Allow all as well; the values come from this process's environment, never from the window.
+      if (event.request.envGrant && event.request.envGrantAuto && permissionHost.current === "allow_all") {
+        send({ type: "answer", runId: event.runId, decision: { id: event.request.id, action: "once" }, envValues: readGrantedValues(event.request.envGrant.names).values });
+        return;
+      }
       // While other tasks run too, the card says which task it is from.
       const card: ApprovalRequest = parallel.lanes.busy() && state.task
         ? { ...event.request, task: { title: state.task.title, folder: state.task.root, kind: "foreground" } } : event.request;
@@ -5409,7 +5446,7 @@ const parallel = createParallelHost({
       }
       if (!live.owner.aborted) {
         notifyCodeResult(task?.status ?? "unknown");
-        finishIndependentReview(task, review?.candidate, live.owner);
+        finishIndependentReview(task, review?.candidate, live.owner, live.source);
       }
       if (browserSession && !fixture && codeConnectionSwitchPending()) syncCodeConnection(browserSession);
     } else if (review?.keyIdentity) {
@@ -5649,6 +5686,10 @@ function registerIpc() {
     return { ...state, handoff: currentHandoff() };
   });
   main("desktop:code-browser", (value) => runCodeBrowser(value));
+  main("desktop:open-context-link", (value) => {
+    const url = contextLinks.take(contextLinkToken.parse(value));
+    return url ? openLinkInSystemBrowser(url) : false;
+  });
   main("desktop:chrome-ask-result", (value) => {
     const { id, ok } = z.object({ id: z.uuid(), ok: z.boolean() }).strict().parse(value);
     chromeAsks.get(id)?.(ok);
@@ -6304,7 +6345,10 @@ function registerIpc() {
     const id = sessionId.parse(value);
     const file = codeHistoryDisplayFile();
     const result = await deleteHistoryTask(id);
+    if (result === "deleted") independentReviews.forget(id);
     if (result === "deleted" && file) {
+      try { deleteTaskReview(file, id); } catch { /* The task was already deleted. */ }
+      savedReviewRead = null;
       const display = readCodeHistoryDisplay(file);
       if (display[id]) {
         delete display[id];
@@ -6572,8 +6616,9 @@ function createMainWindow() {
   screen.on("display-metrics-changed", keepWindowOnDisplay);
   window.on("restore", keepWindowOnDisplay);
   let recovering = false;
+  let windowClosing = false;
   async function recoverWorkspace(replaceWindow: boolean) {
-    if (window.isDestroyed() || recovering || closing) return;
+    if (window.isDestroyed() || recovering || closing || quitting) return;
     recovering = true;
     const copy = nativeCopy();
     const { response } = await dialog.showMessageBox({
@@ -6581,7 +6626,7 @@ function createMainWindow() {
       buttons: [copy.retry, copy.quit], defaultId: 0, cancelId: 1,
     });
     recovering = false;
-    if (window.isDestroyed() || closing) return;
+    if (window.isDestroyed() || closing || quitting) return;
     if (response !== 0) {
       app.quit();
       return;
@@ -6596,12 +6641,19 @@ function createMainWindow() {
       if (!window.isDestroyed()) window.show();
     }, () => recoverWorkspace(false));
   }
-  window.webContents.on("render-process-gone", () => {
+  // A right-click the page did not handle itself: tell the workspace, with a one-time token for a web link under the pointer.
+  window.webContents.on("context-menu", (_event, params) => {
+    if (window.isDestroyed() || window.webContents.isDestroyed()) return;
+    const link = contextMenuLink(params.linkURL);
+    const menu: ContextMenuEvent = { link, token: link ? contextLinks.record(link) : null, browser: link ? defaultBrowserName() : null };
+    window.webContents.send("desktop:context-menu", menu);
+  });
+  window.webContents.on("render-process-gone", (_event, details) => {
     closeCodeBrowser();
     stopDictation();
     stop();
     parallel.lanes.stopAll();
-    void recoverWorkspace(true);
+    if (workspaceRendererLost(details.reason, { windowClosing, appQuitting: quitting })) void recoverWorkspace(true);
   });
   window.on("close", (event) => {
     if (state.busy || pendingMutation || parallel.lanes.busy()) {
@@ -6617,6 +6669,7 @@ function createMainWindow() {
     }
     try { writeFileAtomic(windowBoundsPath(), JSON.stringify(window.getNormalBounds())); }
     catch { /* A preference write must not prevent closing the app. */ }
+    windowClosing = true;
   });
   window.once("closed", () => {
     // The window that held the microphone is gone: a session must not stay open (and billed) behind it.
@@ -6699,6 +6752,7 @@ else {
       requestQuit();
       return;
     }
+    quitting = true;
     // What the browser panel's profiles hold in memory (cookies, storage) reaches the disk.
     void flushBrowserProfiles();
     // Quitting waits (three seconds at most) for the server to be told that a paid voice session is over.

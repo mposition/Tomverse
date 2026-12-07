@@ -47,6 +47,8 @@ const checkpoint = z.object({
   references: references.optional(),
   liveCliSelection: z.string().min(1).max(240).optional(), liveCliModel: z.string().max(240).nullable().optional(),
   liveCliReadOnly: z.boolean().optional(), liveCliTests: z.array(cliTestResult).max(24).optional(),
+  failureDetail: z.string().max(1_500).optional(), failureNotice: z.enum(["cliEndedWithoutAnswer"]).optional(),
+  stopNotice: z.enum(["cliRepeatedRequest"]).optional(),
   plan: plan.optional(), nativeSession: assignment.optional(), effort: startInput.shape.effort.optional(),
   nativeRuns: z.array(codeNativeRunEvidence).max(MAX_CODE_NATIVE_RUNS).optional(), quota: codeNativeQuota.optional(),
   continuation: codeContinuation.optional(),
@@ -138,6 +140,8 @@ export function saveNativeCheckpoint(directory: string, task: Task, mode: "ask" 
     references: task.references,
     liveCliSelection: task.liveCliSelection,
     liveCliModel: task.liveCliModel, liveCliTests: task.liveCliTests,
+    ...(!starting && task.status === "failed" && task.failureDetail ? { failureDetail: task.failureDetail.slice(0, 1_500), failureNotice: task.failureNotice } : {}),
+    ...(!starting && task.status === "stopped" && task.stopNotice ? { stopNotice: task.stopNotice } : {}),
     liveCliReadOnly: task.liveCli ? task.readOnly : undefined,
     plan: task.plan && { activeId: null, analysis: task.plan.analysis, items: task.plan.items.map((row) => ({
       ...row, evidence: row.evidence.map((item) => item.state === "running" ? { ...item, state: "unconfirmed" } : item),
@@ -216,7 +220,11 @@ export function recordNativeRun(task: Task, usage?: CodeNativeUsage) {
 export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
   const entries: Task["entries"] = [...saved.entries];
   if (saved.status === "unknown") entries.push(desktopCodeNotice("runUnknown"));
-  if (saved.status === "failed") entries.push(desktopCodeNotice("runtimeFailed"));
+  // A failure saved with its reason reopens with it; one without (an older save) keeps the general notice.
+  if (saved.status === "failed") entries.push(...saved.failureDetail
+    ? [...saved.failureNotice ? [desktopCodeNotice(saved.failureNotice)] : [], { role: "event" as const, text: saved.failureDetail }]
+    : [desktopCodeNotice("runtimeFailed")]);
+  if (saved.status === "stopped" && saved.stopNotice) entries.push(desktopCodeNotice(saved.stopNotice));
   const preserveNativePlan = saved.provider !== "openai" && saved.provider !== "anthropic";
   const plan = preserveNativePlan && saved.plan ? { ...saved.plan, items: saved.plan.items.map((row) =>
     row.nativeStatus === "pending" && !row.evidence.length ? { ...row, nativeAssignment: undefined } : row) } : saved.plan;
@@ -225,7 +233,7 @@ export function restoredNativeTask(saved: z.infer<typeof checkpoint>): Task {
     plan: plan && saved.mode === "plan" ? asProposedCodePlan(plan) : plan,
     references: saved.references,
     liveCliSelection: saved.liveCliSelection,
-    liveCliModel: saved.liveCliModel, liveCliTests: saved.liveCliTests,
+    liveCliModel: saved.liveCliModel, liveCliTests: saved.liveCliTests, failureDetail: saved.failureDetail, failureNotice: saved.failureNotice, stopNotice: saved.stopNotice,
     readOnly: saved.liveCliReadOnly ?? (saved.mode !== "agent"), savedLocally: true, execution: fixtureExecutions[saved.provider], quota: saved.quota,
     nativeSession: saved.nativeSession, nativeRuns: saved.nativeRuns, effort: saved.effort,
     continuation: saved.continuation && saved.nativeSession && { ...saved.continuation, source: saved.nativeSession, stage: "unavailable" },

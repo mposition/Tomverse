@@ -74,7 +74,16 @@ export function createQaReleaseCiAdviceModel(input: { http: QaReleaseHttp; apiKe
   };
 }
 
-/** The newest develop commits' checks, one call a commit, with the App's Checks read permission. */
+/**
+ * The newest develop commits' checks, one call a commit, with the App's Checks read permission.
+ *
+ * Only develop's first-parent line counts: the merge commits and direct pushes
+ * develop's own push CI ran on. `/commits?sha=develop` also lists the head
+ * commits of the merged pull requests, and their checks are the PR's -- the
+ * branch-push check, then PR Fast Gate once the draft was marked ready and
+ * admitted -- so "first check to last" there measured the wait for review
+ * (26-42 minutes on 2026-12-06), not how long a merge holds up the deploy.
+ */
 export function createQaReleaseCiAdviceChecks(input: { http: QaReleaseHttp; token: () => Promise<string> }): QaReleaseCiAdvicePorts["checks"] {
   const get = async (path: string): Promise<unknown> => {
     const response = await input.http({
@@ -86,10 +95,15 @@ export function createQaReleaseCiAdviceChecks(input: { http: QaReleaseHttp; toke
     return JSON.parse(response.text);
   };
   return async () => {
-    const commits = (await get(`/commits?sha=develop&per_page=${QA_RELEASE_CI_ADVICE_COMMITS + 3}`)) as { sha?: unknown }[];
+    // One page holds the merged branches' own commits between develop's merges.
+    const commits = (await get(`/commits?sha=develop&per_page=100`)) as { sha?: unknown; parents?: { sha?: unknown }[] }[];
+    const bySha = new Map(commits.map((commit) => [commit.sha, commit]));
     const out: QaReleaseCiCheckRun[][] = [];
-    for (const commit of commits) {
-      if (typeof commit.sha !== "string" || !/^[0-9a-f]{40}$/.test(commit.sha)) continue;
+    let next = commits[0]?.sha;
+    for (let looked = 0; looked < QA_RELEASE_CI_ADVICE_COMMITS + 3; looked += 1) {
+      const commit = bySha.get(next);
+      if (commit === undefined || typeof commit.sha !== "string" || !/^[0-9a-f]{40}$/.test(commit.sha)) break;
+      next = commit.parents?.[0]?.sha;
       const { check_runs: runs } = (await get(`/commits/${commit.sha}/check-runs?per_page=100&filter=latest`)) as { check_runs?: Record<string, unknown>[] };
       const finished = (runs ?? []).map((run) => ({
         name: String(run.name ?? ""),

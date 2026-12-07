@@ -201,8 +201,14 @@ export const getModelGenerationSettings = (
       : undefined
   );
   return {
-    // The native Cohere SDK maps universal reasoning to its thinking setting.
-    ...(model.provider === "cohere" && model.reasoning !== undefined
+    // The native Cohere SDK maps universal reasoning to its thinking setting,
+    // and `none` to `thinking: {type: "disabled"}`. Command A+ answers that
+    // with HTTP 400 "thinking must be enabled for this model" (seen
+    // 2026-12-06), so `none` sends no thinking field and the model keeps its
+    // own default instead.
+    ...(model.provider === "cohere" &&
+    model.reasoning !== undefined &&
+    model.reasoning !== "none"
       ? { reasoning: model.reasoning }
       : {}),
     ...(options?.temperature !== undefined &&

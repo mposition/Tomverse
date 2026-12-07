@@ -205,7 +205,7 @@ test("Code deletes one confirmed local journal and keeps unsaved task evidence i
     await page.getByText("Command results · 1", { exact: true }).click();
     await page.getByText("run_command · exited · exit 0", { exact: true }).click();
     await expect(page.getByLabel("Standard output")).toContainText("session-only command result");
-    await page.getByText("Changes · 1", { exact: true }).click();
+    await expect(page.getByText("Changes · 1", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "private.txt", exact: true }).click();
     await expect(page.getByLabel("Recorded file diff")).toContainText("updated content");
     await page.getByRole("button", { name: "Undo file edit", exact: true }).click();

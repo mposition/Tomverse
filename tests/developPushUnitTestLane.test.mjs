@@ -65,7 +65,9 @@ test("the lane's cache token cannot write", () => {
 test("the lane runs the whole unit suite, not a chosen part of it", () => {
   // The point is coverage of what a push can carry, so the step runs the same
   // command PR Fast Gate runs. A narrowed invocation would pass this lane while
-  // leaving the next duplicate to the deploy.
+  // leaving the next duplicate to the deploy. The job is a matrix of shards
+  // (UNIT_TEST_SHARD); tests/unitTestShards.test.mjs proves the shards add up
+  // to every file, exactly once.
   const document = workflow();
   const jobs = Object.values(document.jobs);
   assert.equal(jobs.length, 1, "one job: this lane is the unit tests and nothing else");

@@ -6,7 +6,7 @@
 # (lib/amux/decisionMakerWorkCopy.ts). The operator runs it as root:
 #
 #   bash amux-dm-dependency-cache.sh --refresh   # fill the cache now from develop's public head
-#   bash amux-dm-dependency-cache.sh --install   # install this script and its daily timer (not enabled)
+#   bash amux-dm-dependency-cache.sh --install   # install this script and its hourly timer (not enabled)
 #   systemctl enable --now amux-dm-dependency-cache.timer
 #
 # --refresh: everything that reaches the network or runs the repository's
@@ -15,7 +15,15 @@
 # fresh directory under /var/tmp, starting from a copy of the current cache,
 # so the cache only grows: a workspace on an older commit keeps finding its
 # packages. Root then gives the new cache root's owner, read-only to others,
-# and swaps it into place:
+# and swaps it into place.
+#
+# The timer runs it every hour, and a run whose develop head has the
+# package-lock.json the cache was last filled from stops after the clone. A
+# daily refresh left the DM without dependencies for most of a day whenever
+# develop's lockfile changed after it: on 2026-12-06 ten dependency merges
+# made every DM install fail with ENOTCACHED (AMUX-PUBLIC-006, AOS-44).
+#
+# The cache:
 #
 #   /var/cache/tomverse-amux-dm/npm      npm's cache (cacache) for `npm ci --offline`
 #   /var/cache/tomverse-amux-dm/prisma   Prisma's engine downloads (XDG_CACHE_HOME/prisma)
@@ -35,6 +43,8 @@ readonly DM_CACHE_LOCK=/run/amux-dm-dependency-cache.lock
 readonly DM_CACHE_SCRIPT_DEST=/opt/tomverse-amux-dm/dependency-cache.sh
 readonly DM_CACHE_UNITS=(amux-dm-dependency-cache.service amux-dm-dependency-cache.timer)
 readonly DM_CACHE_UNIT_DIR=/etc/systemd/system
+# The sha256 of the package-lock.json the cache was last filled from, root's, in DM_CACHE_ROOT.
+readonly DM_CACHE_LOCK_DIGEST=filled-from-lock.sha256
 
 dm_cache_fail() {
   printf 'amux-dm-dependency-cache.sh: %s\n' "$*" >&2
@@ -105,6 +115,22 @@ dm_cache_swap() {
   dm_cache_prune_replaced "$DM_CACHE_ROOT" "$name" "$now"
 }
 
+# True when <root> was last filled from a lockfile with sha256 <digest> and
+# both caches are in place, so a refresh would add nothing.
+dm_cache_lock_current() {
+  local root=$1 digest=$2
+  [[ $digest =~ ^[0-9a-f]{64}$ && -f $root/$DM_CACHE_LOCK_DIGEST && ! -L $root/$DM_CACHE_LOCK_DIGEST ]] || return 1
+  [[ -d $root/npm && -d $root/prisma ]] || return 1
+  [[ $(/usr/bin/head -c 64 -- "$root/$DM_CACHE_LOCK_DIGEST") == "$digest" ]]
+}
+
+# Records <digest> as the lockfile <root> was last filled from, in one rename.
+dm_cache_record_lock() {
+  local root=$1 digest=$2
+  printf '%s\n' "$digest" >"$root/.$DM_CACHE_LOCK_DIGEST.$$"
+  /usr/bin/mv -T -- "$root/.$DM_CACHE_LOCK_DIGEST.$$" "$root/$DM_CACHE_LOCK_DIGEST"
+}
+
 dm_cache_refresh() {
   [[ -f $DM_CACHE_NPM_CLI ]] || dm_cache_fail "the pinned npm $DM_CACHE_NPM_CLI is not installed"
   exec 9>"$DM_CACHE_LOCK"
@@ -118,23 +144,34 @@ dm_cache_refresh() {
   printf -v quoted '%q' "$work"
   trap "/usr/bin/rm -rf -- $quoted" EXIT
   /usr/bin/mkdir -p -- "$work/home" "$work/xdg"
-  # The current generation's content (through the link), so the cache only grows.
-  /usr/bin/mkdir -- "$work/npm" "$work/xdg/prisma"
-  if [[ -d $DM_CACHE_ROOT/npm ]]; then /usr/bin/cp -a -- "$DM_CACHE_ROOT/npm/." "$work/npm/"; fi
-  if [[ -d $DM_CACHE_ROOT/prisma ]]; then /usr/bin/cp -a -- "$DM_CACHE_ROOT/prisma/." "$work/xdg/prisma/"; fi
   /usr/bin/chown -R nobody:nogroup -- "$work"
 
   dm_cache_as_nobody "$work" /usr/bin/git -c credential.helper= -c core.hooksPath=/dev/null clone -q --depth=1 \
     --branch "$DM_CACHE_BRANCH" "$DM_CACHE_REPOSITORY" "$work/src"
+  local head lock
+  head=$(/usr/bin/git -C "$work/src" -c safe.directory='*' rev-parse HEAD)
+  [[ -f $work/src/package-lock.json && ! -L $work/src/package-lock.json ]] ||
+    dm_cache_fail "develop $head has no package-lock.json"
+  lock=$(/usr/bin/sha256sum -- "$work/src/package-lock.json")
+  lock=${lock%% *}
+  if dm_cache_lock_current "$DM_CACHE_ROOT" "$lock"; then
+    printf 'unchanged %s: develop %s has the lockfile it was filled from\n' "$DM_CACHE_ROOT" "$head"
+    return 0
+  fi
+
+  # The current generation's content (through the link), so the cache only grows.
+  /usr/bin/mkdir -- "$work/npm" "$work/xdg/prisma"
+  if [[ -d $DM_CACHE_ROOT/npm ]]; then /usr/bin/cp -a -- "$DM_CACHE_ROOT/npm/." "$work/npm/"; fi
+  if [[ -d $DM_CACHE_ROOT/prisma ]]; then /usr/bin/cp -a -- "$DM_CACHE_ROOT/prisma/." "$work/xdg/prisma/"; fi
+  /usr/bin/chown -R nobody:nogroup -- "$work/npm" "$work/xdg/prisma"
   (cd -- "$work/src" && dm_cache_as_nobody "$work" /usr/bin/node "$DM_CACHE_NPM_CLI" ci --ignore-scripts \
     --no-audit --no-fund --loglevel=error --cache "$work/npm")
   (cd -- "$work/src" && dm_cache_as_nobody "$work" /usr/bin/node node_modules/prisma/build/index.js generate >/dev/null)
   [[ -n $(/usr/bin/ls -A -- "$work/xdg/prisma") ]] || dm_cache_fail "prisma generate downloaded no engine"
-  local head
-  head=$(/usr/bin/git -C "$work/src" -c safe.directory='*' rev-parse HEAD)
 
   dm_cache_swap "$work/npm" npm
   dm_cache_swap "$work/xdg/prisma" prisma
+  dm_cache_record_lock "$DM_CACHE_ROOT" "$lock"
   printf 'refreshed %s from %s %s\n' "$DM_CACHE_ROOT" "$DM_CACHE_BRANCH" "$head"
 }
 

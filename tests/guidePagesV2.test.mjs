@@ -227,6 +227,12 @@ test("English file demo reports the venue as not yet announced, as the notice sa
   assert.ok(!JSON.stringify(guidesUiCopy.en).includes("ndecided"));
 });
 
+test("English guide checklist says the venue will be announced later, as the notice says", () => {
+  const { guide } = loadExampleCopy();
+  assert.match(guide.en.resultTakeaway, /venue will be announced later/);
+  assert.ok(!guide.en.resultTakeaway.includes("ndecided"));
+});
+
 test("each example answer card is tagged as an editorial example beside the model name", () => {
   for (const locale of SEO_LOCALES) {
     assert.ok(guidesUiCopy[locale].facts.example.trim(), `${locale}: missing example tag`);

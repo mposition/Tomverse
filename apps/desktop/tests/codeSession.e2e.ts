@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron, expect, type ElectronApplication } from "@playwright/test";
 import { FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
 import { codexFixtureExecution } from "../src/code-execution";
-import { codeProjectFile, codeProjectPermissionIdentity, writeCodeProjects } from "../src/host/code-project-store";
+import { ALLOW_ALL_SCOPE, codeProjectFile, codeProjectPermissionIdentity, writeCodeProjects } from "../src/host/code-project-store";
 import { saveNativeHistory } from "../src/host/native-history";
 import { bindProjectRoot } from "../src/host/project-root";
 import { openCodeProject, selectCodeMode } from "./code-project-fixture";
@@ -60,7 +60,7 @@ test("Desktop restarts with the last local project and its saved CLI history", {
     assert.ok(allowAllIdentity);
     writeCodeProjects(codeProjectFile(profile, ACCOUNT), { version: 1, migratedHistory: true, projects: [{
       id: "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", name: "project", folder: root, favorite: false, createdAt: 1,
-      lastUsedAt: 2, defaultLocation: "local", permissionMode: "allow_all", allowAllIdentity, worktree: null,
+      lastUsedAt: 2, defaultLocation: "local", permissionMode: "allow_all", allowAllIdentity, allowAllScope: ALLOW_ALL_SCOPE, worktree: null,
     }] });
     const accountHash = createHash("sha256").update(ACCOUNT).digest("hex").slice(0, 32);
     saveNativeHistory(join(profile, "provider-cli-tasks", accountHash, "openai"), {
