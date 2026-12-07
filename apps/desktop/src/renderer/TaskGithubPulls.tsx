@@ -34,7 +34,13 @@ export function pullStateLabel(language: Language, state: PullEvidence["state"])
   return "GitHub PR · " + text[state];
 }
 
-export function TaskGithubPulls({ language, onVisibilityChange, scope }: { language: Language; onVisibilityChange: (open: boolean) => void; scope: string }) {
+/**
+ * The pull requests linked to the selected task, in the task status panel: each one's last checked state in view, and a button that
+ * opens the dialog to link another, check again or read the details.
+ */
+export function TaskGithubPulls({ language, onVisibilityChange, scope, emptyText }: {
+  language: Language; onVisibilityChange: (open: boolean) => void; scope: string; emptyText?: string;
+}) {
   const git = desktopGitCopy[language];
   const [expanded, setExpanded] = useState<string | null>(null);
   const text = language === "ko" ? copy.ko : copy.en;
@@ -69,8 +75,16 @@ export function TaskGithubPulls({ language, onVisibilityChange, scope }: { langu
   const label = rows.length === 1 ? text.title + " · " + text[status(rows[0])] : text.title;
   const firstState = rows.length === 1 ? status(rows[0]) : undefined;
   return <>
-    <button className="icon task-github-status" type="button" aria-label={label} data-state={firstState}
-      title={label} onClick={() => { dialog.current?.showModal(); onVisibilityChange(true); }}><GitPullRequest size={17} />{rows.length > 1 && <small>{rows.length}</small>}</button>
+    {rows.length > 0 ? <ul className="task-github-inline">{rows.map((row) => {
+      const ref = githubPullUrl(row.url)!;
+      const current = status(row);
+      return <li key={row.url + "#" + row.environment}>
+        <strong>{ref.repo} · #{ref.number}</strong>{row.environment && <small>{row.environment}</small>}
+        <small className="task-github-status" data-state={current}><GitPullRequest size={13} aria-hidden="true" />{text[current]}{row.conflict && current === "failed" ? " · " + text.conflict : ""}</small>
+      </li>;
+    })}</ul> : emptyText && <p className="code-task-panel-empty">{emptyText}</p>}
+    <button className="soft task-github-status task-github-open" type="button" aria-label={label} data-state={firstState}
+      onClick={() => { dialog.current?.showModal(); onVisibilityChange(true); }}><GitPullRequest size={15} aria-hidden="true" />{text.title}</button>
     <dialog ref={dialog} className="task-github-dialog" aria-labelledby="task-github-title" onClose={() => onVisibilityChange(false)}>
       <header>
         <h2 id="task-github-title">{text.title}</h2>

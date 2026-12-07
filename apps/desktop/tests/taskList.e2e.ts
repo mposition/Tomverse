@@ -162,21 +162,31 @@ if (first) setInterval(() => {}, 1000);
     const artifact = process.env.TOMVERSE_CODE_TASK_LIST_QA;
     if (artifact) {
       await list.screenshot({ path: join(artifact, "task-list-dark.png") });
+      await page.screenshot({ path: join(artifact, "code-task-panel-dark.png") });
       await page.locator(".thread").screenshot({ path: join(artifact, "code-analysis-dark.png") });
     }
     await page.getByRole("button", { name: "Use light theme" }).click();
     await expect.poll(() => hasIcons("light", 14)).toBe(true);
     if (artifact) {
       await list.screenshot({ path: join(artifact, "task-list-light.png") });
+      await page.screenshot({ path: join(artifact, "code-task-panel-light.png") });
       await page.locator(".thread").screenshot({ path: join(artifact, "code-analysis-light.png") });
     }
     const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     await page.setViewportSize({ width: 420, height: 760 });
     await expect.poll(() => analysis.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    // A narrow window shows the task status panel as a drawer that starts closed; the conversation keeps its one line.
+    await expect(list).toBeHidden();
+    await expect(page.getByRole("button", { name: "Planned the work · 1/3", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Show task status", exact: true }).click();
+    await expect(list).toBeVisible();
     await expect.poll(() => list.locator(".code-task-list-row").first().evaluate((row) =>
       row.querySelector(".code-task-list-model")!.getBoundingClientRect().top >= row.querySelector(".code-task-list-title")!.getBoundingClientRect().bottom - 1,
     )).toBe(true);
-    if (artifact) await list.screenshot({ path: join(artifact, "task-list-compact.png") });
+    if (artifact) {
+      await list.screenshot({ path: join(artifact, "task-list-compact.png") });
+      await page.screenshot({ path: join(artifact, "code-task-panel-drawer.png") });
+    }
     await page.setViewportSize(viewport);
     await page.getByRole("button", { name: "Show history", exact: true }).click();
     await page.getByRole("button", { name: "New task", exact: true }).click();

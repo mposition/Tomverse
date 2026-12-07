@@ -8,7 +8,7 @@ import {
 } from "../code-project-contract";
 import type { PermissionModeId } from "../permission-contract";
 import {
-  addProject, canonicalProjectFolder, createProjectFolder, readCodeProjects, updateProject, validFolderName, writeCodeProjects,
+  ALLOW_ALL_SCOPE, addProject, canonicalProjectFolder, createProjectFolder, readCodeProjects, updateProject, validFolderName, writeCodeProjects,
   type CodeProjectFile,
 } from "./code-project-store";
 
@@ -128,6 +128,7 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
     if (switching && project.permissionMode === "allow_all" && deps.permission() !== "allow_all" && remember) {
       project.permissionMode = "ask";
       delete project.allowAllIdentity;
+      delete project.allowAllScope;
       delete project.trustedScripts;
     }
     if (remember) {
@@ -189,8 +190,8 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
       if (project.permissionMode === stored && project.allowAllIdentity === (identity ?? undefined)) return;
       delete project.trustedScripts;
       project.permissionMode = stored;
-      if (identity) project.allowAllIdentity = identity;
-      else delete project.allowAllIdentity;
+      if (identity) Object.assign(project, { allowAllIdentity: identity, allowAllScope: ALLOW_ALL_SCOPE });
+      else { delete project.allowAllIdentity; delete project.allowAllScope; }
       save(entry);
     },
     async run(value: unknown): Promise<CodeProjectReply> {
@@ -254,6 +255,7 @@ export function createCodeProjectHost(deps: CodeProjectHostDeps) {
             if (project.permissionMode === "allow_all" && !same(project.folder, bound.folder)) {
               project.permissionMode = "ask";
               delete project.allowAllIdentity;
+              delete project.allowAllScope;
               delete project.trustedScripts;
             }
             updateProject(entry.data, project.id, { folder: bound.folder });

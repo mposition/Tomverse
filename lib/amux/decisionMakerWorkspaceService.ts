@@ -115,7 +115,7 @@ type SealedDependency = SealedResult & {
 type EarlierJudgmentRow = {
   cardId: string; askedAt: Date; cardText: string | null; resultKind: string | null; optionId: string | null;
   answer: string | null; rationale: string | null; escalationReason: string | null; judgment: string | null;
-  operatorAnswer: string | null;
+  operatorAnswer: string | null; appliedForOwner: boolean;
 };
 
 export type DmWorkspaceSource =
@@ -288,7 +288,8 @@ async function readEarlierJudgments(tx: Prisma.TransactionClient, taskId: string
     return { cardId: request.cardId, askedAt: request.createdAt, cardText: body?.cardText ?? null,
       resultKind: body?.resultKind ?? null, optionId: body?.optionId ?? null, answer: body?.answer ?? null,
       rationale: body?.rationale ?? null, escalationReason: body?.escalationReason ?? null,
-      judgment: judgments.get(request.id) ?? null, operatorAnswer: body?.operatorAnswer ?? null };
+      judgment: judgments.get(request.id) ?? null, operatorAnswer: body?.operatorAnswer ?? null,
+      appliedForOwner: request.appliedForOwner === true };
   });
 }
 
@@ -299,7 +300,8 @@ const earlierJudgmentsText = (rows: readonly EarlierJudgmentRow[] | undefined) =
     return { cardId: row.cardId, askedAt: new Date(row.askedAt),
       question: card ? dmEarlierQuestionSummary(card.question) : null,
       resultKind: row.resultKind, optionId: row.optionId, answer: row.answer, rationale: row.rationale,
-      escalationReason: row.escalationReason, judgment: row.judgment, operatorAnswer: row.operatorAnswer };
+      escalationReason: row.escalationReason, judgment: row.judgment, operatorAnswer: row.operatorAnswer,
+      appliedForOwner: row.appliedForOwner };
   }));
 
 /** The run's captured change, sealed (no body: it is read in slices when opened), or null when it left none. */

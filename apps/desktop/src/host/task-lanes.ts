@@ -73,6 +73,10 @@ export type LaneSpec = {
   approvalWaitMs?: number;
 };
 
+/** A lane no person is watching: a scheduled run, or any run whose approvals wait only so long. */
+export const unattended = (spec: Pick<LaneSpec, "kind" | "scheduleId" | "approvalWaitMs">) =>
+  spec.kind === "scheduled" || spec.scheduleId !== undefined || spec.approvalWaitMs !== undefined;
+
 export type LaneResult = {
   key: string; outcome: LaneOutcome; task: Task | null; startedAt?: number; finishedAt: number; reason?: "approval-timeout";
   independentReview?: { candidate: IndependentReviewCandidate; keyIdentity?: string };
@@ -241,6 +245,13 @@ export class TaskLanes {
     } else if (event.type === "approval") {
       if (lane.stopRequestedAt !== undefined || lane.spec.owner?.aborted) return;
       const request = event.request;
+      // An unattended run (a schedule) answers a request naming a credential no, without a card: no one is there to read it, and it
+      // must not wait to be revealed later (owner decision 2026-12-07). The runtime records it as declined, like a person's no.
+      if (request.credentialNamed && unattended(lane.spec)) {
+        try { lane.process?.postMessage({ type: "answer", runId: lane.key, decision: { id: request.id, action: "deny" } }); }
+        catch { /* The runtime ended; the exit handler finishes the lane. */ }
+        return;
+      }
       this.addApproval(lane, request, (action, note) => {
         const envValues = action === "once" && request.envGrant ? readGrantedValues(request.envGrant.names).values : undefined;
         try { lane.process?.postMessage({ type: "answer", runId: lane.key, decision: { id: request.id, action, ...(note ? { note } : {}) }, ...(envValues ? { envValues } : {}) }); }

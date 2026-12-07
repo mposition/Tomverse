@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  DM_APPLIED_FOR_OWNER_TEXT,
   DM_RUN_THE_PATCH_WORDS,
   dmDependencyResultsText,
   dmEarlierJudgmentsText,
@@ -115,6 +116,8 @@ test("earlier questions show, oldest first, what was proposed, why, and what a p
     { ...base, cardId: "ETR-37", askedAt: at(4), optionId: "apply", judgment: "confirm" },
     { ...base, cardId: "AOS-43", askedAt: at(5), resultKind: "escalate", escalationReason: "The criterion cannot be met." },
     { ...base, cardId: "AOS-44", askedAt: at(5), question: null, resultKind: "timeout" },
+    { ...base, cardId: "CC3-2", askedAt: at(6), answer: "Skip the removal criterion for keys with no placeholder.",
+      appliedForOwner: true },
   ]);
   assert.ok(text.startsWith("# Earlier Decision Maker questions about this Task\n"));
   assert.match(text, /Stay consistent with a finding made here unless the evidence now shows otherwise/);
@@ -128,4 +131,11 @@ test("earlier questions show, oldest first, what was proposed, why, and what a p
   assert.ok(text.includes("Proposed option: apply\nThe operator confirmed this proposal."));
   assert.ok(text.includes("Escalated to a person: The criterion cannot be met.\nNo person has judged it."));
   assert.ok(text.includes("## AOS-44 (2026-12-05)\n\n(The question could not be read.)\n\nResult: timeout\nNo person has judged it."));
+  // AMUX-PUBLIC-006 (2026-12-06): an answer the DM gave for the owner was followed; "No person has judged it"
+  // read as "not accepted", and the next DM handed the settlement (AOS-44) to a person.
+  assert.ok(text.includes("Proposed answer: Skip the removal criterion for keys with no placeholder.\n" +
+    DM_APPLIED_FOR_OWNER_TEXT));
+  assert.match(DM_APPLIED_FOR_OWNER_TEXT, /owner's answer and followed it/);
+  assert.ok(!text.slice(text.indexOf("## CC3-2")).includes("No person has judged it."));
+  assert.match(text, /one applied for the owner was followed as the owner's answer\./);
 });

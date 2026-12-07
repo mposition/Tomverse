@@ -359,6 +359,9 @@ export type Task = {
   /** Effective permissions of the currently running CLI pass. */
   liveCliPermission?: PermissionModeId;
   liveCliTests?: z.infer<typeof cliTestResult>[];
+  /** Why the last turn of a live CLI task failed, cleaned; saved with the task so it reopens with the reason, not an empty page. */
+  failureDetail?: string;
+  failureNotice?: "cliEndedWithoutAnswer";
   liveCliSelection?: string;
   pendingNativeApproval?: { callId: string; turnId: string };
   continuation?: CodeContinuation & { source: CodeNativeAssignment; stage: "checking" | "unavailable" | "started" };
@@ -558,6 +561,11 @@ export type ApprovalRequest = {
    * read it; remote control answers such a request at this PC only.
    */
   atPcOnly?: true;
+  /**
+   * A CLI request that names a credential file, a provider settings folder or a word that reads as one: the card says so, at this PC
+   * only, in every mode (owner decision 2026-12-07). An unattended run answers it no without a card (task-lanes.ts).
+   */
+  credentialNamed?: true;
   command?: { mode: string; file: string; args: string[]; cwd: string; display: string; env: string[]; timeoutMs: number; background?: boolean };
   /** A public web page the task asks to read: the address, and the site the approval is for. */
   web?: { url: string; host: string };

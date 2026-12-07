@@ -241,7 +241,7 @@ export const guideCopy: Record<Language, GuideCopy> = {
     "resultTitle": "A fictional book-club example with its source",
     "resultBody": "The source and shared question are provided together. Both demonstration outputs are editorial examples of the same conditions in different formats, not actual responses from either model.",
     "samplePromptLabel": "Shared question and fictional source",
-    "resultTakeaway": "Checklist: keep 7 November at 2 pm, one book and notes, and the 3 November reply deadline. The venue is undecided; do not add a year, weekday or address absent from the source.",
+    "resultTakeaway": "Checklist: keep 7 November at 2 pm, one book and notes, and the 3 November reply deadline. The venue will be announced later; do not add a year, weekday or address absent from the source.",
     "resultDisclaimer": "Fictional outputs written for explanation. They do not represent a model run, verification date or performance result. The link below prepares the question and source in the composer; you decide whether to send.",
     "methodTitle": "How to run your own comparison",
     "methodBody": "Define what to check before sending the same material, so confident wording alone does not decide the result.",

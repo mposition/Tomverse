@@ -148,10 +148,10 @@ export type CliPermissionPlan = {
  * network, nothing that needs an escalation), which is narrower than no sandbox. Codex's own automatic reviewer
  * (`--approve-for-me`) and Claude Code's auto mode are not used: they could approve a push or an upload that, in Tomverse,
  * stays the person's to approve.
- * Claude Code runs the stream protocol, which sends each approval to the host, so Ask and Auto review use the card. Its shell
- * cannot be confined on every system, so Allow all pre-approves its file edits only (never a credential file): commands
- * still come to the card, which keeps "actions that leave this app still ask you" true. A read-only inspection line
- * (provider-cli-shell-read.ts) is answered with host reads instead, so the shell never runs it and no card is needed.
+ * Claude Code runs the stream protocol, which sends each approval to the host, so Ask and Auto review use the card. Allow all
+ * still routes each request through the host, which approves it without the card (owner decision 2026-12-06, as Codex's full
+ * access and Claude Code's bypass mode do) but sends one naming a credential file to the card (owner decision 2026-12-07); a project with a restrictive rule still
+ * asks. A read-only inspection line (provider-cli-shell-read.ts) is answered with host reads instead.
  */
 export const cliPermissionPlans: Record<LiveCliProvider, Record<PermissionModeId, CliPermissionPlan>> = {
   openai: {
@@ -173,7 +173,7 @@ export const cliPermissionPlans: Record<LiveCliProvider, Record<PermissionModeId
     allow_all: { grants: "allow_all", approvals: "card", notice: "cliAllowAllCommandsAsk" },
   },
   // The ACP CLIs send each approval as `session/request_permission`, so they follow the Claude Code plan: Read only refuses
-  // every write or command request, Ask and Auto review use the card, and Allow all pre-approves only edits inside the project.
+  // every write or command request, Ask and Auto review use the card, and Allow all approves without the card (see above).
   qwen: acpPlans(), xai: acpPlans(), moonshot: acpPlans(), mistral: acpPlans(), minimax: acpPlans(), google: acpPlans(),
 };
 

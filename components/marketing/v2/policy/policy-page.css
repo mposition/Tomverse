@@ -112,7 +112,7 @@
 @keyframes tvlg-sfDot { 0% { left: 0; opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { left: calc(100% - 10px); opacity: 0; } }
 .tv-page.tv-policy .sf-flow-cap { margin-top: 18px; font-size: .875rem; color: var(--ink-3); }
 .tv-page.tv-policy .sf-follow { padding-top: 24px; }
-.tv-page.tv-policy .sf-pillars { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.tv-page.tv-policy .sf-pillars { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start; }
 .tv-page.tv-policy .sf-pillar { position: relative; border-radius: 26px; padding: 30px 28px 28px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); display: flex; flex-direction: column; gap: 14px; overflow: hidden; transition: transform .25s, box-shadow .25s; }
 .tv-page.tv-policy .sf-pillar:hover { transform: translateY(-4px); box-shadow: inset 0 0 0 1px var(--thread-line), 0 40px 90px -50px rgb(21 93 251 / .9); }
 .tv-page.tv-policy .sf-pillar::before { content: attr(data-n); position: absolute; right: 18px; top: 6px; font: 900 5.5rem/1 var(--font-display); letter-spacing: -.06em; color: rgb(255 255 255 / .04); }

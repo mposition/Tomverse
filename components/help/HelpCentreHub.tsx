@@ -171,7 +171,7 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
                 <span className="min-w-0">
                   <span className="block font-bold">{words.title}</span>
                   <span className="mt-1 block text-sm leading-6 text-zinc-600 dark:text-zinc-400">{words.summary}</span>
-                  <span className="mt-2 block text-xs text-zinc-500">{fill(ui.stepsAndMinutes, { steps: meta.steps.length, minutes: meta.minutes })}</span>
+                  <span className="mt-2 block text-xs font-medium text-zinc-700 dark:text-zinc-300">{fill(ui.stepsAndMinutes, { steps: meta.steps.length, minutes: meta.minutes })}</span>
                 </span>
               </Link>
             );

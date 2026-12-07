@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, readdir } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, readdir, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { Gateway, resolveEndpoint } from "../../tomverse-cli/src/runtime.js";
 import { DEFAULT_MODELS, FakeGateway, TEST_KEY } from "../../tomverse-cli/tests/fakeGateway.js";
-import { checkedReviewCandidate, differentReviewProvider, independentReviewProviders, prePublishReview, publishReviewNote, reviewFindingsNext, reviewHasPassedChecks } from "../src/host/independent-review-core";
+import { checkedReviewCandidate, differentReviewProvider, independentReviewProviders, prePublishReview, publishReviewNote, restoreIndependentReview, reviewFindingsNext, reviewHasPassedChecks, saveIndependentReview } from "../src/host/independent-review-core";
+import { deleteTaskReview, readCodeHistoryDisplay, readTaskReview, saveTaskReview, taskReviewOwner, writeCodeHistoryDisplay } from "../src/host/code-history-display";
+import { cleanText } from "../src/host/journal-view";
 import type { AgentGitGate, AgentGitResult, AgentReviewRequest } from "../src/git-actions-contract";
 import type { IndependentReviewCandidate } from "../src/independent-review-contract";
 import type { ReviewModelResult } from "../src/review-contract";
@@ -418,4 +420,127 @@ test("changes a paid API review in the same run did not cover go to the person's
   const later = await gateAgentGit(deps, proposal({ ...first, diff: diff + "\n+later", head: "d".repeat(40) }), signal(), () => true, run);
   assert.equal(later.status === "published" && later.review?.status, "skipped");
   assert.deepEqual(gates, [{ cardOnly: false, head: "c".repeat(40) }, { cardOnly: true }]);
+});
+
+/** Reviews whose final views go to a display file as main.ts saves them, for the account the test sets. */
+function savingReviews(account: { owner: string }, run: Parameters<typeof createIndependentReviews>[0]["run"], key = "secret-connection-key") {
+  return createIndependentReviews({ owner: () => account.owner, changed: () => undefined, run,
+    save(place, owner, taskId, root, view) {
+      const saved = saveIndependentReview(view, (text) => cleanText(text, key));
+      if (saved) saveTaskReview(place, taskId, { owner: taskReviewOwner(owner), root, view: saved });
+    } });
+}
+const taskId = "s-20261206-120000-abcdef";
+
+test("the final review of a run is saved with the task, redacted, and read back read-only after a restart for the same account only", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "tomverse-saved-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "display.json");
+  writeCodeHistoryDisplay(file, { [taskId]: { title: "Kept title" } });
+  const account = { owner: "one" };
+  const first = savingReviews(account, async (_input, _signal, name) => {
+    name("Reviewer");
+    return { result: { ...goodResult, summary: "Leaked secret-connection-key and tvk_abcdefghijklmnop", credits: { settled: 1, held: 0, unknown: 0 },
+      findings: [{ file: "a.ts", line: 3, endLine: null, severity: "high", description: "Uses tvk_abcdefghijklmnop", suggestion: "Drop secret-connection-key" }] } };
+  });
+  first.finish(taskId, "root", { route: "api", providers: ["openai"], diff }, signal(), file);
+  await tick();
+  assert.equal(first.view(taskId, "root")?.status, "done");
+  const raw = await readFile(join(dir, "display.reviews", taskId + ".json"), "utf8");
+  assert.ok(!raw.includes("secret-connection-key") && !raw.includes("tvk_abcdefghijklmnop") && !raw.includes("credits"));
+  assert.equal(readCodeHistoryDisplay(file)[taskId]?.title, "Kept title");
+
+  // A restart: a new host has nothing in memory, and the task shows the saved view, with no way to send the diff again.
+  const restarted = savingReviews(account, async () => assert.fail("a saved review is never sent again"));
+  assert.equal(restarted.view(taskId, "root"), undefined);
+  const view = restoreIndependentReview(readTaskReview(file, taskId, "one", "root"));
+  assert.equal(view?.status, "done");
+  assert.equal(view?.saved, true);
+  assert.equal(view?.status === "done" && view.result.findings[0]?.description, "Uses [credential removed]");
+  assert.equal(view?.status === "done" && view.result.credits, undefined);
+  assert.equal(restarted.decide(taskId, "root", "retry"), false);
+  assert.equal(restarted.decide(taskId, "root", "skip"), false);
+  // Another account, or another folder with the same task id, sees nothing.
+  assert.equal(readTaskReview(file, taskId, "two", "root"), undefined);
+  assert.equal(readTaskReview(file, taskId, "one", "other-root"), undefined);
+});
+
+test("a saved failure comes back without retry or switch, and only final views of a run's end are saved", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "tomverse-saved-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "display.json");
+  const account = { owner: "one" };
+  let release!: () => void;
+  const reviews = savingReviews(account, async () => {
+    await new Promise<void>((resolve) => { release = resolve; });
+    return { reason: "api-unconfirmed" };
+  });
+  // The review before a pull request is not the task's final view until the run ends, and a running one is never saved.
+  const publish = reviews.review(taskId, "root", { route: "api", providers: ["openai"], diff, run: "run-1" }, signal());
+  await tick();
+  reviews.finish(taskId, "root", { route: "api", providers: ["openai"], diff, run: "run-1" }, signal(), file);
+  await tick();
+  assert.equal(readTaskReview(file, taskId, "one", "root"), undefined);
+  release();
+  await publish;
+  assert.deepEqual(readTaskReview(file, taskId, "one", "root"), { status: "failed", route: "api", reason: "api-unconfirmed" });
+  assert.deepEqual(restoreIndependentReview(readTaskReview(file, taskId, "one", "root")),
+    { status: "failed", route: "api", reason: "api-unconfirmed", canRetry: false, canSwitch: false, saved: true });
+
+  // A run stopped before its review ended saves nothing, and an account change drops what the old account's review returns.
+  const stopped = new AbortController();
+  const other = join(dir, "other.json");
+  const late = savingReviews(account, async (_input, abort) => {
+    await new Promise((resolve) => abort.addEventListener("abort", resolve, { once: true }));
+    return { reason: "interrupted" };
+  });
+  late.finish(taskId, "root", { route: "cli", providers: ["openai"], diff }, stopped.signal, other);
+  await tick();
+  stopped.abort();
+  await tick();
+  assert.equal(readTaskReview(other, taskId, "one", "root"), undefined);
+
+  // A task deleted while its review runs keeps nothing: the review's end does not write its view back.
+  const deleted = join(dir, "deleted.json");
+  let finishLate!: () => void;
+  const removed = savingReviews(account, async () => {
+    await new Promise<void>((resolve) => { finishLate = resolve; });
+    return { result: { ...goodResult, findings: [] } };
+  });
+  removed.finish(taskId, "root", { route: "cli", providers: ["openai"], diff }, signal(), deleted);
+  await tick();
+  removed.forget(taskId);
+  finishLate();
+  await tick();
+  assert.equal(readTaskReview(deleted, taskId, "one", "root"), undefined);
+  assert.equal(removed.view(taskId, "root"), undefined);
+});
+
+test("saved reviews live beside the display data, never grow it, and go with the task", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "tomverse-saved-review-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, "display.json");
+  writeCodeHistoryDisplay(file, { [taskId]: { title: "Kept" } });
+  const huge = "가".repeat(2_000);
+  const view = saveIndependentReview({ status: "done", route: "api", reviewer: "Reviewer", result: { ...goodResult, summary: huge,
+    findings: Array.from({ length: 100 }, (_, index) => ({ file: huge, line: index + 1, endLine: null, severity: index === 99 ? "critical" : "low",
+      description: huge, suggestion: huge })) } }, (text) => text);
+  assert.ok(view?.status === "done");
+  assert.equal(view.result.findings.length, 30);
+  assert.equal(view.result.findings[0]?.severity, "critical");
+  assert.equal(view.omitted, 70);
+  const restored = restoreIndependentReview(view);
+  assert.equal(restored?.status === "done" && restored.omitted, 70);
+  assert.equal(saveTaskReview(file, taskId, { owner: taskReviewOwner("one"), root: "root", view }), true);
+  assert.deepEqual(readCodeHistoryDisplay(file), { [taskId]: { title: "Kept" } });
+  assert.equal(readTaskReview(file, taskId, "one", "root")?.status, "done");
+  deleteTaskReview(file, taskId);
+  assert.equal(readTaskReview(file, taskId, "one", "root"), undefined);
+  // A review file that no longer reads is not shown, and a running view is never saved.
+  assert.equal(saveTaskReview(file, taskId, { owner: taskReviewOwner("one"), root: "root", view: { status: "skipped", route: "cli" } }), true);
+  const reviewFile = join(dir, "display.reviews", taskId + ".json");
+  await writeFile(reviewFile, "{ not json");
+  assert.equal(readTaskReview(file, taskId, "one", "root"), undefined);
+  assert.equal(saveIndependentReview({ status: "running", route: "api" }, (text) => text), null);
+  assert.equal(saveTaskReview(file, "../escape", { owner: taskReviewOwner("one"), root: "root", view: { status: "skipped", route: "cli" } }), false);
 });

@@ -160,6 +160,10 @@ approvedBy: mposition · approvedAt: 2026-10-17 · 정책 버전: 2
    패치에 apply와 retry가 동시에 나왔다. (3) `CONTEXT.md` 끝에 같은 Task에 대한 DM의 이전 질문과 제안, 사람의 판정을 싣는다.
    (4) 보고서나 패치가 있는 카드는 DM에게 `repo-patched/`에서 테스트를 직접 돌리고 명령과 결과를 근거에 적으라고 한다. 카드 문구라
    박스 broker 변경은 없다. (5) 의존 카드마다 최신 실행 결과 뒤에 그 실행의 변경 전문을 싣는다.
+   운영자 결정 2026-12-06: (3)의 이전 질문 가운데 DM이 운영자 대신 답해 그대로 적용된 것(질문 답이나 정산의 `answerSource`가
+   `dm`)은 "사람이 판정하지 않음"이 아니라 작업자가 운영자 답으로 받아 따른 답이라고 적는다. AMUX-PUBLIC-006에서 DM이 대신 답한
+   두 질문(CC3-2, CC3-3)을 작업자가 운영자 결정으로 보고했는데, 다음 DM은 "No person has judged it"을 보고 운영자 승인이 없다며
+   정산(AOS-44)을 사람에게 넘겼다.
 2. **도구(§5a).** codex는 읽기 전용 shell(권한 profile)로, claude는 `Read`·`Grep`·`Glob`으로 작업 공간을 읽는다. 쓰기와
    네트워크는 없다. 테스트 실행은 켜지 않는다(§5a에 이유). — 2026-11-22 §0f-4로 바뀌었다: DM은 작업 공간의 자기 사본에서
    명령을 실행하고 쓰며 테스트와 typecheck를 돌린다. 네트워크는 여전히 없다.
@@ -625,7 +629,9 @@ claude -p --tools Read,Grep,Glob,Bash --allowedTools Read,Grep,Glob,Bash --restr
   `repo-patched/`)의 lockfile을 root 소유 cache `/var/cache/tomverse-amux-dm/npm`에서 `npm ci --offline --ignore-scripts`로
   설치하고, Prisma engine cache `/var/cache/tomverse-amux-dm/prisma`를 jail의 HOME으로 복사해 Prisma client를 만든다(트리의
   `prisma.config.ts`가 돌기 때문에 jail 안이다). cache는 box의 root 서비스 `amux-dm-dependency-cache.timer`가 develop의 공개
-  head로 하루 한 번 채운다(`scripts/amux-dm-dependency-cache.sh`, 공급사 계정은 읽기만). 설치는 요청의 hard timeout에서
+  head로 채운다(`scripts/amux-dm-dependency-cache.sh`, 공급사 계정은 읽기만). timer는 매시간 돌고, develop의
+  `package-lock.json`이 마지막으로 채운 것과 같으면 clone 뒤에 멈춘다(운영자 결정 2026-12-06: 하루 한 번이던 갱신 뒤 의존성 병합
+  10건으로 그날 DM 설치가 모두 `ENOTCACHED`로 실패했다, AMUX-PUBLIC-006 AOS-44). 설치는 요청의 hard timeout에서
   쓰고(최대 30분), 실패해도 요청은 계속된다. 작업 디렉터리의 `DEPENDENCIES.md`가 트리마다 결과를 적는다. launcher의 log에는
   결과 코드만 남는다. cache는 갱신마다 새 세대 디렉터리이고 `npm`·`prisma`는 현재 세대를 가리키는 symlink다. 교체는 rename
   한 번이라 경로가 비는 순간이 없고, 이전 세대는 교체된 때부터 3시간 남긴다(그것을 쓰던 요청이 끝날 때까지).
