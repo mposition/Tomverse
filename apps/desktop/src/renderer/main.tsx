@@ -1981,7 +1981,6 @@ function ApprovalCard({ request, language, onReview, onDecision }: {
         <h2>{engineCopy.approvalEnvHeading}</h2>
         <ul>{request.envGrant.names.map((name) => <li key={name}><code>{name}</code></li>)}</ul>
         <p role="note">{engineCopy.approvalEnvNote}</p>
-        {request.liveCliPermission === "allow_all" && <p role="note" data-testid="approval-env-allow-all">{engineCopy.approvalEnvAllowAllNote}</p>}
         <p>{request.envGrant.reason}</p>
       </section>}
       {request.credentialStart && <section aria-label={engineCopy.approvalCredentialStartHeading} data-testid="approval-credential-start">

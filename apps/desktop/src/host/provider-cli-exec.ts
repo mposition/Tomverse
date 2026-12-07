@@ -55,7 +55,8 @@ export type CliApproval = { id: string; tool: string; input: Record<string, unkn
   refused?: boolean;
   /**
    * The request names a credential file, a provider settings folder or a word that reads as one (owner decision 2026-12-07): it goes
-   * to the person's card with that reason in every mode, Allow all included, and an unattended run answers it no.
+   * to the person's card with that reason in Ask and Auto review, and an unattended run answers it no. Allow all approves it without
+   * the card (owner decision, later on 2026-12-07).
    */
   credentialNamed?: boolean };
 

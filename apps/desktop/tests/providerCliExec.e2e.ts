@@ -512,32 +512,32 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       assert.doesNotMatch((await seen()).wirePrompt, /provider shell has a separate environment/);
       await expect(page.getByText("GitHub read · github.com/example/private-docs/docs/AEO-03.md@main").first()).toBeAttached();
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
-      // A command that needs a variable the command environment withholds: the CLI asks with an env block, Desktop shows the names
-      // and the reason on a card even in Allow all. After the person allows it, only the commands Desktop runs for the CLI get the value
-      // (here the command that follows, which Allow all runs without a card; the variable card says so); the CLI process itself
-      // never does.
-      // The value itself never shows: not on the cards, and not when the command prints it.
+      // A command that needs a variable the command environment withholds: the CLI asks with an env block. Allow all hands the
+      // variable over and runs the command that follows without a card (owner decision 2026-12-07); only the commands Desktop runs
+      // for the CLI get the value, never the CLI process itself. The value itself never shows, not even when the command prints it.
       await app!.evaluate(() => { process.env.TOMVERSE_FIXTURE_GRANTED = "granted-fixture-value"; });
       await newTask();
       await chooseCli("Claude Fixture Opus");
       await send("Submit the idea [env-request]");
+      await expect(page.getByText(/Env result: .*"status":"ran".*variable present \[granted value withheld\].*\| cli shell lacks it/).first()).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
+      await expect(page.getByText("Environment · TOMVERSE_FIXTURE_GRANTED").first()).toBeAttached();
+      await expect(page.getByText(/granted-fixture-value/)).toHaveCount(0);
+      assert.match((await seen()).wirePrompt, /\{"kind":"env","names":\["VARIABLE_NAME"\]/);
+      // Ask shows the names and the reason on a card, never the value. Declined: nothing is passed.
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await setPermission("ask");
+      await newTask();
+      await chooseCli("Claude Fixture Opus");
+      await send("Submit again [env-request]");
       const envCard = (await openCard()).getByTestId("approval-env-grant");
       await expect(envCard).toContainText("TOMVERSE_FIXTURE_GRANTED");
       await expect(envCard).toContainText("npm run amux:idea needs the intake secret");
       await expect(envCard).not.toContainText("granted-fixture-value");
-      await expect((await openCard()).getByTestId("approval-env-allow-all")).toContainText("run without asking");
-      await answerCard("Allow once");
-      await expect(page.getByText(/Env result: .*"status":"ran".*variable present \[granted value withheld\].*\| cli shell lacks it/).first()).toBeVisible({ timeout: 30_000 });
-      await expect(page.getByText("Environment · TOMVERSE_FIXTURE_GRANTED").first()).toBeAttached();
-      await expect(page.getByText(/granted-fixture-value/)).toHaveCount(0);
-      assert.match((await seen()).wirePrompt, /\{"kind":"env","names":\["VARIABLE_NAME"\]/);
-      // Declined: nothing is passed.
-      await newTask();
-      await chooseCli("Claude Fixture Opus");
-      await send("Submit again [env-request]");
-      await expect((await openCard()).getByTestId("approval-env-grant")).toContainText("TOMVERSE_FIXTURE_GRANTED");
       await answerCard("Deny");
       await expect(page.getByText(/Env result: .*"status":"declined".*\| cli shell lacks it/).first()).toBeVisible({ timeout: 30_000 });
+      await expect.poll(async () => (await state()).busy, { timeout: 30_000 }).toBe(false);
+      await setPermission("allow_all");
       // A verification command the CLI's sandbox stopped (spawn EPERM): the CLI asks with a command block. Allow all runs that one
       // command here without a card (owner decision 2026-12-06) and gives the exit code and output back; Ask shows it on a card first.
       await newTask();
@@ -605,9 +605,8 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
         "  else if (Date.now() > deadline) process.exit(1);",
         "}, 30);",
       ].join("\n"));
+      // Allow all starts the CLI in a project holding credential files without the card (owner decision 2026-12-07).
       await send("Verify through ACP [verify-acp]");
-      await expect((await openCard()).getByTestId("approval-credential-start")).toContainText(".git/**");
-      await answerCard("Allow once");
       await expect(page.getByText(/Received host check\./).first()).toBeVisible({ timeout: 30_000 });
       assert.equal(await readFile(join(root, "acp-verified"), "utf8"), "ok");
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);

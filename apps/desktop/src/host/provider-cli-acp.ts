@@ -239,8 +239,8 @@ export async function acpCredentialPathsIn(root: string): Promise<string[]> {
  *
  * A best-effort filter, not the credential boundary (owner decision 2026-11-29, "the card is the boundary"): a shell command cannot
  * be judged completely without running it (`sh -c`, `eval`, `find -exec`). A command this does not catch still goes to the person's
- * card with its exact text, in every mode (Allow all never approves a command); that approval is the boundary. A command it does
- * catch goes to the same card, marked as naming a credential, and is never approved without the person (owner decision 2026-12-07).
+ * card with its exact text in Ask and Auto review; that approval is the boundary. A command it does catch goes to the same card,
+ * marked as naming a credential (owner decision 2026-12-07). Allow all approves both without the card (runner-process.ts).
  */
 export function commandNamesCredential(command: string, cwd: string): boolean {
   if (/\$'[^']*\\/.test(command) || /\$\(|[<>]\(/.test(command)) return true;
@@ -633,11 +633,11 @@ function optionFor(options: Json[], kind: "allow_once" | "reject_once") {
  *   or other request is denied, and so is a read or search that names no place.
  * - Ask and Auto review: everything goes to the person's card, except a command request that carries no command text, a request
  *   with no content, or one the card cannot show as it would run, which is refused and never shown.
- * - Allow all: a file edit whose every path is inside the project is allowed; commands, network and anything outside the
- *   project still go to the card, as with Claude Code.
+ * - Allow all: a file edit whose every path is inside the project is allowed here; every other "ask" goes to the runner, which
+ *   approves it without the card on a project without restrictive rules (owner decision 2026-12-06).
  * - In every mode but Read only, a request naming a credential file or a provider CLI's settings folder (also through a link), or a
- *   command whose words read as one, goes to the card marked `credentialNamed` (owner decision 2026-12-07): it is never allowed
- *   without the person, Allow all included.
+ *   command whose words read as one, goes to the card marked `credentialNamed` (owner decision 2026-12-07); Allow all approves
+ *   it without the card in the runner (owner decision, later on 2026-12-07).
  * "Allow always" is never chosen: only `allow_once` is ever selected.
  */
 export function classifyAcpPermission(params: unknown, context: { cwd: string; plan: CliPermissionPlan; tracked?: TrackedCall }): AcpPermission {

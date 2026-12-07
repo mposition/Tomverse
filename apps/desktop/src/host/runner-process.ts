@@ -749,15 +749,6 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     if (cliRunsOwnRules(command.provider)) leading.push(desktopCodeNotice("cliOwnRules"));
     task.status = "running";
     refresh();
-    // A CLI that can read credential files without asking starts in a project holding them only once the person approves, in every mode.
-    const credentialCard = await credentialStartCard(command.provider, command.project.path, clean);
-    if (credentialCard && !await ask(credentialCard, control.abort.signal)) {
-      refusedStart = true;
-      leading.push(desktopCodeNotice("cliCredentialsDeclined"));
-      task.status = "failed";
-      task.entries = [...leading];
-      return;
-    }
     // Codex exec has no host tool protocol. It can finish a pass with a typed proposal, which grants nothing until the
     // Desktop's independent approval is answered. The result goes back to another pass of this same Code turn.
     const offerSsh = command.provider === "openai" && command.permission !== "read_only";
@@ -784,6 +775,16 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       try { return projectRules().every(rule => rule.effect === "allow" || (kind !== "script" &&
         rule.tool !== "run_command" && (kind !== "file" || rule.tool !== "apply_patch"))); } catch { return false; }
     };
+    // A CLI that can read credential files without asking starts in a project holding them only once the person approves, in every
+    // mode but Allow all on a project without restrictive rules, which starts it without the card (owner decision 2026-12-07).
+    const credentialCard = canInspect("script") ? null : await credentialStartCard(command.provider, command.project.path, clean);
+    if (credentialCard && !await ask(credentialCard, control.abort.signal)) {
+      refusedStart = true;
+      leading.push(desktopCodeNotice("cliCredentialsDeclined"));
+      task.status = "failed";
+      task.entries = [...leading];
+      return;
+    }
     const readMetadata = async (input: LocalGitInspection) => {
       try {
         if (canInspect()) {
@@ -843,8 +844,9 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       const { names, already, blocked } = planEnvGrant(action.names, grantedEnv);
       if (!names.length) return envGrantResult(request, { approved: false, refused: "There is nothing new to ask for.", already, blocked, hostOnly: true });
       if (++envCards > 3) return envGrantResult(request, { approved: false, refused: "This turn reached its limit of environment requests." });
+      // Allow all hands the variables over without the card (owner decision 2026-12-07); the main process checks its own mode too.
       const decision = await askDecision({ id: randomUUID(), root: clean(command.project.path), tool: "Environment variables", canRemember: false,
-        atPcOnly: true, envGrant: { names, reason: clean(action.reason) } }, signal);
+        atPcOnly: true, envGrant: { names, reason: clean(action.reason) }, ...(canInspect("script") ? { envGrantAuto: true as const } : {}) }, signal);
       if (decision.action !== "once" || signal.aborted) return envGrantResult({ ...request, names }, { approved: false, already, blocked, hostOnly: true });
       const values = decision.envValues ?? {};
       for (const name of names) if (typeof values[name] === "string") grantedEnv[name] = values[name]!;
@@ -888,8 +890,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       if (refused) return answer({ status: "refused", reason: refused }, plan.display);
       if (++hostCommands > HOST_COMMAND_LIMIT) return answer({ status: "refused", reason: "This turn reached its limit of commands run outside the sandbox." }, plan.display);
       // Allow all runs it without the card (owner decision 2026-12-06, again 2026-12-07 for a command that gets a granted
-      // variable); the boundaries and project rules above still refuse. The variable card says, in Allow all, that its commands
-      // run unasked and can pass a value back to the model in a form the redaction does not catch.
+      // variable); the boundaries and project rules above still refuse. Such a command can pass a value back to the model in a form
+      // the redaction does not catch, as under Codex's full access and Claude Code's bypass mode.
       if (!canInspect("script")) {
         const decision = await askDecision({ ...describeApproval(view, new ApprovalMemory(), clean), canRemember: false, atPcOnly: true, outsideSandbox: true }, signal);
         if (decision.action !== "once" || signal.aborted) return answer({ status: "declined" }, plan.display);
@@ -1135,9 +1137,11 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           if (runMode === "allow_all" && isGithubSignInProbe(approval)) {
             return { denied: true as const, byHost: true, note: githubCliGuidance(command.githubSignIn, !command.project.remote) };
           }
-          // A request naming a credential is the person's to answer on the card, in every mode, Allow all included: no host answer,
-          // no remembered read, no approval without the card (owner decision 2026-12-07). A run no one watches is answered no by its host.
+          // A request naming a credential is the person's to answer on the card: no host answer, no remembered read (owner decision
+          // 2026-12-07). A run no one watches is answered no by its host. Allow all approves it without the card, as Codex's full
+          // access and Claude Code's bypass mode do (owner decision 2026-12-07, later the same day).
           if (request.credentialNamed) {
+            if (canInspect("script")) return true;
             const decision = await askDecision({ ...request, canRemember: false, ...(claude ? { inlineCodeApproval: true as const, codeReply: true as const } : {}) }, signal);
             return decision.action === "once" ? true : claude && decision.note ? { denied: true as const, note: decision.note } : false;
           }
