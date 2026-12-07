@@ -663,7 +663,8 @@ async function openTaskWorktree(lane: { key: string; isolated: boolean; project:
 function noteWorktreeNotStarted(task: Task, history?: { home: string; mode: Parameters<typeof saveNativeHistory>[2] }) {
   task.entries.push(desktopCodeNotice("worktreeTaskNotStarted"));
   if (history && task.id) { try { saveNativeHistory(history.home, task, history.mode); } catch { /* the open view still says it */ } }
-  if (state.task?.id === task.id) { state.task = { ...state.task, entries: [...task.entries] }; broadcast(); }
+  // The same task in view: the object itself, or a saved task by its id (an unsaved one has none to compare).
+  if (state.task === task || (task.id && state.task?.id === task.id)) { state.task = { ...state.task!, entries: [...task.entries] }; broadcast(); }
 }
 
 /**
