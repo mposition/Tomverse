@@ -160,7 +160,7 @@ test("on a phone the document tabs stay on one scrolling line and show the curre
   assert.equal(tab?.["min-height"], "44px");
   // The current tab is brought into view by moving the strip, never the page.
   const chrome = source("components/marketing/v2/policy/PolicyChrome.tsx");
-  assert.match(chrome, /strip\.scrollLeft = active\.offsetLeft/);
+  assert.match(chrome, /strip\.scrollLeft \+= activeBox\.left - stripBox\.left/);
   assert.doesNotMatch(chrome, /scrollIntoView/);
 });
 

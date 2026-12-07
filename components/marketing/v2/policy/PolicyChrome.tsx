@@ -61,7 +61,10 @@ export function PolicyTabs({ lang, copy, current }: { lang: Language; copy: Poli
     const strip = nav.current;
     const active = strip?.querySelector<HTMLElement>('[aria-current="page"]');
     if (!strip || !active || strip.scrollWidth <= strip.clientWidth) return;
-    strip.scrollLeft = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+    // Rects, not offsetLeft: the strip is not positioned, so offsetLeft would count the page gutter too.
+    const stripBox = strip.getBoundingClientRect();
+    const activeBox = active.getBoundingClientRect();
+    strip.scrollLeft += activeBox.left - stripBox.left - (stripBox.width - activeBox.width) / 2;
   }, [current]);
   return <nav ref={nav} className="pol-tabs" aria-label={copy.tabsLabel}>
     {(Object.keys(DOCUMENT_PATHS) as PolicyDocument[]).map((document) => <Link key={document} href={documentHref(lang, document)}
