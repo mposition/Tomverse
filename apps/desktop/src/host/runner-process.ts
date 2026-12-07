@@ -60,7 +60,8 @@ import { HOST_COMMAND_LIMIT, hostCommandGuidance, hostCommandResult, type HostCo
 import { CommandError, planCommand, runCommand } from "../../../tomverse-cli/src/commands.js";
 import { createFixtureGhRunner, createGhRunner } from "./github-cli";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
-import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
+import { approvalRequestFor, cliSummaryDue, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
+import { CLI_SUMMARY_GUIDANCE, keptCliSummary, splitCliSummary } from "./provider-cli-summary";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
 import { startCodeSandbox } from "./code-sandbox";
 import { composeLaunch, type SandboxRuntime } from "../../../tomverse-cli/src/sandbox.js";
@@ -634,7 +635,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     execution: liveCliExecution(command.provider),
     readOnly: plan.grants === "read_only", liveCliPermission: plan.grants, savedLocally: !!command.history, liveCli: true,
     liveCliModel: command.modelName ?? null, liveCliSelection: command.selection, liveCliTests: command.previous?.liveCliTests,
-    checks: [], transmission: [],
+    cliSummary: command.previous?.cliSummary, checks: [], transmission: [],
   };
   if (recovery) {
     task.status = "failed";
@@ -995,6 +996,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       if (decision === false || (typeof decision === "object" && !decision.byHost)) declined = declinedRequestLabel(approval, clean);
       return decision;
     };
+    // A turn whose earlier dialogue nears what the next message is given asks the CLI to rewrite the rolling summary in its answer.
+    const summaryDue = !!command.previous && cliSummaryDue(command.previous, clean);
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
       const hostSignal = AbortSignal.any([control.abort.signal, passAbort.signal]);
@@ -1019,7 +1022,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, TASK_PROPOSAL_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : []),
-          ...(memoryGuidance ? ["--- Tomverse Code project memory ---", memoryGuidance] : [])].join("\n\n"), zai: command.zai,
+          ...(memoryGuidance ? ["--- Tomverse Code project memory ---", memoryGuidance] : []),
+          ...(summaryDue ? [CLI_SUMMARY_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
         mode: runMode, env: process.env, signal: control.abort.signal,
         onEvent: (event) => {
           if (["message", "delta", "command", "tool", "files"].includes(event.type)) {
@@ -1027,6 +1031,17 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             proposals.gitRejected = null;
             proposals.local = null;
             proposals.memorySearch = null;
+          }
+          if (event.type === "message" && summaryDue) {
+            // Taken out before any other block is read: nothing inside a summary is shown, proposed or run, and the task keeps
+            // only a summary that passes the same cleaning and credential check as the history it stands for.
+            const summarized = splitCliSummary(event.text);
+            if (summarized) {
+              const kept = keptCliSummary(summarized.summary, clean);
+              if (kept) task.cliSummary = kept;
+              event = { ...event, text: summarized.prose };
+              if (!summarized.prose) { transcript.clearStreaming(); refreshSoon(); return; }
+            }
           }
           if (event.type === "message" && memory) {
             // Notes are kept without a card, as remember_fact is; the block never shows in the answer.

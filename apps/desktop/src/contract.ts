@@ -360,6 +360,8 @@ export type Task = {
   /** Effective permissions of the currently running CLI pass. */
   liveCliPermission?: PermissionModeId;
   liveCliTests?: z.infer<typeof cliTestResult>[];
+  /** The rolling summary a provider CLI rewrote for the next messages of this task (context only, cleaned, never run). */
+  cliSummary?: string;
   /** Why the last turn of a live CLI task failed, cleaned; saved with the task so it reopens with the reason, not an empty page. */
   failureDetail?: string;
   failureNotice?: "cliEndedWithoutAnswer";
