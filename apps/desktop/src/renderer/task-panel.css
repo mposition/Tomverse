@@ -15,10 +15,13 @@
 .code-task-panel-empty { color: var(--muted); font-size: 12px; }
 .code-task-panel-section[data-section="changes"] ul { margin: 8px 0; padding: 0; list-style: none; display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
 .code-task-panel-section[data-section="changes"] li { overflow-wrap: anywhere; }
-.code-task-panel-section[data-section="changes"] li button { min-height: 28px; padding: 3px 8px; }
+.code-task-panel-section[data-section="changes"] li button { min-height: 28px; max-width: 100%; padding: 3px 8px; }
+/* Everything in the panel reads from the left edge, buttons included (the shared .soft button centres its label). */
+.code-task-panel .soft { justify-content: flex-start; text-align: start; }
+.code-task-panel .soft code { overflow-wrap: anywhere; text-align: start; }
 .code-task-panel-section[data-section="changes"] pre { max-height: 50vh; margin-top: 6px; padding: 8px; border-radius: 8px; background: var(--raised); font-size: 11px; line-height: 16px; }
 .code-task-panel-section .evidence { margin: 0; }
-.code-task-panel-pull { width: 100%; min-height: 0; flex-direction: column; align-items: flex-start; gap: 2px; text-align: start; }
+.code-task-panel .code-task-panel-pull { width: 100%; min-height: 0; flex-direction: column; align-items: flex-start; gap: 2px; text-align: start; }
 .code-task-panel-pull span { display: inline-flex; align-items: center; gap: 6px; }
 .code-task-panel-pull small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .task-github-inline { margin: 6px 0; padding: 0; list-style: none; display: grid; gap: 8px; }

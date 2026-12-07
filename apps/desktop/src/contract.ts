@@ -18,6 +18,7 @@ import type { GitApprovalView, GitCommand, GitResultMap } from "./git-actions-co
 import type { DictationClip, DictationReply } from "./dictation-contract";
 import type { VoiceConversationCapability, VoiceReply, VoiceRequestInput, VoiceStreamEvent } from "./voice-contract";
 import type { BrowserCommand, BrowserState, ElementPick } from "./browser-contract";
+import type { ContextMenuEvent } from "./context-menu-contract";
 import type { ComputerCommand, ComputerResult, ComputerState } from "./computer-contract";
 import type { TerminalCommand, TerminalEvent, TerminalInfo, TerminalListing, TerminalReplayResult } from "./terminal-contract";
 import type { WebViewCommand, WebViewState } from "./web-view-contract";
@@ -623,6 +624,10 @@ export type DesktopApi = {
   subscribeCodeComputer: (listener: (state: ComputerState) => void) => () => void;
   subscribeCodeBrowser: (listener: (state: BrowserState) => void) => () => void;
   subscribeCodeBrowserPick: (listener: (pick: ElementPick) => void) => () => void;
+  /** A right-click in the workspace window that the page did not handle itself; a web link under it comes with a one-time token. */
+  subscribeContextMenu: (listener: (menu: ContextMenuEvent) => void) => () => void;
+  /** Opens the right-clicked link in the system browser by its token; false when the token is spent, old or not a web link. */
+  openContextLink: (token: string) => Promise<boolean>;
   /** A question the person asked from the Tomverse Chrome side panel, to put into the open Code task as if typed there. */
   subscribeChromeAsk: (listener: (ask: { id: string; text: string }) => void) => () => void;
   chromeAskResult: (id: string, ok: boolean) => Promise<void>;
