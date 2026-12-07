@@ -1845,6 +1845,9 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
         (provider === "zai" && zaiKey !== zai?.key) || projectRoot !== source || (state.busy && !preparing?.moved) || pendingMutation || closing || signingOut ||
         suspended || state.update.stage === "installing" || state.codeExecutionPreference !== "provider_cli" ||
         (draft.mode === "agent" && permissionHost.current !== permission)) throw new ProviderCliStartError("cliStartUnavailable");
+    // A worktree task Desktop starts by itself goes only into the view it was started from: if the person opened another task
+    // meanwhile, it does not start in the background (the earlier task then says it did not start).
+    if (preset && preparing?.moved) throw new ProviderCliStartError("cliStartUnavailable");
     if (!parallel.lanes.hasRoomForOpenTask()) throw new ProviderCliStartError("cliStartParallelLimit");
     assertProjectRoot(source);
   };
@@ -1901,6 +1904,7 @@ async function startProviderCliTask(source: ProjectRoot, draft: Pick<z.infer<typ
   }
   // The user opened another task while this one was prepared: it runs in the background and the open task stays in front.
   const moved = !!preparing?.moved;
+  if (preset && moved) throw new ProviderCliStartError("cliStartUnavailable");
   const project = worktree?.project ?? source;
   assertProjectRoot(project);
   const text = cleanText(draft.prompt, key);
