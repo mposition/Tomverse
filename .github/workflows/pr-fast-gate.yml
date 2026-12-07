@@ -24,7 +24,7 @@ name: PR Fast Gate
 # build-and-e2e and ui-risk run concurrently; fast-gate waits for all four and
 # fails unless every one of them succeeded.
 # A matrix job's result is the roll-up of its shards, so all five of ui-risk's
-# must pass for it to count as one success. Nothing merges on a green
+# and all three of unit-tests' must pass for each to count as one success. Nothing merges on a green
 # fast-gate that did not pass all four, and no upstream job can go green by
 # being skipped -- see the aggregation step.
 #
@@ -754,13 +754,28 @@ jobs:
   # checks instead of after them. scripts/run-unit-tests.mjs runs one test file
   # per core here (Windows stays serial) and runs the few files that write into
   # the checkout alone afterwards -- see scripts/unit-test-serial-files.mjs.
+  #
+  # Three shards on three runners: as one job the suite took ~16 minutes and
+  # set the length of this whole gate. scripts/unit-test-shards.mjs puts every
+  # test file in exactly one shard (by file size, deterministic) and each shard
+  # re-checks that before it runs. The job id stays `unit-tests`, so fast-gate's
+  # `needs.unit-tests.result` is the roll-up of all three: `success` only if
+  # every shard succeeded.
   unit-tests:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    name: Unit and API policy tests
+    name: Unit and API policy tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    # All three test lanes ran to the previous 18-minute step limit in #4366.
-    # Give the suite headroom and leave time for checkout and npm ci.
-    timeout-minutes: 25
+    # A shard is about a third of the suite; this is still ~2x its measured run.
+    timeout-minutes: 15
+    strategy:
+      # Every shard reports even when one fails, so one red file does not
+      # hide whether the others pass.
+      fail-fast: false
+      # Must stay 1..N with no gaps: the runner reads N from
+      # strategy.job-total, and a missing index is a third of the suite that
+      # runs nowhere. tests/unitTestShards.test.mjs holds this.
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -780,7 +795,9 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Unit and API policy tests
-        timeout-minutes: 22
+        timeout-minutes: 12
+        env:
+          UNIT_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: npm run test:unit
 
   build-and-e2e:
@@ -1204,6 +1221,7 @@ jobs:
       - name: Enforce upstream job results
         env:
           STATIC_AND_UNIT: ${{ needs.static-and-unit.result }}
+          # Also a matrix job: the roll-up of all three unit shards.
           UNIT_TESTS: ${{ needs.unit-tests.result }}
           BUILD_AND_E2E: ${{ needs.build-and-e2e.result }}
           # A matrix job's result is the roll-up of every shard: `success` only

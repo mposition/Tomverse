@@ -85,11 +85,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The suite in three shards on three runners, the same split PR Fast Gate's
+  # unit-tests job uses. As one job it took ~16 minutes and was the last check
+  # Railway waited for on every develop commit. scripts/unit-test-shards.mjs
+  # assigns every test file to exactly one shard (by file size, deterministic)
+  # and each shard re-checks that before it runs, so the three jobs together
+  # run the whole suite. Railway reads each shard's check run, so a failure in
+  # any of them still holds the deploy.
   unit:
-    name: Unit and API policy tests (develop push)
+    name: Unit and API policy tests (develop push, shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
-    # Match PR Fast Gate so the same suite has time to finish after the merge.
-    timeout-minutes: 25
+    # A shard is about a third of the suite; this is still ~2x its measured run.
+    timeout-minutes: 15
+    strategy:
+      # Every shard reports even when one fails, so one red file does not
+      # hide whether the others pass.
+      fail-fast: false
+      # Must stay 1..N with no gaps: the runner reads N from
+      # strategy.job-total, and a missing index is a third of the suite that
+      # runs nowhere. tests/unitTestShards.test.mjs holds this.
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -109,5 +125,7 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       - name: Unit and API policy tests
-        timeout-minutes: 22
+        timeout-minutes: 12
+        env:
+          UNIT_TEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
         run: npm run test:unit

@@ -1,8 +1,14 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { SERIAL_UNIT_TEST_FILES } from "./unit-test-serial-files.mjs";
+import {
+  assertCompletePartition,
+  chunkByLength,
+  parseUnitTestShard,
+  partitionUnitTestFiles,
+} from "./unit-test-shards.mjs";
 
 /**
  * Test files reach `node --test` as glob patterns rather than as a list of
@@ -209,13 +215,104 @@ function concurrentPatterns(lane, serialNames) {
   });
 }
 
+/**
+ * The one input this runner takes: `UNIT_TEST_SHARD=<index>/<total>`.
+ *
+ * Positional arguments are refused. They used to be ignored, so
+ * `node scripts/run-unit-tests.mjs tests/foo.test.mjs` silently ran the whole
+ * suite -- tens of minutes that looked like a slow single file. To run a few
+ * files, call `node --test` on them directly.
+ */
+function readShard() {
+  const extra = process.argv.slice(2);
+  if (extra.length > 0) {
+    console.error(
+      "scripts/run-unit-tests.mjs takes no arguments: it runs every file in " +
+        "tests/ and tests/client/, or its UNIT_TEST_SHARD share of them. To run " +
+        "a few files, call `node --conditions=react-server --import tsx --test <files>` " +
+        `directly. Received: ${extra.join(" ")}`
+    );
+    process.exit(1);
+  }
+  try {
+    return parseUnitTestShard(process.env.UNIT_TEST_SHARD);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}
+
+/**
+ * The paths this shard owns, or null when the run is not sharded.
+ *
+ * Every shard computes the whole partition, not only its own part, so that the
+ * self-check can prove each file is in exactly one shard. A file that fell
+ * between shards would otherwise pass every job by never running.
+ */
+function ownedPaths(shard, discovered) {
+  if (!shard) return null;
+  const paths = discovered.flatMap(({ lane, names }) =>
+    names.map((name) => `${lane.directory}/${name}`)
+  );
+  const entries = paths.map((path) => ({
+    path,
+    weight: statSync(join(process.cwd(), path)).size,
+  }));
+  const shards = partitionUnitTestFiles(entries, shard.total);
+  try {
+    assertCompletePartition(paths, shards);
+  } catch (error) {
+    console.error(`The unit test shards do not cover the suite: ${error.message}`);
+    process.exit(1);
+  }
+
+  const own = shards[shard.index - 1];
+  const totalWeight = shards.reduce((sum, { weight }) => sum + weight, 0);
+  console.log(
+    `Unit test shard ${shard.index}/${shard.total}: ${own.paths.length} of ` +
+      `${paths.length} file(s), ${Math.round(own.weight / 1024)} of ` +
+      `${Math.round(totalWeight / 1024)} KiB. Every file is in exactly one shard.`
+  );
+  if (process.env.GITHUB_ACTIONS === "true") {
+    console.log(`::group::Files in shard ${shard.index}/${shard.total}`);
+    for (const path of own.paths) console.log(path);
+    console.log("::endgroup::");
+  }
+  return new Set(own.paths);
+}
+
+/**
+ * Runs one batch of explicit paths, split only where the operating system's
+ * command-line limit would refuse it. Glob patterns (the unsharded run) are
+ * always one batch.
+ */
+function runPaths(lane, paths, concurrency) {
+  const limit = process.platform === "win32" ? 24_000 : Number.POSITIVE_INFINITY;
+  for (const chunk of chunkByLength(paths, limit)) {
+    const status = run(lane, chunk, concurrency);
+    if (status !== 0) return status;
+  }
+  return 0;
+}
+
 const concurrency = fileConcurrency();
+const shard = readShard();
 
-for (const lane of LANES) {
-  const names = discover(lane);
+const discovered = LANES.map((lane) => ({ lane, names: discover(lane) }));
+for (const { lane, names } of discovered) {
+  if (names.length === 0 && lane.required) throw new Error("No unit tests were found.");
+}
 
+const owned = ownedPaths(shard, discovered);
+
+for (const { lane, names: laneNames } of discovered) {
+  if (laneNames.length === 0) continue;
+
+  const names = owned
+    ? laneNames.filter((name) => owned.has(`${lane.directory}/${name}`))
+    : laneNames;
   if (names.length === 0) {
-    if (lane.required) throw new Error("No unit tests were found.");
+    console.log(`No ${lane.label} unit test files fall in this shard.`);
     continue;
   }
 
@@ -227,20 +324,25 @@ for (const lane of LANES) {
       ? names.filter((name) => SERIAL_UNIT_TEST_FILES.includes(name))
       : [];
 
-  // Built from the same fields `discover()` read, so the pattern and the count
-  // printed next to it cannot drift apart. A suffix that matches nothing --
-  // `tests/client/*.test.ts` today -- is harmless: node ignores a pattern with
-  // no matches as long as the run has files overall, which the guard above
-  // establishes.
-  const patterns = concurrentPatterns(lane, serialNames);
+  // Unsharded: patterns built from the same fields `discover()` read, so the
+  // pattern and the count printed next to it cannot drift apart. A suffix that
+  // matches nothing -- `tests/client/*.test.ts` today -- is harmless: node
+  // ignores a pattern with no matches as long as the run has files overall,
+  // which the guard above establishes. Sharded: the shard's own paths, which
+  // discover() has already held to GLOB_SAFE_NAME, so each matches itself only.
+  const concurrentNames = names.filter((name) => !serialNames.includes(name));
+  const args = owned
+    ? concurrentNames.map((name) => `${lane.directory}/${name}`)
+    : concurrentPatterns(lane, serialNames);
 
-  console.log(
-    `Running ${names.length - serialNames.length} ${lane.label} unit test file(s), ` +
-      `${concurrency} at a time.`
-  );
-
-  const status = run(lane, patterns, concurrency);
-  if (status !== 0) process.exit(status);
+  if (concurrentNames.length > 0) {
+    console.log(
+      `Running ${concurrentNames.length} ${lane.label} unit test file(s), ` +
+        `${concurrency} at a time.`
+    );
+    const status = runPaths(lane, args, concurrency);
+    if (status !== 0) process.exit(status);
+  }
 
   // After the concurrent pass, so nothing else is running while these files
   // touch the working tree. A handful of explicit paths fits any command line.
