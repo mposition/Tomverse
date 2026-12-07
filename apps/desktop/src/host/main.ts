@@ -646,7 +646,9 @@ async function openTaskWorktree(lane: { key: string; isolated: boolean; project:
     if (!running()) return { status: "denied" };
     const home = liveCliWorktreeHome(lane.project);
     const worktree = await createManagedWorktree(lane.project, git, home, randomUUID(),
-      { ref: "refs/heads/" + reply.base, commit: reply.baseHead }, { start: reply.sha });
+      // An existing pull request kept with its base merged in: its changes are read against that base, as the pull request shows them.
+      reply.merged ? { ref: "refs/heads/" + reply.merged.branch, commit: reply.merged.head } : { ref: "refs/heads/" + reply.base, commit: reply.baseHead },
+      { start: reply.sha });
     // Stopped while the worktree was made: no task is to start there, so the unchanged worktree goes again.
     if (!running()) {
       await discardUnstartedWorktree(git, home, worktree, reply.sha).catch(() => {});

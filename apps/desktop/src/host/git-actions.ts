@@ -573,13 +573,18 @@ async function replayOnBase(ctx: GitContext, commits: readonly string[], baseRef
   return { baseHead, head, replayed, picked };
 }
 
-export type GitWorktreeInput = { base: string; remote?: string; commits: string[] };
-export type GitWorktreeHead = { status: "ok"; base: string; baseHead: string; sha: string; replayed: number; skipped: number };
+export type GitWorktreeInput = { base: string; merge?: string; remote?: string; commits: string[] };
+export type GitWorktreeHead = { status: "ok"; base: string; baseHead: string; sha: string; replayed: number; skipped: number;
+  merged?: { branch: string; head: string } };
 
 /**
  * The start of a new worktree for the agent's task (agentGitAction "worktree"), when the folder it works in holds other work. The base is
  * fetched from the remote's one push address and the named commits are replayed on it, as for a branch, but nothing in this folder
  * changes: no branch, no checkout, no working tree. The caller makes the worktree at the returned commit. Nothing is pushed.
+ *
+ * With `merge`, `base` is an existing pull request's own branch and `merge` its base: that branch, fetched the same way, is merged into
+ * the start as a merge commit (never a rebase), so the start descends from the pull request's branch and the new task updates the same
+ * pull request with a plain push. A merge with conflicts builds nothing.
  */
 export async function worktreeHead(ctx: GitContext, input: GitWorktreeInput): Promise<GitWorktreeHead | GitFailure> {
   if (ctx.managed) return fail("managed-worktree");
@@ -589,15 +594,36 @@ export async function worktreeHead(ctx: GitContext, input: GitWorktreeInput): Pr
   const chosen = (await remoteChoice(ctx, current, input.remote)).chosen;
   if (!chosen) return fail("no-remote");
   if (chosen.addresses !== 1 || !supportedRemote(chosen.url)) return fail("remote-unsupported");
+  if (input.merge !== undefined && input.merge === input.base) return fail("invalid-name");
   const baseRef = await fetchInto(ctx, chosen.url, input.base);
   if (!baseRef) return fail("unavailable");
+  let mergeRef: string | null = null;
   try {
     const replay = await replayOnBase(ctx, input.commits, baseRef);
     if ("status" in replay) return replay;
-    if (input.commits.length && !replay.replayed) return fail("already-in-base");
-    return { status: "ok", base: input.base, baseHead: replay.baseHead, sha: replay.head, replayed: replay.replayed, skipped: replay.picked.length - replay.replayed };
+    // Merging the base in is itself work for the new task, so commits already on the pull request's branch build no failure then.
+    if (input.commits.length && !replay.replayed && input.merge === undefined) return fail("already-in-base");
+    const result: GitWorktreeHead = { status: "ok", base: input.base, baseHead: replay.baseHead, sha: replay.head, replayed: replay.replayed,
+      skipped: replay.picked.length - replay.replayed };
+    if (input.merge === undefined) return result;
+    mergeRef = await fetchInto(ctx, chosen.url, input.merge);
+    const mergeHead = mergeRef && await text(ctx, ["rev-parse", "--verify", "--quiet", mergeRef + "^{commit}"]);
+    if (!mergeRef || !mergeHead) return fail("unavailable");
+    result.merged = { branch: input.merge, head: mergeHead };
+    // Already in the pull request's branch: nothing to merge.
+    if ((await ctx.run(["merge-base", "--is-ancestor", mergeHead, replay.head])).code === 0) return result;
+    const merged = await ctx.run(["merge-tree", "--write-tree", "--no-messages", replay.head, mergeHead], { timeoutMs: 60_000 });
+    if (merged.code === 1) return fail("merge-conflicts");
+    const tree = merged.code === 0 ? merged.stdout.split("\n")[0]!.trim() : "";
+    if (!objectId.test(tree)) return fail("unavailable");
+    const made = await ctx.run(["commit-tree", "--no-gpg-sign", tree, "-p", replay.head, "-p", mergeHead, "-F", "-"],
+      { input: "Merge branch '" + input.merge + "' into " + input.base + "\n" });
+    const sha = made.code === 0 ? made.stdout.trim() : "";
+    if (!objectId.test(sha)) return fail(/identity|user\.(?:name|email)|tell me who you are/i.test(made.stderr) ? "identity" : "unavailable");
+    result.sha = sha;
+    return result;
   } finally {
-    await ctx.run(["update-ref", "--stdin"], { input: "delete " + baseRef + "\n" });
+    await ctx.run(["update-ref", "--stdin"], { input: "delete " + baseRef + "\n" + (mergeRef ? "delete " + mergeRef + "\n" : "") });
   }
 }
 
@@ -646,7 +672,8 @@ export async function rebuildBranch(ctx: GitContext, input: GitBranchInput, appr
 
 export const agentResult = (result: { status: "ok"; sha: string } | GitPublishResult | GitBranchResult | GitWorktreeHead | GitFailure): AgentGitResult => {
   if (result.status === "ok") {
-    if ("baseHead" in result) return { status: "worktree", base: result.base, baseHead: result.baseHead, sha: result.sha, replayed: result.replayed, skipped: result.skipped };
+    if ("baseHead" in result) return { status: "worktree", base: result.base, baseHead: result.baseHead, sha: result.sha, replayed: result.replayed, skipped: result.skipped,
+      ...(result.merged ? { merged: result.merged } : {}) };
     if ("replayed" in result) return { status: "branched", branch: result.branch, base: result.base, sha: result.sha, replayed: result.replayed, skipped: result.skipped };
     return "remote" in result ? { status: "published", remote: result.remote, branch: result.branch, sha: result.sha, ...(result.pullRequest ? { pullRequest: result.pullRequest } : {}) }
       : { status: "committed", sha: result.sha };

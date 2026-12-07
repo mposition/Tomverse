@@ -107,7 +107,7 @@ export function createGitHost(deps: GitHostDeps) {
       return agentResult(await commitChanges(ctx, { message: action.message, paths }, "agent", agentApprovals));
     }
     // No card: nothing in the folder changes and nothing is pushed; the task that starts in the new worktree asks for its own actions.
-    if (action.kind === "worktree") return agentResult(await worktreeHead(ctx, { base: action.base, remote: action.remote, commits: action.commits }));
+    if (action.kind === "worktree") return agentResult(await worktreeHead(ctx, { base: action.base, merge: action.merge, remote: action.remote, commits: action.commits }));
     if (action.kind === "branch") {
       const result = await rebuildBranch(ctx, { name: action.name, base: action.base, remote: action.remote, commits: action.commits }, agentApprovals);
       if (result.status === "ok") deps.afterBranchChange?.();

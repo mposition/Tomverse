@@ -65,8 +65,10 @@ export const agentGitAction = z.discriminatedUnion("kind", [
     commits: z.array(gitCommitId).min(1).max(50) }).strict(),
   z.object({ kind: z.literal("publish"), ...gitPublishInput.shape }).strict(),
   // The folder holds other work: Desktop makes a new worktree from the fetched base with only these commits replayed (none: the base
-  // alone) and starts a new Code task there with this brief once the turn ends. Nothing in the folder changes.
-  z.object({ kind: z.literal("worktree"), base: gitBranchName, remote: gitRemoteName.optional(),
+  // alone) and starts a new Code task there with this brief once the turn ends. Nothing in the folder changes. With `merge` (the base
+  // of an existing pull request whose own branch is `base`), that branch is merged into the start, so the new task can update the
+  // same pull request with a plain push.
+  z.object({ kind: z.literal("worktree"), base: gitBranchName, merge: gitBranchName.optional(), remote: gitRemoteName.optional(),
     commits: z.array(gitCommitId).max(50), prompt: z.string().trim().min(1).max(4000) }).strict(),
 ]);
 export type AgentGitAction = z.infer<typeof agentGitAction>;
@@ -76,7 +78,7 @@ export type GitErrorCode =
   | "staged-elsewhere" | "unknown-path" | "identity" | "commit-failed" | "detached" | "no-commits" | "no-remote" | "remote-unsupported"
   | "default-branch" | "config-blocked" | "nothing-to-publish" | "gh-missing" | "gh-signed-out" | "pr-needs-github" | "pr-same-branch" | "pr-conflicts"
   | "denied" | "changed" | "push-rejected" | "push-failed" | "disabled" | "not-linked" | "no-failed-check" | "log-unavailable"
-  | "draft-failed" | "draft-empty" | "model-unavailable" | "uncommitted" | "pick-conflicts" | "already-in-base" | "unknown-commit" | "git-too-old"
+  | "draft-failed" | "draft-empty" | "model-unavailable" | "uncommitted" | "pick-conflicts" | "merge-conflicts" | "already-in-base" | "unknown-commit" | "git-too-old"
   | "review-findings";
 
 export type GitFileStatus = { path: string; index: string; worktree: string };
@@ -154,7 +156,9 @@ export type AgentGitResult =
   | { status: "published"; remote: string; branch: string; sha: string; pullRequest?: PullRequestOutcome; review?: AgentReviewNote }
   | { status: "branched"; branch: string; base: string; sha: string; replayed: number; skipped: number }
   /** A new worktree starts at `sha` (the base at `baseHead` with the commits replayed); `path` once it exists, its task starts after this turn. */
-  | { status: "worktree"; base: string; baseHead: string; sha: string; replayed: number; skipped: number; path?: string }
+  | { status: "worktree"; base: string; baseHead: string; sha: string; replayed: number; skipped: number; path?: string;
+      /** The branch merged into the start and the commit it was at: the worktree's changes are read against it. */
+      merged?: { branch: string; head: string } }
   | { status: "denied" | "disabled" | "error"; code?: GitErrorCode; review?: AgentReviewNote };
 
 /** What the approval window shows. It is built by the main process from the repository, never from renderer text. */
