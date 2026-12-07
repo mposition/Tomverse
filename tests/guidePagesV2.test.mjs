@@ -89,6 +89,13 @@ test("the scroll reveal of guide rows never dims their text", () => {
   assert.ok(found, "tvp-secIn keyframes exist");
 });
 
+test("the example card header lets its tag wrap instead of splitting the model name", () => {
+  const decls = {};
+  root.walkRules(".tv-page .gd-out header", (rule) => rule.walkDecls((decl) => { decls[decl.prop] = decl.value; }));
+  assert.equal(decls.display, "flex");
+  assert.equal(decls["flex-wrap"], "wrap");
+});
+
 test("the file analysis result cards stay visible before the scroll reveal fires", () => {
   // A full-page capture or the stacked mobile layout may never trip the observer, which
   // left an empty box under the PDF card; the reveal may slide the cards but not hide them.
