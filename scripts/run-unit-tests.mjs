@@ -219,7 +219,7 @@ function concurrentPatterns(lane, serialNames) {
  * The one input this runner takes: `UNIT_TEST_SHARD=<index>/<total>`.
  *
  * Positional arguments are refused. They used to be ignored, so
- * `node scripts/run-unit-tests.mjs tests/foo.test.mjs` silently ran the whole
+ * `node scripts/run-unit-tests.mjs <one test file>` silently ran the whole
  * suite -- tens of minutes that looked like a slow single file. To run a few
  * files, call `node --test` on them directly.
  */
