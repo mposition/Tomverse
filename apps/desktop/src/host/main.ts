@@ -27,6 +27,8 @@ import { createDesktopComputer } from "./computer-wiring";
 import { createFixtureBackend } from "./computer-fixture-backend";
 import type { ComputerBackend } from "./computer-backend";
 import { createWebViewHost } from "./web-view-host";
+import { defaultBrowserName, openLinkInSystemBrowser } from "./context-menu";
+import { contextLinkToken, contextMenuLink, createContextLinks, type ContextMenuEvent } from "../context-menu-contract";
 import { browserCommand, classifyBrowserAddress, MAX_CODE_BROWSER_TABS, type BrowserKind, type BrowserState } from "../browser-contract";
 import { createAccountSettingsApi } from "./account-settings-api";
 import { createConnectorApi } from "./connector-api";
@@ -441,6 +443,8 @@ const cliPathsFile = () => join(app.getPath("userData"), "provider-cli-paths.jso
 const storedCliPaths = z.partialRecord(cliProvider, cliFilePath);
 const languagePath = () => join(app.getPath("userData"), "language.txt");
 const nativeCopy = () => desktopNativeCopy[state.language ?? "en"];
+// The link of the newest right-click in the workspace window, which only "Open in <browser>" can open, once.
+const contextLinks = createContextLinks();
 const windowBoundsPath = () => join(app.getPath("userData"), "window-bounds.json");
 const windowBounds = z.object({
   x: z.int().min(-1_000_000).max(1_000_000), y: z.int().min(-1_000_000).max(1_000_000),
@@ -5676,6 +5680,10 @@ function registerIpc() {
     return { ...state, handoff: currentHandoff() };
   });
   main("desktop:code-browser", (value) => runCodeBrowser(value));
+  main("desktop:open-context-link", (value) => {
+    const url = contextLinks.take(contextLinkToken.parse(value));
+    return url ? openLinkInSystemBrowser(url) : false;
+  });
   main("desktop:chrome-ask-result", (value) => {
     const { id, ok } = z.object({ id: z.uuid(), ok: z.boolean() }).strict().parse(value);
     chromeAsks.get(id)?.(ok);
@@ -6627,6 +6635,13 @@ function createMainWindow() {
       if (!window.isDestroyed()) window.show();
     }, () => recoverWorkspace(false));
   }
+  // A right-click the page did not handle itself: tell the workspace, with a one-time token for a web link under the pointer.
+  window.webContents.on("context-menu", (_event, params) => {
+    if (window.isDestroyed() || window.webContents.isDestroyed()) return;
+    const link = contextMenuLink(params.linkURL);
+    const menu: ContextMenuEvent = { link, token: link ? contextLinks.record(link) : null, browser: link ? defaultBrowserName() : null };
+    window.webContents.send("desktop:context-menu", menu);
+  });
   window.webContents.on("render-process-gone", (_event, details) => {
     closeCodeBrowser();
     stopDictation();
