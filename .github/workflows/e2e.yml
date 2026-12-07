@@ -183,7 +183,43 @@ jobs:
     # 40m while still passing tests (1381 done, none failed). The ceiling only
     # stops a hung run, so raising it costs nothing on a healthy one; a
     # seventh shard would add another duplicated build to every run instead.
-    timeout-minutes: 50
+    #
+    # Sixty since 2026-12-07. Fifty was used up in under four weeks: on run
+    # 47768933858 (#4551, a tools/ terser bump, no app change) shard 2 was
+    # cancelled at 50m with 1340 of 1347 tests passed and none failed. Measured
+    # over the 54 runs from 2026-11-19 to 2026-12-07 that got past the build
+    # (303 shard jobs that finished, success or failure):
+    #
+    #   shard  job p50  p95    max    test p50  p95   slowest in run
+    #   1      33.6m   44.3m  45.2m  28.6m    37.7m   9 of 47
+    #   2      36.4m   47.9m  49.4m  30.7m    42.0m  12
+    #   3      33.4m   45.1m  45.7m  27.3m    38.3m   7
+    #   4      31.2m   42.8m  44.4m  25.4m    36.0m   3
+    #   5      34.4m   45.3m  49.7m  28.4m    39.1m   5
+    #   6      35.0m   46.4m  48.6m  29.5m    40.2m  11
+    #
+    # The slowest shard of a run (its wall clock) was p50 44.0m, p95 49.1m,
+    # max 49.7m over 47 complete runs. Everything before the test step --
+    # install, build, browser -- is p50 5.4m, p95 7.5m.
+    #
+    # Why minutes and not weights or shards. The slowest shard rotates: five
+    # different shards were slowest in at least five runs each, and the same
+    # shard spans 30 to 49 minutes from one run to the next, while a whole
+    # run's test-minutes vary 158-203 with its runners. That is runner spread,
+    # not a heavy block, so re-weighting would move shard 2's p50 by about two
+    # minutes and leave the tail where it is. A seventh shard would shrink the
+    # tail, but it adds a duplicated build and one more concurrent job to
+    # every run on a public repository whose runner queue is already the
+    # bottleneck (see CI admission). Sixty puts the heaviest shard's p95 12
+    # minutes under the ceiling and the worst job seen 10 under it -- ten is
+    # the margin this note has planned against since August.
+    #
+    # The suite grows, about 0.6 test-minutes a day across the six shards
+    # (182 on average over that window, against 132 when the weights below
+    # were set). When the slowest shard's p95 passes ~52 minutes, add the
+    # seventh shard rather than more minutes: past an hour the wall clock
+    # stops being merge latency anyone will wait for.
+    timeout-minutes: 60
     strategy:
       # A failing shard must not cancel its siblings. Their results are the
       # evidence for what else broke, and cancelling them turns one red spec
