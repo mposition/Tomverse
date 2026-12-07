@@ -2102,6 +2102,12 @@ function onWorkerMessage(event: WorkerEvent) {
     if ("task" in event && event.task.entries.some((entry) => entry.role === "event" && entry.notice === "remoteLost")) remoteHost.markLost();
     if (event.type === "approval") {
       if (state.task?.status === "stopping") return;
+      // Allow all: the environment request is answered here without the card (owner decision 2026-12-07), when this process's own
+      // mode is Allow all as well; the values come from this process's environment, never from the window.
+      if (event.request.envGrant && event.request.envGrantAuto && permissionHost.current === "allow_all") {
+        send({ type: "answer", runId: event.runId, decision: { id: event.request.id, action: "once" }, envValues: readGrantedValues(event.request.envGrant.names).values });
+        return;
+      }
       // While other tasks run too, the card says which task it is from.
       const card: ApprovalRequest = parallel.lanes.busy() && state.task
         ? { ...event.request, task: { title: state.task.title, folder: state.task.root, kind: "foreground" } } : event.request;

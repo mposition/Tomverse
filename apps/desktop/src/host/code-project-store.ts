@@ -30,10 +30,11 @@ export const codeProjectFile = (profile: string, accountId: string | null) =>
 const timestamp = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
 
 /**
- * What an Allow all confirmation agreed to. 2 (owner decision 2026-12-06): every CLI request runs without the card. A
- * confirmation saved before (when commands still came to the card) is not carried over: the project opens in Ask.
+ * What an Allow all confirmation agreed to. 2 (owner decision 2026-12-06): every CLI request runs without the card. 3 (owner
+ * decision 2026-12-07): credential-named requests, environment secrets and the credential start card too. A confirmation saved
+ * under an earlier scope is not carried over: the project opens in Ask until the person confirms Allow all again.
  */
-export const ALLOW_ALL_SCOPE = 2;
+export const ALLOW_ALL_SCOPE = 3;
 
 /** A damaged or hand-edited file keeps whatever still reads as a project and loses the rest. */
 export function readCodeProjects(file: string): CodeProjectFile {
