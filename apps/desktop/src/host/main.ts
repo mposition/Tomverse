@@ -673,9 +673,11 @@ function noteWorktreeNotStarted(task: Task, history?: { home: string; mode: Para
 async function startWorktreeContinuation(moved: { source: ProjectRoot; worktree: ManagedWorktree; prompt: string }, from: Task,
     history?: { home: string; mode: Parameters<typeof saveNativeHistory>[2] }) {
   try {
-    // The open project itself (a run's copy of it is not), and only while it is still the one the worktree was made from.
+    // The open project itself (a run's copy of it is not), and only while it is still the one the worktree was made from and the
+    // earlier task is still the one in view: a task the person opened meanwhile is never replaced.
     const source = projectRoot;
-    if (!from.liveCliSelection || !source || !same(source.path, moved.source.path) || source.identity !== moved.source.identity) {
+    if (!from.liveCliSelection || !source || !same(source.path, moved.source.path) || source.identity !== moved.source.identity ||
+        (state.task !== from && (!from.id || state.task?.id !== from.id)) || state.busy) {
       throw new ProviderCliStartError("cliStartUnavailable");
     }
     await startProviderCliTask(source, { prompt: moved.prompt, model: from.liveCliSelection, mode: from.readOnly ? "ask" : "agent", saveHistory: true },
@@ -5493,11 +5495,11 @@ const parallel = createParallelHost({
   stopForeground: stop,
   taskSaved: (task, key, review) => {
     const live = interactiveCodeRuns.get(key);
-    // A worktree task starts only from the open task's turn that ended on its own (not stopped, not signed out); any other turn that
-    // made one says, in the history saved now, that its task did not start.
+    // A worktree task starts only from the open task's turn that completed (not stopped, failed or ended unknown, not signed out);
+    // any other turn that made one says, in the history saved now, that its task did not start.
     const moved = worktreeContinuations.get(key);
     worktreeContinuations.delete(key);
-    const startMoved = !!moved && !!task && key === openCodeRunKey && task.status !== "stopped" && !live?.owner.aborted;
+    const startMoved = !!moved && !!task && key === openCodeRunKey && task.status === "completed" && !live?.owner.aborted;
     if (moved && task && !startMoved) task.entries.push(desktopCodeNotice("worktreeTaskNotStarted"));
     if (live) {
       if (task && live.apiEvidence) task = { ...task, ...live.apiEvidence };
