@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  ArrowUp, ChartNoAxesColumnIncreasing, CircleHelp, CircleUserRound, Ellipsis, ExternalLink, File, Folder, Globe, LoaderCircle, MessageCircle, Moon, PanelLeft, PanelRight, Plus, Puzzle,
+  ArrowUp, Bookmark, ChartNoAxesColumnIncreasing, CircleHelp, CircleUserRound, Ellipsis, ExternalLink, File, Folder, Globe, LoaderCircle, MessageCircle, Moon, PanelLeft, PanelRight, Plus, Puzzle,
   Search, ShieldCheck, SlidersHorizontal, Sparkles, Square, SquareTerminal, Sun, X,
 } from "lucide-react";
 import "@tomverse/ui-tokens/tokens.css";
@@ -78,6 +78,10 @@ import { TaskPanelLink, TaskSidePanel, TASK_PANEL_ID } from "./TaskSidePanel";
 import { readTaskPanelOpen, reviewLine, TASK_PANEL_DRAWER_QUERY, taskListLine, taskPanelMode, writeTaskPanelOpen, type TaskPanelSection } from "./task-panel";
 import { desktopTaskPanelCopy } from "../../../../locales/desktopTaskPanel";
 import { progressFor, RecordedReads, ReportedTaskList } from "./ReportedTaskList";
+import { WorkspaceContextMenu, type CodeMessageTarget } from "./ContextMenu";
+import { liveChapters, quoteAsContext, readCodeChapters, toggleCodeChapter, useCodeChapters } from "./code-messages";
+import { requestBrowserOpen } from "./browser-open";
+import { desktopContextMenuCopy } from "../../../../locales/desktopContextMenu";
 import { desktopProgressCopy, desktopPlanAnalysisCopy } from "../../../../locales/desktopTaskList";
 import { desktopPrivacyCopy } from "../../../../locales/desktopPrivacy";
 import { ChatConversationActions, ChatHistory, ChatWorkspace, chatTitle, sidebarCopy, useChatHistory } from "./ChatWorkspace";
@@ -264,6 +268,8 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
   // The changed files are listed in the task status panel; the log export stays here for a run that went wrong.
   const exportLog = hasDiagnostics && !!task.id && ["blocked", "failed", "unknown"].includes(task.status);
   const progress = progressFor(task);
+  const chapters = useCodeChapters(task);
+  const chapterLabel = desktopContextMenuCopy(language).chapter;
   const nativeList = !!task.plan?.items.length;
   // The task list itself lives in the task status panel; the conversation keeps one line that points to it.
   const listLine = taskListLine(task, language);
@@ -282,7 +288,10 @@ function TaskConversation({ task, models, language, openSettings, engine, onRewo
       const body = progress.answers.get(index);
       return <Fragment key={index}>
       {analysis && index === analysisPosition && <CodePlanAnalysis analysis={analysis} language={language} />}
-      {(entry.role !== "plan" || (nativeList && index === lastPlanMarker)) && (body !== "" || (entry.role === "assistant" && !!entry.newTasks?.length)) && <li className={`entry entry--${entry.role}`}>
+      {(entry.role !== "plan" || (nativeList && index === lastPlanMarker)) && (body !== "" || (entry.role === "assistant" && !!entry.newTasks?.length)) && <li className={`entry entry--${entry.role}`}
+        // A message the right-click menu acts on, and a chapter the task status panel can bring back into view.
+        {...entry.role === "user" || entry.role === "assistant" ? { "data-code-message": index, tabIndex: -1 } : {}}>
+        {chapters.some((chapter) => chapter.index === index) && <small className="code-chapter-mark" data-testid="code-chapter-mark"><Bookmark size={12} aria-hidden="true" />{chapterLabel}</small>}
         {entry.role === "plan" ? listLink
           : entry.role === "event"
           ? tools && tools.length > 1 ? <ToolActivityGroup tools={tools} language={language} live={task.status === "running" && row === rows.length - 1} /> : <EventEntry text={entry.notice ? native[entry.notice] : entry.text} />
@@ -676,6 +685,23 @@ function Desktop() {
       target?.focus({ preventScroll: true });
     });
   }, [setTaskPanel]);
+  // A message of the open Code conversation, for the right-click menu: copied, quoted into the request, pinned or forked from.
+  function codeMessageAt(index: number): CodeMessageTarget | null {
+    const entry = surface === "code" ? task?.entries[index] : undefined;
+    if (!task || !entry || (entry.role !== "user" && entry.role !== "assistant")) return null;
+    const markdown = ((entry.role === "assistant" ? progressFor(task).answers.get(index) : undefined) ?? entry.text).trim();
+    const taskId = task.id;
+    // A fork keeps the conversation up to and including a turn: an answer belongs to the request before it.
+    const request = task.entries.slice(0, index + 1).findLast((row) => row.role === "user");
+    const turn = request?.role === "user" ? request.turn : undefined;
+    return {
+      markdown,
+      pinned: !!taskId && liveChapters(readCodeChapters()[taskId] ?? [], task.entries).some((chapter) => chapter.index === index),
+      pin: taskId ? () => { toggleCodeChapter(taskId, index, entry.text, markdown); } : undefined,
+      attach: () => changeDraft(quoteAsContext(prompt, markdown).slice(0, MAX_CODE_PROMPT_CHARACTERS)),
+      fork: taskId && task.canRewind && turn !== undefined ? () => window.desktop.forkTurn(taskId, turn) : undefined,
+    };
+  }
   const cliFixture = snapshot?.antigravityFixtureModel ? antigravityFixtureExecution : snapshot?.grokFixtureModel ? grokFixtureExecution : snapshot?.miniMaxFixtureModel ? miniMaxFixtureExecution : snapshot?.vibeFixtureModel ? vibeFixtureExecution : snapshot?.kimiFixtureModel ? kimiFixtureExecution : snapshot?.qwenFixtureModel ? qwenFixtureExecution :
     snapshot?.claudeFixtureModel ? claudeFixtureExecution : codexFixtureExecution;
   const cliFixtureModel = snapshot?.codeExecutionPreference === "provider_cli"
@@ -1882,6 +1908,8 @@ ${text}` : text;
         agentLive={surface === "code" && (task?.status === "running" || task?.status === "approval")}
         onAttachComments={surface === "code" ? (block) => changeDraft(appendElementComments(prompt, block).slice(0, MAX_CODE_PROMPT_CHARACTERS)) : undefined}
         hidden={!canShowBrowser || (historyOpen && matchMedia(compactHistoryQuery).matches)} occluded={githubDialogOpen || webView !== null || taskDrawerShowing} onClose={() => setOpenBrowserScope(null)} />}
+      <WorkspaceContextMenu language={language} messageAt={codeMessageAt}
+        openInPane={canShowBrowser ? (url) => { setOpenBrowserScope(browserScope); requestBrowserOpen(url); } : undefined} />
       </div>
     </main>
   </div>;
