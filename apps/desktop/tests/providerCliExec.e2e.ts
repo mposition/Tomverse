@@ -514,8 +514,8 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(page.getByTestId("code-approval-slot")).toHaveCount(0);
       // A command that needs a variable the command environment withholds: the CLI asks with an env block, Desktop shows the names
       // and the reason on a card even in Allow all. After the person allows it, only the commands Desktop runs for the CLI get the value
-      // (here the command card that follows: a command that gets a granted value is shown even in Allow all); the CLI process itself
-      // never does, so its model cannot read it.
+      // (here the command that follows, which Allow all runs without a card; the variable card says so); the CLI process itself
+      // never does.
       // The value itself never shows: not on the cards, and not when the command prints it.
       await app!.evaluate(() => { process.env.TOMVERSE_FIXTURE_GRANTED = "granted-fixture-value"; });
       await newTask();
@@ -525,11 +525,7 @@ async function exerciseProviderCli(scenario: "routing" | "recovery" | "parallel"
       await expect(envCard).toContainText("TOMVERSE_FIXTURE_GRANTED");
       await expect(envCard).toContainText("npm run amux:idea needs the intake secret");
       await expect(envCard).not.toContainText("granted-fixture-value");
-      await answerCard("Allow once");
-      const grantedCommand = await openCard();
-      await expect(grantedCommand.getByTestId("approval-outside-sandbox")).toBeVisible();
-      await expect(grantedCommand.locator("body")).toContainText("TOMVERSE_FIXTURE_GRANTED");
-      await expect(grantedCommand.locator("body")).not.toContainText("granted-fixture-value");
+      await expect((await openCard()).getByTestId("approval-env-allow-all")).toContainText("run without asking");
       await answerCard("Allow once");
       await expect(page.getByText(/Env result: .*"status":"ran".*variable present \[granted value withheld\].*\| cli shell lacks it/).first()).toBeVisible({ timeout: 30_000 });
       await expect(page.getByText("Environment · TOMVERSE_FIXTURE_GRANTED").first()).toBeAttached();
