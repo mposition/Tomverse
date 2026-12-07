@@ -143,8 +143,8 @@ export function ImageModelTabPanel({
   touchTarget,
   isKeyboardCompact,
 }: ImageModelTabPanelProps) {
-  const { t } = useLanguage();
-  const { models: catalogue } = useImageModelCatalog();
+  const { t, lang } = useLanguage();
+  const { models: catalogue, editQuotes } = useImageModelCatalog();
   const models = catalogue.filter((model) => model.disabledReason === null);
   const groups = groupImageModelsByOwner(models);
 
@@ -190,6 +190,7 @@ export function ImageModelTabPanel({
               const credits = referencePrice?.credits ?? fromCredits;
               const basis = t(referencePrice ? "chat.imagePickerStandardBasis" : "chat.imagePickerMinimumBasis");
               const selected = selectedModelIds.includes(model.id);
+              const editQuote = editQuotes?.[model.id];
               return (
                 <li key={model.id} className="min-w-0">
                   <button
@@ -238,6 +239,10 @@ export function ImageModelTabPanel({
                         {" · "}
                         {t(LATENCY_LABEL_KEYS[model.latencyClass])}
                       </span>
+                      {editQuote && <span className="block text-[11px] leading-4 text-zinc-500 dark:text-zinc-400"
+                        data-testid="image-model-edit-quote">
+                        {lang === "ko" ? "사진 편집" : "Photo edit"} · {editQuote.size} · {interpolate(t("chat.imagePickerUnitCredits"), { credits: editQuote.credits })}
+                      </span>}
                       {lock && (
                         <span className="mt-1 flex items-center gap-1 text-[11px] font-bold text-accent-image-600 dark:text-accent-image-300">
                           <LockKeyhole className="h-3 w-3" aria-hidden="true" />

@@ -57,7 +57,7 @@ export function reviewImageTurnPlan(input: {
  * was served with (Admin model catalogue), never from a fixed list.
  */
 const activeReviewImageModels = (imageModels: readonly ImageModelProfile[]) =>
-  chatImageModelCandidates(imageModels).flatMap(candidate => {
+  chatImageModelCandidates(imageModels, {}, false, true).flatMap(candidate => {
     const model = imageModels.find(item => item.id === candidate.id);
     return model ? [{ id: model.id, provider: imageModelOwner(model) as string }] : [];
   });

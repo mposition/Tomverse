@@ -162,28 +162,27 @@ const finiteCount = (value: unknown): number =>
  * means the contract is not the one that was priced, and choosing among them
  * would hide that.
  */
-export const parseGoogleImageResponse = (
-  payload: unknown
-): GoogleImagePayload | null => {
+const googleImageOutputParts = (payload: unknown): Record<string, unknown>[] | null => {
   if (!payload || typeof payload !== "object") return null;
   const steps = (payload as { steps?: unknown }).steps;
   if (!Array.isArray(steps)) return null;
+  return steps
+    .filter((step) => step?.type === "model_output")
+    .flatMap((step) => Array.isArray(step.content) ? step.content : [])
+    .filter((part) => part?.type === "image");
+};
 
-  const images = steps
-    .filter(
-      (step): step is { content?: unknown } =>
-        Boolean(step) &&
-        typeof step === "object" &&
-        (step as { type?: unknown }).type === "model_output"
-    )
-    .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
-    .filter(
-      (content): content is Record<string, unknown> =>
-        Boolean(content) &&
-        typeof content === "object" &&
-        (content as { type?: unknown }).type === "image"
-    );
-  if (images.length !== 1) return null;
+export const readGoogleImageOutputMimeTypes = (payload: unknown) =>
+  [...new Set((googleImageOutputParts(payload) ?? []).map((part) => {
+    const mime = part.mime_type;
+    return typeof mime === "string" && MIME_ALLOWLIST.has(mime.trim()) ? mime.trim() : null;
+  }))];
+
+export const parseGoogleImageResponse = (
+  payload: unknown
+): GoogleImagePayload | null => {
+  const images = googleImageOutputParts(payload);
+  if (images?.length !== 1) return null;
 
   const image = images[0];
   const imageBase64 = image.data;
@@ -248,20 +247,7 @@ export const readGoogleImageInteraction = (
   const record = payload as Record<string, unknown>;
   const steps = Array.isArray(record.steps) ? record.steps : [];
 
-  const modelOutputImageCount = steps
-    .filter(
-      (step): step is { content?: unknown } =>
-        Boolean(step) &&
-        typeof step === "object" &&
-        (step as { type?: unknown }).type === "model_output"
-    )
-    .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
-    .filter(
-      (content) =>
-        Boolean(content) &&
-        typeof content === "object" &&
-        (content as { type?: unknown }).type === "image"
-    ).length;
+  const modelOutputImageCount = googleImageOutputParts(payload)?.length ?? 0;
 
   const usageRaw = record.usage;
   const usage =

@@ -15,13 +15,13 @@ import { hasConversationUnlockGrant } from "@/lib/conversationLock";
 import { isUniqueConstraintDatabaseError } from "@/lib/databaseError";
 import {
     IMAGE_QUALITY_BY_PRESET,
-    imageEditPricing,
     type ImagePreset,
     type ImageSize,
 } from "@/lib/imageGenerationPricing";
 import { findChatImageEditSource } from "@/lib/imageEditSource";
 import { requestImageGeneration } from "@/lib/imageGenerationService";
-import { DEFAULT_IMAGE_MODEL_ID, getImageModel } from "@/lib/imageModelRegistry";
+import { chooseImageQuote, DEFAULT_IMAGE_MODEL_ID, getImageModel, imageQuoteOptions, imageQuoteSizeRank } from "@/lib/imageModelRegistry";
+import { refreshImageModelCatalog } from "@/lib/modelCatalog";
 import { prisma } from "@/lib/prisma";
 
 /**
@@ -267,9 +267,12 @@ export async function startChatImageTurn(
     // An edit starts from the question's own photo, looked up from the saved
     // message so a request can never point an edit at another file.
     let editSource: { attachmentId: string } | undefined;
+    await refreshImageModelCatalog();
     const selectedImages = input.imageGroupModelIds ?? input.imageModelIds;
     const singleModel = selectedImages.length === 1 ? getImageModel(selectedImages[0]) : null;
-    let size: ImageSize = singleModel?.sizes.length === 1 ? singleModel.sizes[0] : "1024x1024";
+    const quality = IMAGE_QUALITY_BY_PRESET[input.preset ?? "standard"];
+    const preferredSquare: ImageSize = "1024x1024";
+    let size = (singleModel && chooseImageQuote(singleModel, false, preferredSquare, quality)?.size) ?? preferredSquare;
     if (input.edit) {
         if (isReview) {
             throw new ChatAccessError(400, "IMAGE_EDIT_NOT_SUPPORTED", "Review does not edit photos.");
@@ -298,21 +301,18 @@ export async function startChatImageTurn(
             throw new ChatAccessError(400, "IMAGE_EDIT_SOURCE_MISSING", "Attach the photo to edit.");
         }
         editSource = { attachmentId: source.attachmentId };
-        // Keep the photo's shape when all targets sell it. A single target
-        // with a fixed edit size uses that native option.
-        const editModelIds = input.imageModelIds.length > 0 ? input.imageModelIds : [DEFAULT_IMAGE_MODEL_ID];
-        const onlyEditSize = editModelIds.length === 1 ? imageEditPricing(editModelIds[0])?.option?.size : undefined;
-        size = editModelIds.every((modelId) => {
-            const editSize = imageEditPricing(modelId)?.option?.size;
-            return (!editSize || editSize === source.size) && getImageModel(modelId)?.sizes.includes(source.size);
-        }) ? source.size : onlyEditSize ?? "1024x1024";
+        const models = (input.imageModelIds.length > 0 ? input.imageModelIds : [DEFAULT_IMAGE_MODEL_ID]).map(getImageModel);
+        const options = models.map(model => model ? imageQuoteOptions(model, true).filter(option => option.quality === quality) : []);
+        size = options[0]?.filter(option => options.every(prices => prices.some(price => price.size === option.size)))
+            .sort((a, b) => imageQuoteSizeRank(a.size, source.size) - imageQuoteSizeRank(b.size, source.size) || a.credits - b.credits)[0]?.size
+            ?? source.size;
     }
     const result = await requestImageGeneration({
         userId: input.userId,
         // The answer's text still names the question that was asked.
         prompt: input.prompt?.trim() || prompt,
         size,
-        quality: IMAGE_QUALITY_BY_PRESET[input.preset ?? "standard"],
+        quality,
         conversationId: input.conversationId,
         idempotencyKey: input.imageGroupModelIds ? chatImageTurnGroupKey(input.assistantMessageId) : input.assistantMessageId,
         modelIds: input.imageGroupModelIds ?? (input.imageModelIds.length > 0 ? input.imageModelIds : undefined),

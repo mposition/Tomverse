@@ -1,3 +1,4 @@
+import { imageFailurePhase, imageFailureRecovery } from "../lib/imageGenerationStateCore.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -259,4 +260,15 @@ test("the original and the thumbnail never share an R2 key", () => {
   assert.notEqual(original, thumbnail);
   assert.ok(original.startsWith(imageConversationR2Prefix("user-1", "conv-1")));
   assert.ok(thumbnail.startsWith(imageConversationR2Prefix("user-1", "conv-1")));
+});
+
+test("legacy billing and unreadable responses offer a new model without same-model retries", () => {
+  const billing = imageFailurePhase("provider_user_error", "Image provider rejected the request (HTTP 402).");
+  assert.equal(billing, "provider_billing_unavailable");
+  const output = imageFailurePhase("provider_failed", "Image provider returned no usable image payload.");
+  assert.equal(output, "provider_output_invalid");
+  for (const phase of [billing, output]) assert.deepEqual(imageFailureRecovery(phase, 1), { retry: false, alternative: true });
+  assert.deepEqual(imageFailureRecovery("provider_rate_limited", 1), { retry: true, alternative: true });
+  assert.deepEqual(imageFailureRecovery("provider_rate_limited", 2), { retry: false, alternative: true });
+  assert.deepEqual(imageFailureRecovery("provider_moderation_rejected", 1), { retry: false, alternative: false });
 });

@@ -1,3 +1,6 @@
+import { resolveDeploymentEnvironment } from "@/lib/deploymentEnvironment";
+import { imageFailureRecovery } from "@/lib/imageGenerationStateCore";
+import { readImageActionSource } from "@/lib/imageActionSource";
 export const dynamic = "force-dynamic";
 
 import { NextResponse } from "next/server";
@@ -46,6 +49,7 @@ const feedbackSchema = z
     email: z.string().trim().email().max(254).optional(),
     message: z.string().trim().min(5).max(2_000),
     messageId: z.string().trim().min(1).max(64).optional(),
+    imageGenerationId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(),
     answerSignal: z.enum(FEEDBACK_ANSWER_SIGNALS).optional(),
     traceId: z.string().trim().max(120).optional(),
     /**
@@ -249,7 +253,14 @@ export async function POST(req: Request) {
     // Verified (or not) before the write so the outcome commits atomically
     // with the report. The raw token is read here once and never persisted;
     // a verification failure of any kind still stores the feedback.
-    const traceReport = await resolveTraceReport(body);
+    const image = body.imageGenerationId && body.type === "bug" && session?.user?.id
+      ? await readImageActionSource(req, session.user.id, body.imageGenerationId)
+      : null;
+    if (body.imageGenerationId && (!image || image.status !== "failed")) {
+      return NextResponse.json({ error: "Image failure not found.", code: "NOT_FOUND" }, { status: 404 });
+    }
+    const imageTraceId = image ? `image:${image.id}` : null;
+    const traceReport = await resolveTraceReport(image ? {} : body);
     // A report backed by a server-verified trace arrives already in review:
     // there is a recorded server failure to look at, and the operator mail
     // below says so (lib/feedbackTraceAutoReview.ts).
@@ -259,6 +270,24 @@ export async function POST(req: Request) {
     };
     const { feedback, delivery, userDelivery } = await prisma.$transaction(async (tx) => {
       const messageId = await resolveFeedbackMessageId(tx, session?.user?.id ?? null, body.messageId);
+      const imageEvidence = image && imageTraceId ? await tx.traceErrorEvidence.upsert({
+        where: { occurrenceId: imageTraceId },
+        update: {},
+        create: {
+          occurrenceId: imageTraceId,
+          traceId: imageTraceId,
+          routeClass: "image_generation",
+          environment: resolveDeploymentEnvironment(),
+          traceProvenance: TRACE_PROVENANCE.serverGenerated,
+          phase: image.failurePhase,
+          errorCode: image.publicErrorCode,
+          provider: image.provider,
+          modelId: image.modelId,
+          retryable: imageFailureRecovery(image.failurePhase, image.attemptNumber).retry,
+          occurredAt: image.failedAt ?? image.createdAt,
+        },
+        select: { id: true },
+      }) : null;
       const feedback = await tx.feedback.create({
         data: {
           status: initialFeedbackStatus(autoReviewInput),
@@ -268,8 +297,8 @@ export async function POST(req: Request) {
           email,
           type: body.type,
           message: body.message,
-          traceId: body.traceId || null,
-          modelId: body.modelId || null,
+          traceId: imageTraceId ?? (body.traceId || null),
+          modelId: image?.modelId ?? (body.modelId || null),
           plan: body.plan || null,
           hasAttachments: Boolean(body.hasAttachments),
           attachmentCount: body.attachmentCount || 0,
@@ -278,11 +307,11 @@ export async function POST(req: Request) {
           language,
           emailUpdatesConsent,
           errorReportVerification: traceReport.verification,
-          traceProvenance: traceReport.traceProvenance,
-          errorClassificationSource: traceReport.errorClassificationSource,
+          traceProvenance: imageEvidence ? TRACE_PROVENANCE.serverGenerated : traceReport.traceProvenance,
+          errorClassificationSource: imageEvidence ? ERROR_CLASSIFICATION_SOURCE.server : traceReport.errorClassificationSource,
           clientErrorCode: traceReport.clientErrorCode,
-          evidenceAvailability: traceReport.evidenceAvailability,
-          traceEvidenceId: traceReport.traceEvidenceId,
+          evidenceAvailability: imageEvidence ? EVIDENCE_AVAILABILITY.recorded : traceReport.evidenceAvailability,
+          traceEvidenceId: imageEvidence?.id ?? traceReport.traceEvidenceId,
         },
       });
       // Phase 2 shadow mode: a verified bug report queues a diagnosis-only

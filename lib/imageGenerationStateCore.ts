@@ -16,6 +16,7 @@ export type ImageGenerationStatus = (typeof IMAGE_GENERATION_STATUSES)[number];
 export const IMAGE_GENERATION_FAILURE_PHASES = [
   "provider_moderation_rejected",
   "provider_user_error",
+  "provider_billing_unavailable",
   "provider_rate_limited",
   "provider_failed",
   // The provider responded, but its bytes were not an allowed image format.
@@ -35,6 +36,23 @@ export const IMAGE_GENERATION_FAILURE_PHASES = [
   // not called and the reservation was refunded.
   "edit_source_unavailable",
 ] as const;
+
+/** The two legacy detail formats were emitted by Tomverse, never by the user. */
+export const imageFailurePhase = (phase: string | null | undefined, detail: string | null | undefined) => {
+  if (phase === "provider_user_error" && detail?.startsWith("Image provider rejected the request (HTTP 402")) {
+    return "provider_billing_unavailable";
+  }
+  if (phase === "provider_failed" && detail === "Image provider returned no usable image payload.") {
+    return "provider_output_invalid";
+  }
+  return phase ?? null;
+};
+
+export const imageFailureRecovery = (phase: string | null | undefined, attempt: number) => ({
+  retry: attempt < 2 && !["provider_billing_unavailable", "provider_output_invalid", "provider_moderation_rejected",
+    "provider_user_error", "edit_source_unavailable", "model_profile_changed", "settlement_failed"].includes(phase ?? ""),
+  alternative: !["provider_moderation_rejected", "edit_source_unavailable", "settlement_failed"].includes(phase ?? ""),
+});
 
 export type ImageGenerationFailurePhase =
   (typeof IMAGE_GENERATION_FAILURE_PHASES)[number];
