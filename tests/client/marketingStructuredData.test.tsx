@@ -30,7 +30,7 @@ before(async () => {
   ({ SEO_LOCALES } = await import("@/lib/seo"));
 });
 
-test.after(() => { delete globalThis.React; });
+test.after(() => { Reflect.deleteProperty(globalThis, "React"); });
 
 const renderGraph = (props: { structuredDataLocale?: (typeof SEO_LOCALES)[number] } = {}) => {
   const html = renderToStaticMarkup(
