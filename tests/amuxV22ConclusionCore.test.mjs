@@ -157,7 +157,7 @@ test("delivery wiring: rules for investigate only, the section after the resume 
   assert.match(service, /item\.status === "done" && item\.v4TerminalAt !== null/, "only done and terminal prerequisites");
   assert.match(service, /amuxV22ConclusionSha256\(conclusion\) !== row\.conclusionSha256/, "the text must match its recorded digest");
   assert.doesNotMatch(service, /conclusionVerdict: \{ not: null \}/, "the newest result is picked before its conclusion is required");
-  assert.match(service, /source: row\.conclusionSha256 \? "conclusion" as const : "result" as const,/);
+  assert.match(service, /source: row\.conclusionSha256 \? "conclusion" : "result",/);
   // Owner decision 2026-12-08 (AEOBASE-006): a patch-writing prerequisite is
   // carried too, with its newest run's patch, its pull request and the notes
   // its review was settled with.

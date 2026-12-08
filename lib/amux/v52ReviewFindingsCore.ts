@@ -386,10 +386,14 @@ function ownerNotesBlock(notes: readonly AmuxV22OwnerNote[], keep: number, forDi
   ].join("\n") + "\n";
 }
 
+/** Below this, the inline prompt has no room worth a notes block: the heading
+ * alone is about this long. */
+const OWNER_NOTES_MIN_BYTES = 200;
+
 /** How many of the newest notes fit `budget`: -1 when not even the heading does. */
 function notesThatFit(notes: readonly AmuxV22OwnerNote[], budgetBytes: number): number {
   const budget = Math.floor(budgetBytes);
-  if (!Number.isFinite(budget) || budget < 200) return -1;
+  if (!Number.isFinite(budget) || budget < OWNER_NOTES_MIN_BYTES) return -1;
   let keep = notes.length;
   while (keep >= 0 && Buffer.byteLength(ownerNotesBlock(notes, keep, false) ?? "", "utf8") > budget) keep -= 1;
   return keep;
