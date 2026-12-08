@@ -1041,6 +1041,7 @@ async function runInBackground(input: {
                     return {
                         value: routed.pick?.modelId ?? null,
                         reason: routed.pick?.reason ?? null,
+                        topic: routed.pick?.topic ?? null,
                         ...cost(routerUsagePrices, routed.usage),
                         provider: input.routerModel.provider,
                     };

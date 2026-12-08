@@ -176,7 +176,7 @@ const fakeDeps = (overrides = {}) => {
       route: async (guidance, decision) => {
         calls.route++;
         const hard = decision.routerInput.startsWith("hard");
-        return { value: guidance === NEW_GUIDANCE && !hard ? "light" : "strong", reason: `replayed ${decision.id}`, costMicroUsd: 10, provider: "rtr" };
+        return { value: guidance === NEW_GUIDANCE && !hard ? "light" : "strong", reason: `replayed ${decision.id}`, topic: guidance === NEW_GUIDANCE ? "proposed" : "current", costMicroUsd: 10, provider: "rtr" };
       },
       answer: async (modelId, turn) => {
         calls.answer++;
@@ -374,6 +374,14 @@ test("too few real decisions: one call writes the rest, each gets the Auto menu,
   assert.ok(synthetic.every((item) => item.decisionId.startsWith("synthetic-") && typeof item.message === "string"));
   assert.ok(synthetic.some((item) => item.kind === "easy") && synthetic.some((item) => item.kind === "hard"));
   assert.equal(result.cases.filter((item) => item.source === undefined).length, 3);
+  // Each synthetic case keeps both arms' reason and topic; a real case keeps no router text.
+  for (const item of synthetic) {
+    assert.deepEqual(item.routing, {
+      incumbent: { reason: `replayed ${item.decisionId}`, topic: "current" },
+      candidate: { reason: `replayed ${item.decisionId}`, topic: "proposed" },
+    });
+  }
+  assert.ok(result.cases.filter((item) => item.source === undefined).every((item) => item.routing === undefined));
   // The nine synthetic training messages get the current guidance's pick
   // by replay before the generator reads them; real ones keep theirs.
   assert.equal(calls.route, 9 + 24);
