@@ -63,7 +63,8 @@ export const agentGitAction = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("commit"), message: gitCommitMessage, paths: z.array(gitFilePath).min(1).max(500) }).strict(),
   z.object({ kind: z.literal("branch"), name: gitBranchName, base: gitBranchName, remote: gitRemoteName.optional(),
     commits: z.array(gitCommitId).min(1).max(50) }).strict(),
-  z.object({ kind: z.literal("publish"), ...gitPublishInput.shape }).strict(),
+  // update: a push without a pull request, of a branch the remote already has (an existing pull request's): a fast-forward, never a force.
+  z.object({ kind: z.literal("publish"), ...gitPublishInput.shape, update: z.literal(true).optional() }).strict(),
   // The folder holds other work: Desktop makes a new worktree from the fetched base with only these commits replayed (none: the base
   // alone) and starts a new Code task there with this brief once the turn ends. Nothing in the folder changes. With `merge` (the base
   // of an existing pull request whose own branch is `base`), that branch is merged into the start, so the new task can update the
@@ -78,7 +79,7 @@ export type GitErrorCode =
   | "staged-elsewhere" | "unknown-path" | "identity" | "commit-failed" | "detached" | "no-commits" | "no-remote" | "remote-unsupported"
   | "default-branch" | "config-blocked" | "nothing-to-publish" | "gh-missing" | "gh-signed-out" | "pr-needs-github" | "pr-same-branch" | "pr-conflicts"
   | "denied" | "changed" | "push-rejected" | "push-failed" | "disabled" | "not-linked" | "no-failed-check" | "log-unavailable"
-  | "draft-failed" | "draft-empty" | "model-unavailable" | "uncommitted" | "pick-conflicts" | "merge-conflicts" | "already-in-base" | "unknown-commit" | "git-too-old"
+  | "draft-failed" | "draft-empty" | "model-unavailable" | "uncommitted" | "pick-conflicts" | "merge-conflicts" | "new-branch-needs-pr" | "already-in-base" | "unknown-commit" | "git-too-old"
   | "review-findings";
 
 export type GitFileStatus = { path: string; index: string; worktree: string };

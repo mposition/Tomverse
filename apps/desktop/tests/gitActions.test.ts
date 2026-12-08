@@ -176,6 +176,23 @@ test("A push shows the remote, the branch and the commits first, then pushes exa
   assert.equal(git(work, "rev-parse", "--abbrev-ref", "feature@{upstream}"), "origin/feature");
 });
 
+test("An agent's push without a pull request only updates a branch the remote already has, after the card, as a fast-forward", async () => {
+  const { work, bare, ctx } = await repository();
+  await featureCommit(work, ctx);
+  // No such branch on the remote: a new branch goes with its draft pull request, and nothing is pushed.
+  assert.deepEqual(await publishBranch(ctx, {}, "agent", approvals(), { update: true }), { status: "error", code: "new-branch-needs-pr" });
+  assert.doesNotMatch(remoteRefs(bare), /refs\/heads\/feature/);
+  assert.deepEqual(await publishBranch(ctx, { pullRequest: { title: "t", body: "", base: "main", draft: true } }, "agent", approvals(), { update: true }),
+    { status: "error", code: "invalid-name" });
+  // The existing pull request's branch: the agent's update pushes the next commit on it.
+  await publishBranch(ctx, {}, "user", approvals());
+  const next = await featureCommit(work, ctx, "more.txt");
+  const ask = approvals();
+  assert.deepEqual(await publishBranch(ctx, {}, "agent", ask, { update: true }), { status: "ok", remote: "origin", branch: "feature", sha: next });
+  assert.equal(ask.views.length, 1);
+  assert.match(remoteRefs(bare), new RegExp("refs/heads/feature " + next));
+});
+
 test("Nothing is pushed without approval: a denied card, a card that throws and a card nobody answered all leave the remote unchanged", async () => {
   const { work, bare, ctx } = await repository();
   await featureCommit(work, ctx);
@@ -631,6 +648,11 @@ test("A commit in a worktree with a merge in progress completes the merge once e
   writeFileSync(join(work, "b.txt"), "pull request and main\n");
   writeFileSync(join(work, "d.txt"), "<<<<<<< HEAD\n");
   assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "agent", approvals()), { status: "error", code: "merge-conflicts" });
+  // A repository's own marker length (conflict-marker-size) is checked too.
+  writeFileSync(join(work, ".gitattributes"), "d.txt conflict-marker-size=4\n");
+  writeFileSync(join(work, "d.txt"), ">>>> main\n");
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "agent", approvals()), { status: "error", code: "merge-conflicts" });
+  rmSync(join(work, ".gitattributes"));
   writeFileSync(join(work, "d.txt"), "the task's own change\n");
   // The person's own commit has no card: what the merge staged and they did not select is refused, as any file staged elsewhere.
   assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "user"), { status: "error", code: "staged-elsewhere" });
@@ -736,6 +758,12 @@ test("A CLI's tomverse-git branch block is a proposal; a malformed commit list i
   assert.equal(readCliGitProposal(block({ kind: "branch", name: "fix/x", base: "develop", commits: ["HEAD~1"] })), null);
   assert.equal(readCliGitProposal(block({ kind: "branch", name: "fix/x", base: "develop", commits: [] })), null);
   assert.equal(agentGitAction.safeParse({ kind: "branch", name: "fix/x", base: "develop", commits: ["abcdef1"], force: true }).success, false);
+  // A push without a pull request is a proposal only as an update of an existing pull request's branch, never with one.
+  const update = { kind: "publish", remote: "origin", remoteBranch: "feature/x", update: true };
+  assert.deepEqual(readCliGitProposal(block(update)), update);
+  assert.equal(readCliGitProposal(block({ ...update, pullRequest: { title: "t", body: "", base: "develop", draft: true } })), null);
+  assert.equal(readCliGitProposal(block({ kind: "publish", remote: "origin", remoteBranch: "feature/x" })), null);
+  assert.match(describeGitResult({ status: "error", code: "new-branch-needs-pr" }), /^Git · new-branch-needs-pr · /);
 });
 
 test("The approval ledger issues one-time tickets that only a grant and the same fingerprint redeem", () => {

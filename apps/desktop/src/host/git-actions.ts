@@ -315,8 +315,20 @@ async function stagedUnseenSafe(ctx: GitContext, index: string, selected: Readon
 
 const label = (file: GitFileStatus) => (file.index !== " " && file.index !== "?" ? file.index : file.worktree);
 
-/** Conflict marker lines a resolved file must not hold: added lines of the diff that open or close a conflict. */
-const conflictMarkers = ["-G", "^(<<<<<<<|>>>>>>>)( |$)"];
+/** Whether a change against HEAD (the working tree, or the index) adds or removes a line that opens or closes a conflict. */
+async function holdsConflictMarkers(ctx: GitContext, scope: "HEAD" | "--cached", index: { index?: string } = {}): Promise<boolean | null> {
+  const changed = await ctx.run(["diff", scope, "--name-only", "-z"], { timeoutMs: 60_000, ...index });
+  if (changed.code !== 0) return null;
+  const paths = changed.stdout.split("\0").filter(Boolean);
+  if (!paths.length) return false;
+  // A repository may set its own marker length (the conflict-marker-size attribute): the shortest one any changed path has, at most 7.
+  const attrs = await ctx.run(["check-attr", "--stdin", "-z", "conflict-marker-size"], { input: paths.join("\0") + "\0", timeoutMs: 60_000 });
+  const fields = attrs.code === 0 ? attrs.stdout.split("\0") : [];
+  let size = 7;
+  for (let at = 2; at < fields.length; at += 3) if (/^\d+$/.test(fields[at]!)) size = Math.min(size, Math.max(1, Number(fields[at])));
+  const found = await ctx.run(["diff", scope, "--name-only", "-z", "-G", "^(<{" + size + ",}|>{" + size + ",})( |$)"], { timeoutMs: 60_000, ...index });
+  return found.code === 0 ? found.stdout.split("\0").some(Boolean) : null;
+}
 
 async function commitPlan(ctx: GitContext, input: { message: string; paths: string[] }, origin: "user" | "agent") {
   const files = await changedFiles(ctx);
@@ -335,9 +347,9 @@ async function commitPlan(ctx: GitContext, input: { message: string; paths: stri
     const unmerged = await ctx.run(["diff", "--name-only", "-z", "--diff-filter=U"], { timeoutMs: 30_000 });
     if (unmerged.code !== 0) return fail("unavailable");
     if (unmerged.stdout.split("\0").filter(Boolean).some((path) => !wanted.has(path))) return fail("merge-conflicts");
-    const markers = await ctx.run(["diff", "HEAD", "--name-only", "-z", ...conflictMarkers], { timeoutMs: 60_000 });
-    if (markers.code !== 0) return fail("unavailable");
-    if (markers.stdout.split("\0").some(Boolean)) return fail("merge-conflicts");
+    const markers = await holdsConflictMarkers(ctx, "HEAD");
+    if (markers === null) return fail("unavailable");
+    if (markers) return fail("merge-conflicts");
   }
   if ((!mergeHead || origin === "user") && stagedPaths.some((path) => !wanted.has(path))) {
     // The commit must contain exactly what was selected: files someone already staged elsewhere would ride along unseen.
@@ -386,9 +398,9 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
     if (own && !await stagedUnseenSafe(ctx, own.path, new Set(input.paths)).catch(() => false)) return fail("changed");
     if (plan.merging) {
       // What the merge commit records: no staged change against HEAD may hold conflict markers, a new file's included.
-      const markers = await ctx.run(["diff", "--cached", "--name-only", "-z", ...conflictMarkers], { timeoutMs: 60_000, ...index });
-      if (markers.code !== 0) return fail("unavailable");
-      if (markers.stdout.split("\0").some(Boolean)) return fail("merge-conflicts");
+      const markers = await holdsConflictMarkers(ctx, "--cached", index);
+      if (markers === null) return fail("unavailable");
+      if (markers) return fail("merge-conflicts");
     }
     if (approvals && !stillOn(approvals, unseen)) return fail("denied");
     const committed = await ctx.run(["commit", "-q", "-m", input.message], { timeoutMs: 60_000, ...index });
@@ -408,7 +420,7 @@ type PublishPlan = { view: NonNullable<GitApprovalView["publish"]>; digest: stri
 
 const protectedBranches = new Set(["main", "master"]);
 
-async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: string | null = null): Promise<PublishPlan | GitFailure> {
+async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: string | null = null, update?: true): Promise<PublishPlan | GitFailure> {
   if (ctx.blocked) return fail("config-blocked");
   const branch = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (!branch) return fail("detached");
@@ -423,6 +435,12 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: s
   const defaultBranch = await defaultBranchOf(ctx, chosen.name);
   // Never straight to the default branch: it goes through a branch and a pull request.
   if (protectedBranches.has(remoteBranch) || remoteBranch === defaultBranch) return fail("default-branch");
+  if (update) {
+    // An update reaches only a branch the remote has now, read from the one push address; a new branch goes with its draft pull request.
+    const listed = await ctx.run(["ls-remote", "--heads", chosen.url, "refs/heads/" + remoteBranch], { timeoutMs: 60_000 });
+    if (listed.code !== 0) return fail("unavailable");
+    if (!listed.stdout.split("\n").some((line) => line.endsWith("\trefs/heads/" + remoteBranch))) return fail("new-branch-needs-pr");
+  }
   const log = await ctx.run(["log", head, "--not", "--remotes=" + chosen.name, "--format=%H%x1f%an%x1f%s", "-n", String(MAX_COMMITS + 1)], { timeoutMs: 30_000 });
   if (log.code !== 0) return fail("unavailable");
   const rows = log.stdout.split("\n").filter(Boolean).map((line) => line.split("\x1f"));
@@ -499,16 +517,18 @@ const rejected = /rejected|non-fast-forward|fetch first|stale info|protected bra
  * the branch, the commits that go up and the pull request text. After the approval the plan is read again: if it differs by even one
  * commit the action is refused. The push names the approved commit, never a force, never a deletion, never the default branch.
  */
-export async function publishBranch(ctx: GitContext, input: GitPublishInput, origin: "user" | "agent", approvals: GitApprovals):
-  Promise<GitPublishResult | GitFailure> {
+export async function publishBranch(ctx: GitContext, input: GitPublishInput, origin: "user" | "agent", approvals: GitApprovals,
+  /** update: only a branch the remote already has, with no pull request (an agent updating an existing pull request). */
+  { update }: { update?: true } = {}): Promise<GitPublishResult | GitFailure> {
+  if (update && input.pullRequest) return fail("invalid-name");
   const freshBase = await fetchBase(ctx, input);
-  try { return await publishWithBase(ctx, input, origin, approvals, freshBase); }
+  try { return await publishWithBase(ctx, input, origin, approvals, freshBase, update); }
   finally { if (freshBase) await ctx.run(["update-ref", "--stdin"], { input: "delete " + freshBase + "\n" }); }
 }
 
-async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: "user" | "agent", approvals: GitApprovals, freshBase: string | null):
-  Promise<GitPublishResult | GitFailure> {
-  const first = await publishPlan(ctx, input, freshBase);
+async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: "user" | "agent", approvals: GitApprovals, freshBase: string | null,
+  update?: true): Promise<GitPublishResult | GitFailure> {
+  const first = await publishPlan(ctx, input, freshBase, update);
   if ("status" in first) return first;
   // An agent's pull request that conflicts with the base just fetched goes back to the agent before any card: it rebuilds the
   // branch from the base. Against a base that could not be fetched the conflict is only a warning on the card.
@@ -519,7 +539,7 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   try { approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket, unseen); }
   catch { approved = false; }
   if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
-  const second = await publishPlan(ctx, input, freshBase);
+  const second = await publishPlan(ctx, input, freshBase, update);
   if ("status" in second) { approvals.ledger.revoke(ticket); return second; }
   if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
   if (!approvals.ledger.redeem(ticket, second.digest)) return fail("changed");
