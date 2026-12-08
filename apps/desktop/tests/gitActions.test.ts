@@ -176,17 +176,26 @@ test("A push shows the remote, the branch and the commits first, then pushes exa
   assert.equal(git(work, "rev-parse", "--abbrev-ref", "feature@{upstream}"), "origin/feature");
 });
 
-test("An agent's push without a pull request only updates a branch the remote already has, after the card, as a fast-forward", async () => {
-  const { work, bare, ctx } = await repository();
+test("An agent's push without a pull request only updates an open pull request's branch the remote has, after the card, as a fast-forward", async () => {
+  let open = false;
+  const gh: GhRunner = async (args) => args[0] === "auth" ? { code: 0, stdout: "", stderr: "" }
+    : args[0] === "pr" && args[1] === "list" ? { code: 0, stderr: "", stdout: JSON.stringify(open
+      ? [{ url: "https://github.com/example/site/pull/7", isCrossRepository: false, headRefName: "feature" }] : []) }
+    : { code: 1, stdout: "", stderr: "" };
+  const { work, bare, ctx } = await repository({ gh, githubRepo: "example/site" });
   await featureCommit(work, ctx);
   // No such branch on the remote: a new branch goes with its draft pull request, and nothing is pushed.
   assert.deepEqual(await publishBranch(ctx, {}, "agent", approvals(), { update: true }), { status: "error", code: "new-branch-needs-pr" });
   assert.doesNotMatch(remoteRefs(bare), /refs\/heads\/feature/);
   assert.deepEqual(await publishBranch(ctx, { pullRequest: { title: "t", body: "", base: "main", draft: true } }, "agent", approvals(), { update: true }),
     { status: "error", code: "invalid-name" });
-  // The existing pull request's branch: the agent's update pushes the next commit on it.
+  // A branch the remote has, but no open pull request of this repository is on it: still a new branch's case, and nothing is pushed.
   await publishBranch(ctx, {}, "user", approvals());
   const next = await featureCommit(work, ctx, "more.txt");
+  assert.deepEqual(await publishBranch(ctx, {}, "agent", approvals(), { update: true }), { status: "error", code: "new-branch-needs-pr" });
+  assert.doesNotMatch(remoteRefs(bare), new RegExp("refs/heads/feature " + next));
+  // The existing pull request's branch: the agent's update pushes the next commit on it.
+  open = true;
   const ask = approvals();
   assert.deepEqual(await publishBranch(ctx, {}, "agent", ask, { update: true }), { status: "ok", remote: "origin", branch: "feature", sha: next });
   assert.equal(ask.views.length, 1);

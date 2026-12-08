@@ -8,7 +8,7 @@ import type {
 } from "../git-actions-contract";
 import { assertNoWorktreeOverrides } from "./git-worktree";
 import { ApprovalLedger, digestOf } from "./git-approval-ledger";
-import { cleanExternalText, createPullRequest, githubRepoOfRemote, readGhStatus, type GhRunner } from "./github-cli";
+import { cleanExternalText, createPullRequest, githubRepoOfRemote, openPullRequestFor, readGhStatus, type GhRunner } from "./github-cli";
 import { acpSecretPath } from "./provider-cli-acp";
 import { resolveProgram, runProgram, type ProcessResult } from "./tool-process";
 
@@ -454,6 +454,14 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: s
     if (listed.code !== 0) return fail("unavailable");
     const found = listed.stdout.split("\n").find((line) => line.endsWith("\trefs/heads/" + remoteBranch));
     if (!found) return fail("new-branch-needs-pr");
+    // And only the branch of an open pull request in that repository: any other branch goes with a draft pull request of its own.
+    const updated = ctx.githubRepo(chosen.url);
+    if (!updated) return fail("pr-needs-github");
+    const gh = await readGhStatus(ctx.gh);
+    if (gh.state !== "ready" || !ctx.gh) return fail(gh.state === "signed-out" ? "gh-signed-out" : "gh-missing");
+    const open = await openPullRequestFor(ctx.gh, updated, remoteBranch, ctx.top);
+    if (open === undefined) return fail("unavailable");
+    if (!open) return fail("new-branch-needs-pr");
     lease = found.split("\t")[0]!;
     if (!objectId.test(lease)) return fail("unavailable");
     // A fast-forward of what the remote holds now: that commit must be in the branch pushed (it started from the pull request's branch).
