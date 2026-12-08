@@ -3,7 +3,7 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 
 import { amuxV22ConclusionSha256, amuxV22HandoffNotesFor, amuxV22PriorLabel,
-  parseAmuxV22Conclusion, type AmuxV22PriorConclusionEntry } from
+  parseAmuxV22Conclusion, type AmuxV22OwnerNote, type AmuxV22PriorConclusionEntry } from
   "@/lib/amux/v22ConclusionCore";
 import { openAmuxV22TaskPatchRow, openAmuxV22TaskResultRow } from
   "@/lib/amux/v22TaskResultStore";
@@ -57,8 +57,8 @@ const localRefOf = (item: { amuxV4RegisteredDecisions?:
  * purged or erased (docs/policy/amux-decision-maker.md §10) is simply absent.
  */
 export async function readAmuxV22OwnerNotes(tx: Prisma.TransactionClient,
-  taskIds: readonly string[]): Promise<Map<string, string[]>> {
-  const notes = new Map<string, string[]>();
+  taskIds: readonly string[]): Promise<Map<string, AmuxV22OwnerNote[]>> {
+  const notes = new Map<string, AmuxV22OwnerNote[]>();
   if (taskIds.length === 0) return notes;
   const ids = [...taskIds];
   const escalations = await tx.amuxHumanEscalation.findMany({
@@ -73,24 +73,25 @@ export async function readAmuxV22OwnerNotes(tx: Prisma.TransactionClient,
   const bodies = settlements.length === 0 ? new Map() :
     await readDecisionMakerEarlierRequestBodies(tx, settlements.map((row) => row.requestId!));
   const when = (at: Date | null) => at ? `${at.toISOString().slice(0, 16).replace("T", " ")}Z ` : "";
-  const dated: Array<{ taskId: string; at: number; text: string }> = [];
+  const dated: Array<{ taskId: string; at: number; note: AmuxV22OwnerNote }> = [];
   for (const row of escalations) {
     const text = row.resolution?.trim();
     if (!text) continue;
     const outcome = row.resolutionOutcome ? `[${row.resolutionOutcome}] ` : "";
     dated.push({ taskId: row.taskId, at: row.resolvedAt?.getTime() ?? 0,
-      text: `${when(row.resolvedAt)}${outcome}${text}` });
+      note: { text: `${when(row.resolvedAt)}${outcome}${text}`, fromBodyStore: false } });
   }
   for (const row of settlements) {
     const body = bodies.get(row.requestId!);
     const reason = body ? amuxDmOwnerSettlementReasonOf(body) : null;
     if (!reason) continue;
     dated.push({ taskId: row.taskId, at: row.decidedAt?.getTime() ?? 0,
-      text: `${when(row.decidedAt)}[${row.decision ?? "decided"}] The Decision Maker's reason: ${reason}` });
+      note: { text: `${when(row.decidedAt)}[${row.decision ?? "decided"}] The Decision Maker's reason: ${reason}`,
+        fromBodyStore: true } });
   }
   // Oldest first; a settlement's reason after its escalation's resolution.
   for (const entry of dated.sort((a, b) => a.at - b.at))
-    notes.set(entry.taskId, [...(notes.get(entry.taskId) ?? []), entry.text]);
+    notes.set(entry.taskId, [...(notes.get(entry.taskId) ?? []), entry.note]);
   return notes;
 }
 

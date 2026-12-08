@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
+
 import { detectSecrets } from "../engineeringAgentSecretPatterns.ts";
+import { amuxV22NotesForDigest, type AmuxV22OwnerNote } from "./v22ConclusionCore.ts";
 
 /**
  * Why a v52 review rejected a run, kept where the owner, the Decision Maker
@@ -350,14 +353,23 @@ export const AMUX_V52_PRIOR_REVIEW_MAX_BYTES = 24 * 1_024;
  * runs never learned why). Null when there is neither.
  */
 export function buildAmuxV52PriorReviewFile(entries: readonly AmuxV52ReviewEntry[],
-  ownerNotes: readonly string[] = []): string | null {
+  ownerNotes: readonly AmuxV22OwnerNote[] = []): string | null {
   const text = amuxV52ReviewEntriesText(entries);
-  const notes = ownerNotes.filter((note) => note.trim());
+  const notes = ownerNotes.map((note) => note.text).filter((note) => note.trim());
   const parts = [
     ...(text === null ? [] : [`${PRIOR_REVIEW_HEAD}\n${text}\n`]),
     ...(notes.length === 0 ? [] : [`${OWNER_NOTES_HEAD}\n${notes.map((note) => `- ${note}`).join("\n")}\n`]),
   ];
   return parts.length === 0 ? null : parts.join("\n");
+}
+
+/** The receipt audit's digest of that file: the same file built without the
+ * notes read from the Decision Maker's body store, so no plain hash of a body
+ * outlives its purge (docs/policy/amux-decision-maker.md section 10). */
+export function amuxV52PriorReviewFileDigest(entries: readonly AmuxV52ReviewEntry[],
+  ownerNotes: readonly AmuxV22OwnerNote[] = []): string {
+  const file = buildAmuxV52PriorReviewFile(entries, amuxV22NotesForDigest(ownerNotes)) ?? "";
+  return createHash("sha256").update(file, "utf8").digest("hex");
 }
 
 const OWNER_NOTES_HEAD =

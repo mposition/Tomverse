@@ -29,6 +29,8 @@ const JOB = "r-20261115-072108-90c5fc";
 type History = Array<Record<string, unknown>>;
 let history: History = [];
 let escalations: Array<Record<string, unknown>> = [];
+let settlements: Array<Record<string, unknown>> = [];
+let dmBodies: Array<Record<string, unknown>> = [];
 let sealedBodies = new Map<string, Buffer | Error>();
 let audits: Array<Record<string, unknown>> = [];
 
@@ -44,6 +46,8 @@ const reviewRow = (attemptNumber: number, extra: Record<string, unknown> = {}) =
 const tx = {
   $queryRaw: async (strings: TemplateStringsArray) => {
     const sql = strings.join("?");
+    // The Decision Maker body store's read of the settlements' requests.
+    if (sql.includes("FROM unnest(")) return dmBodies;
     if (sql.includes('JOIN "AmuxWorkDelivery"')) return [{
       runtimeLeaseExpiresAt: new Date("2026-11-15T12:01:00.000Z"),
       attemptLeaseExpiresAt: new Date("2026-11-15T12:01:00.000Z"),
@@ -79,7 +83,7 @@ const tx = {
   amuxV22TaskQuestion: { findFirst: async () => null },
   amuxV52ReviewRecord: { findMany: async () => history },
   amuxHumanEscalation: { findMany: async () => escalations },
-  amuxDmOwnerSettlement: { findMany: async () => [] },
+  amuxDmOwnerSettlement: { findMany: async () => settlements },
   amuxV22WorkerAssignment: { findUnique: async () => ({
     id: assignmentId, authorizationAuditLogId: "assignment-audit", workItemId: taskId,
     taskRevision: 6, workerName: worker, workerInstanceId: instanceId, workerGeneration: 1,
@@ -176,7 +180,7 @@ async function reviewFile(prompt: string) {
     .find((file: { name: string; text: string }) => file.name === AMUX_V22_CONTEXT_FILES.reviewFindings)?.text ?? null;
 }
 
-const reset = () => { history = []; sealedBodies = new Map(); escalations = []; };
+const reset = () => { history = []; sealedBodies = new Map(); escalations = []; settlements = []; dmBodies = []; };
 
 const seedTwoRejections = async () => {
   history = [reviewRow(2), reviewRow(1)];
@@ -218,16 +222,27 @@ test("a retried run's checkout gets every earlier rejection's findings, whole, a
 test("a retried run reads why the owner or the Decision Maker sent it back, after the review findings", async () => {
   reset();
   await seedTwoRejections();
-  escalations = [{ taskId, resolution: "Decision Maker settlement (dm): retry. Reason: write the file before the redirect",
+  escalations = [{ taskId, resolution: "Decision Maker settlement (dm): retry",
     resolutionOutcome: "retry", resolvedAt: new Date("2026-11-15T11:00:00.000Z") }];
-  // (The Decision Maker's own reason is read from its stored bodies:
-  // amux-v22-prior-result-fallback.test.ts.)
+  const request = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+  settlements = [{ taskId, decision: "retry", requestId: request, decidedAt: new Date("2026-11-15T11:00:00.000Z") }];
+  dmBodies = [{ requestId: request, rationale: "Write the file before the redirect.", operatorAnswer: null }];
   const got = await pull();
   const file = await reviewFile(got.prompt);
   assert.ok(file);
   assert.ok(file.indexOf("Attempt 1") < file.indexOf("What the owner or the Decision Maker wrote"));
   assert.ok(file.includes("A retry's reason says what this run must change"));
-  assert.ok(file.includes("- 2026-11-15 11:00Z [retry] Decision Maker settlement (dm): retry. Reason: write the file before the redirect"));
+  assert.ok(file.includes("- 2026-11-15 11:00Z [retry] Decision Maker settlement (dm): retry\n" +
+    "- 2026-11-15 11:00Z [retry] The Decision Maker's reason: Write the file before the redirect.\n"));
+  // The receipt's audit digest leaves out the text read from the body store
+  // (docs/policy/amux-decision-maker.md section 10): no plain hash of a body
+  // outlives its purge.
+  const reasonLine = "- 2026-11-15 11:00Z [retry] The Decision Maker's reason: Write the file before the redirect.\n";
+  const receipt = audits.findLast((audit) => audit.action === "amux.delivery.receipt_issued");
+  assert.equal((receipt?.metadata as Record<string, unknown>).review_feedback_digest,
+    createHash("sha256").update(file.replace(reasonLine, ""), "utf8").digest("hex"));
+  assert.notEqual((receipt?.metadata as Record<string, unknown>).review_feedback_digest,
+    createHash("sha256").update(file, "utf8").digest("hex"));
   reset();
   escalations = [{ taskId, resolution: "Owner: use the shipped template", resolutionOutcome: "retry", resolvedAt: null }];
   const alone = await reviewFile((await pull()).prompt);

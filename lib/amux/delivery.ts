@@ -56,7 +56,8 @@ import { amuxV52ReviewScopeWithDependencies, formatAmuxV52ReviewScope } from
   "@/lib/amux/v52ReviewCore";
 import { AMUX_V52_REVIEW_HISTORY_PRISMA_CALLS, openAmuxV52ReviewHistory,
   readAmuxV52ReviewHistory } from "@/lib/amux/v52ReviewFindingsStore";
-import { amuxV52VendorsToAvoid, buildAmuxV52PriorReviewFile, buildAmuxV52PriorReviewSection,
+import { amuxV52PriorReviewFileDigest, amuxV52VendorsToAvoid, buildAmuxV52PriorReviewFile,
+  buildAmuxV52PriorReviewSection,
   formatAmuxV52ReviewEntries } from
   "@/lib/amux/v52ReviewFindingsCore";
 import { AMUX_V22_PROVIDERS, amuxV22ExecutionRole, amuxV22Provider,
@@ -750,7 +751,7 @@ export async function pullAmuxWorkDelivery(input: {
             amuxV22EmbedContextFiles(embedded),
           contextParts: parts,
           priorConclusionDigest: priorWhole?.digest ?? null,
-          reviewFeedbackDigest: reviewFile ? sha256(reviewFile) : null,
+          reviewFeedbackDigest: reviewFile ? amuxV52PriorReviewFileDigest(rejected, ownNotes) : null,
           v22Execution: v22ExecutionProfile(),
           recoveryApprovalId,
         };

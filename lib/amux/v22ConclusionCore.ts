@@ -194,6 +194,20 @@ export function amuxV22HandoffNotesFor(conclusion: Pick<AmuxV22Conclusion, "hand
   return notes.length > 0 ? notes.join("\n") : null;
 }
 
+/**
+ * One thing the owner or the Decision Maker wrote when settling a Task.
+ * `fromBodyStore`: the text was read from the Decision Maker's body store at
+ * delivery (docs/policy/amux-decision-maker.md section 10), so it is shown to
+ * the worker but left out of every digest an audit row keeps: a plain hash of
+ * a body would outlive the body's purge or erasure.
+ */
+export type AmuxV22OwnerNote = { text: string; fromBodyStore: boolean };
+
+/** The notes a digest may cover: none read from the body store. */
+export function amuxV22NotesForDigest(notes: readonly AmuxV22OwnerNote[] | undefined) {
+  return (notes ?? []).filter((note) => !note.fromBodyStore);
+}
+
 export type AmuxV22PriorConclusionEntry = {
   /** The prerequisite's display key (or id), with its local reference when known. */
   label: string;
@@ -217,12 +231,12 @@ export type AmuxV22PriorConclusionEntry = {
   pullNumber?: number | null;
   /** What the owner or the Decision Maker wrote when they settled the
    * prerequisite's reviews, oldest first (owner decision 2026-12-08). */
-  ownerNotes?: readonly string[];
+  ownerNotes?: readonly AmuxV22OwnerNote[];
 };
 
 /** One prerequisite's block; `whole` adds its report and its patch. */
 function priorEntryText(entry: AmuxV22PriorConclusionEntry, whole: boolean): string {
-  const notes = (entry.ownerNotes ?? []).filter((note) => note.trim());
+  const notes = (entry.ownerNotes ?? []).map((note) => note.text).filter((note) => note.trim());
   return [`From ${entry.label}:`,
     ...(entry.source === "result" ?
       ["Result (this Task recorded no conclusion line; its final report follows):", entry.findings] :
@@ -240,35 +254,45 @@ function priorEntryText(entry: AmuxV22PriorConclusionEntry, whole: boolean): str
  * The section a dependent's delivery carries after its head, or null when
  * there is nothing to carry or nothing fits. Each prerequisite's entry is cut
  * to an equal share of the budget, never below the minimum: entries that do
- * not fit at the minimum are left out, last first. The digest is of the exact
- * section text, so the delivery record names what the worker read.
+ * not fit at the minimum are left out, last first. The digest is of the same
+ * section built without the notes read from the Decision Maker's body store
+ * (AmuxV22OwnerNote), so the delivery record names what the worker read and
+ * keeps no plain hash of a body.
  */
 export function buildAmuxV22PriorConclusionSection(input: {
   entries: readonly AmuxV22PriorConclusionEntry[];
   /** null (the local CLI flow): every entry whole, no bound. */
   budgetBytes: number | null;
 }): { section: string; digest: string; included: number } | null {
-  if (input.budgetBytes === null) {
-    if (input.entries.length === 0) return null;
-    const section = [PRIOR_HEAD, ...input.entries.map((entry) => priorEntryText(entry, true)), ""].join("\n");
-    return { section, digest: createHash("sha256").update(section, "utf8").digest("hex"),
-      included: input.entries.length };
+  const built = priorSection(input.entries, input.budgetBytes);
+  if (!built) return null;
+  const forDigest = priorSection(input.entries.map((entry) =>
+    ({ ...entry, ownerNotes: amuxV22NotesForDigest(entry.ownerNotes) })), input.budgetBytes);
+  return { section: built.section, included: built.included,
+    digest: createHash("sha256").update(forDigest?.section ?? "", "utf8").digest("hex") };
+}
+
+function priorSection(entries: readonly AmuxV22PriorConclusionEntry[], budgetBytes: number | null):
+  { section: string; included: number } | null {
+  if (budgetBytes === null) {
+    if (entries.length === 0) return null;
+    const section = [PRIOR_HEAD, ...entries.map((entry) => priorEntryText(entry, true)), ""].join("\n");
+    return { section, included: entries.length };
   }
-  const budget = Math.min(AMUX_V22_PRIOR_CONCLUSION_MAX_BYTES, Math.floor(input.budgetBytes));
-  if (input.entries.length === 0 || !Number.isFinite(budget)) return null;
+  const budget = Math.min(AMUX_V22_PRIOR_CONCLUSION_MAX_BYTES, Math.floor(budgetBytes));
+  if (entries.length === 0 || !Number.isFinite(budget)) return null;
   const headBytes = Buffer.byteLength(PRIOR_HEAD, "utf8") + 2;
-  let count = input.entries.length;
+  let count = entries.length;
   while (count > 0 &&
     Math.floor((budget - headBytes) / count) < AMUX_V22_PRIOR_CONCLUSION_MIN_ENTRY_BYTES) count -= 1;
   if (count === 0) return null;
   const share = Math.floor((budget - headBytes) / count) - 1;
-  const blocks = input.entries.slice(0, count).map((entry) => {
+  const blocks = entries.slice(0, count).map((entry) => {
     const text = priorEntryText(entry, false);
     const cut = utf8Prefix(text, share);
     return cut === text ? cut : utf8Prefix(cut, share - 13) + " [truncated]";
   });
   const section = [PRIOR_HEAD, ...blocks, ""].join("\n");
   if (Buffer.byteLength(section, "utf8") > budget) return null;
-  return { section, digest: createHash("sha256").update(section, "utf8").digest("hex"),
-    included: count };
+  return { section, included: count };
 }

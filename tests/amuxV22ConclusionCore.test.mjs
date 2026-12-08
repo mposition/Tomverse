@@ -175,7 +175,7 @@ test("delivery wiring: rules for investigate only, the section after the resume 
 test("the local CLI flow's prior file carries a patch-writing prerequisite's shipped change and owner notes", () => {
   const entries = [{ label: "AMUX-AEOBASE-005", findings: "## Report\nAdded the template.", note: null,
     source: "result", patch: "diff --git a/t.csv b/t.csv\n+status\n+ok\n", pullNumber: 4593,
-    ownerNotes: ["2026-12-08 04:00Z [retry] The Decision Maker's reason: use ok, missing"] }];
+    ownerNotes: [{ text: "2026-12-08 04:00Z [retry] The Decision Maker's reason: use ok, missing", fromBodyStore: true }] }];
   const whole = buildAmuxV22PriorConclusionSection({ entries, budgetBytes: null });
   assert.match(whole.section, /From AMUX-AEOBASE-005:\nResult \(this Task recorded no conclusion line; its final report follows\):\n## Report\nAdded the template\./);
   assert.match(whole.section, /What the owner or the Decision Maker said when settling its review:\n- 2026-12-08 04:00Z \[retry\] The Decision Maker's reason: use ok, missing\n/);
@@ -183,6 +183,17 @@ test("the local CLI flow's prior file carries a patch-writing prerequisite's shi
   const budgeted = buildAmuxV22PriorConclusionSection({ entries, budgetBytes: 100_000 });
   assert.doesNotMatch(budgeted.section, /diff --git/, "the budgeted inline section carries no patch");
   assert.match(budgeted.section, /reason: use ok, missing/, "but it keeps the notes");
+  // The digest an audit row keeps leaves out what was read from the Decision
+  // Maker's body store (docs/policy/amux-decision-maker.md section 10).
+  const withoutBody = buildAmuxV22PriorConclusionSection({ entries: [{ ...entries[0], ownerNotes: [] }], budgetBytes: null });
+  assert.equal(whole.digest, withoutBody.digest);
+  assert.notEqual(whole.digest, createHash("sha256").update(whole.section, "utf8").digest("hex"));
+  assert.equal(budgeted.digest,
+    buildAmuxV22PriorConclusionSection({ entries: [{ ...entries[0], ownerNotes: [] }], budgetBytes: 100_000 }).digest);
+  const owner = buildAmuxV22PriorConclusionSection({ entries: [{ ...entries[0],
+    ownerNotes: [{ text: "[retry] Owner: use the shipped template", fromBodyStore: false }] }], budgetBytes: null });
+  assert.equal(owner.digest, createHash("sha256").update(owner.section, "utf8").digest("hex"),
+    "a note from the escalation table is covered as before");
 });
 
 test("settlement wiring: the verdict applies behind auto, proceed is terminal, and the audit goes through the chain writer in the transaction", () => {

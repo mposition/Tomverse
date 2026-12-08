@@ -217,8 +217,8 @@ test("a patch-writing prerequisite goes with its shipped change, its pull reques
   assert.deepEqual(entries, [
     { label: "AMUX-AEOBASE-005 (c0:card-5)", findings: "Added the baseline template.", note: null, source: "result",
       patch: "diff --git a/baseline.csv b/baseline.csv\n+status\n+ok\n+missing\n", pullNumber: 4593,
-      ownerNotes: ["2026-12-08 04:05Z [retry] Decision Maker settlement (dm): retry",
-        "2026-12-08 04:05Z [retry] The Decision Maker's reason: use ok and missing"] },
+      ownerNotes: [{ text: "2026-12-08 04:05Z [retry] Decision Maker settlement (dm): retry", fromBodyStore: false },
+        { text: "2026-12-08 04:05Z [retry] The Decision Maker's reason: use ok and missing", fromBodyStore: true }] },
     { label: "AMUX-AEOBASE-004", findings: "Investigated.", note: null, source: "result",
       patch: null, pullNumber: null, ownerNotes: [] },
   ], "a read-only prerequisite names no pull request and has no patch row");
