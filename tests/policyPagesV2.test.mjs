@@ -143,25 +143,27 @@ test("on a phone the effective date sits above the title, clear of the consent b
   assert.match(frame, /<div className="legal-meta">\s*\{date \? <span className="live"/);
 });
 
-test("on a phone the document tabs stay on one scrolling line and show the current tab", () => {
+test("on a phone the document tabs sit in a two-by-two grid and show every full name", () => {
   const phone = {};
   root.walkAtRules("media", (at) => {
     if (!/max-width:\s*640px/.test(at.params)) return;
     at.walkRules((rule) => rule.walkDecls((decl) => { (phone[rule.selector] ??= {})[decl.prop] = decl.value; }));
   });
-  // One line that scrolls sideways, instead of three wrapped rows above the title.
+  // Two columns, no sideways scroll that would cut a tab name at either edge.
   const strip = phone[".tv-page.tv-policy .pol-tabs"];
-  assert.equal(strip?.["flex-wrap"], "nowrap");
-  assert.equal(strip?.["overflow-x"], "auto");
+  assert.equal(strip?.display, "grid");
+  assert.equal(strip?.["grid-template-columns"], "repeat(2, minmax(0, 1fr))");
+  assert.equal(strip?.["overflow-x"], undefined);
+  assert.equal(phone[".tv-page.tv-policy .pol-tabs::-webkit-scrollbar"], undefined);
+  // A long name wraps inside its own tab instead of being clipped.
   const tab = phone[".tv-page.tv-policy .pol-tabs a"];
-  assert.equal(tab?.["flex-shrink"], "0");
-  assert.equal(tab?.["white-space"], "nowrap");
+  assert.equal(tab?.["white-space"], "normal");
+  assert.equal(tab?.["text-align"], "center");
   // The 44px touch height is kept.
   assert.equal(tab?.["min-height"], "44px");
-  // The current tab is brought into view by moving the strip, never the page.
+  // Nothing scrolls the strip any more.
   const chrome = source("components/marketing/v2/policy/PolicyChrome.tsx");
-  assert.match(chrome, /strip\.scrollLeft \+= activeBox\.left - stripBox\.left/);
-  assert.doesNotMatch(chrome, /scrollIntoView/);
+  assert.doesNotMatch(chrome, /scrollLeft|scrollIntoView/);
 });
 
 test("only the contents list scrolls, so the support card under it is never clipped", () => {
