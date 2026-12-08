@@ -8,6 +8,9 @@ import { amuxV22ConclusionSha256, amuxV22HandoffNotesFor, amuxV22PriorLabel,
 import { openAmuxV22TaskPatchRow, openAmuxV22TaskResultRow } from
   "@/lib/amux/v22TaskResultStore";
 import { amuxV22TaskWritesPatch } from "@/lib/amux/v22WorkerClaimCore";
+import { readDecisionMakerEarlierRequestBodies } from "@/lib/amux/decisionMakerBodyStore";
+import { isDmRequestId } from "@/lib/amux/decisionMakerRequestCore";
+import { amuxDmOwnerSettlementReasonOf } from "@/lib/amux/dmOwnerSettlementCore";
 
 /**
  * The conclusions a delivery carries from the Tasks its Task depends on (owner
@@ -28,9 +31,9 @@ import { amuxV22TaskWritesPatch } from "@/lib/amux/v22WorkerClaimCore";
  */
 
 /** Prisma calls `readAmuxV22PriorConclusionRows` makes, for its caller's boundary. */
-export const AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS = 5;
-/** Prisma calls `readAmuxV22OwnerNotes` makes. */
-export const AMUX_V22_OWNER_NOTES_PRISMA_CALLS = 1;
+export const AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS = 7;
+/** Prisma calls `readAmuxV22OwnerNotes` makes: escalations, settlements, their bodies. */
+export const AMUX_V22_OWNER_NOTES_PRISMA_CALLS = 3;
 // Every finished prerequisite is carried (v22LocalCliFlowCore.ts).
 // No body: it is read in slices when the row is opened (sealedByteaRead.ts).
 const SEALED = { ideaId: true, keyId: true, keyVersion: true,
@@ -45,26 +48,49 @@ const localRefOf = (item: { amuxV4RegisteredDecisions?:
   item.amuxV4RegisteredDecisions?.[0]?.draftUnit?.localRef ?? null;
 
 /**
- * What the owner or the Decision Maker wrote when settling each Task's
- * escalations (a review, a stop), oldest first, by Task id: the resolution
- * text, after the decision it recorded. A retry's reason reaches the next run
- * this way, and a prerequisite's notes reach the Tasks after it.
+ * What the owner or the Decision Maker wrote when settling each Task, oldest
+ * first, by Task id: each resolved escalation's resolution after the decision
+ * it recorded, and each applied Decision Maker settlement's reason. A retry's
+ * reason reaches the next run this way, and a prerequisite's notes reach the
+ * Tasks after it. The reason is read from the request's stored bodies now
+ * (amuxDmOwnerSettlementReasonOf), never copied anywhere, so a body the store
+ * purged or erased (docs/policy/amux-decision-maker.md §10) is simply absent.
  */
 export async function readAmuxV22OwnerNotes(tx: Prisma.TransactionClient,
   taskIds: readonly string[]): Promise<Map<string, string[]>> {
   const notes = new Map<string, string[]>();
   if (taskIds.length === 0) return notes;
-  const rows = await tx.amuxHumanEscalation.findMany({
-    where: { taskId: { in: [...taskIds] }, status: "resolved", resolution: { not: null } },
+  const ids = [...taskIds];
+  const escalations = await tx.amuxHumanEscalation.findMany({
+    where: { taskId: { in: ids }, status: "resolved", resolution: { not: null } },
     orderBy: [{ resolvedAt: "asc" }, { id: "asc" }],
     select: { taskId: true, resolution: true, resolutionOutcome: true, resolvedAt: true } });
-  for (const row of rows) {
+  const settlements = (await tx.amuxDmOwnerSettlement.findMany({
+    where: { taskId: { in: ids }, state: "applied", requestId: { not: null } },
+    orderBy: [{ decidedAt: "asc" }, { id: "asc" }],
+    select: { taskId: true, decision: true, requestId: true, decidedAt: true } }))
+    .filter((row) => isDmRequestId(row.requestId));
+  const bodies = settlements.length === 0 ? new Map() :
+    await readDecisionMakerEarlierRequestBodies(tx, settlements.map((row) => row.requestId!));
+  const when = (at: Date | null) => at ? `${at.toISOString().slice(0, 16).replace("T", " ")}Z ` : "";
+  const dated: Array<{ taskId: string; at: number; text: string }> = [];
+  for (const row of escalations) {
     const text = row.resolution?.trim();
     if (!text) continue;
-    const when = row.resolvedAt ? `${row.resolvedAt.toISOString().slice(0, 16).replace("T", " ")}Z ` : "";
     const outcome = row.resolutionOutcome ? `[${row.resolutionOutcome}] ` : "";
-    notes.set(row.taskId, [...(notes.get(row.taskId) ?? []), `${when}${outcome}${text}`]);
+    dated.push({ taskId: row.taskId, at: row.resolvedAt?.getTime() ?? 0,
+      text: `${when(row.resolvedAt)}${outcome}${text}` });
   }
+  for (const row of settlements) {
+    const body = bodies.get(row.requestId!);
+    const reason = body ? amuxDmOwnerSettlementReasonOf(body) : null;
+    if (!reason) continue;
+    dated.push({ taskId: row.taskId, at: row.decidedAt?.getTime() ?? 0,
+      text: `${when(row.decidedAt)}[${row.decision ?? "decided"}] The Decision Maker's reason: ${reason}` });
+  }
+  // Oldest first; a settlement's reason after its escalation's resolution.
+  for (const entry of dated.sort((a, b) => a.at - b.at))
+    notes.set(entry.taskId, [...(notes.get(entry.taskId) ?? []), entry.text]);
   return notes;
 }
 

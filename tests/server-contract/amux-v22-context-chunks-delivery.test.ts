@@ -135,8 +135,8 @@ mock.module(mod("lib/amux/v22OwnerQuestionService.ts"), { namedExports: {
     answer: "Use Postgres.", answerSource: "operator", previousPatch }),
 } });
 mock.module(mod("lib/amux/v22PriorConclusionService.ts"), { namedExports: {
-  AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS: 5,
-  AMUX_V22_OWNER_NOTES_PRISMA_CALLS: 1,
+  AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS: 7,
+  AMUX_V22_OWNER_NOTES_PRISMA_CALLS: 3,
   readAmuxV22OwnerNotes: async () => new Map(),
   readAmuxV22PriorConclusionRows: async () => priorEntries.length > 0 ?
     { taskId, self: {}, rows: [] } : null,

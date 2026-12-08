@@ -34,10 +34,7 @@ export type AmuxDmOwnerSettlementDecision = "retry" | "complete" | "close" | "re
 
 /** What an answer decided: remake carries the new idea's text. */
 export type AmuxDmOwnerSettlementAnswer =
-  /** `reason`: why, as the Decision Maker's rationale or a person's text after
-   * the word gave it; recorded on the card and read by the Task's next run and
-   * the Tasks after it (owner decision 2026-12-08). */
-  | { decision: Exclude<AmuxDmOwnerSettlementDecision, "remake">; reason?: string }
+  | { decision: Exclude<AmuxDmOwnerSettlementDecision, "remake"> }
   | { decision: "remake"; ideaText: string };
 
 /** What a settlement is judged on, read with it (dmOwnerSettlementService.ts). */
@@ -325,7 +322,7 @@ export function amuxDmOwnerSettlementCard(input: {
 
 /** Owner decision 2026-12-08: AEOBASE-006 was sent back twice with no reason
  * its next runs could read, and repeated the same change. */
-const REASON_LINE = "Your rationale is recorded on the card with your choice and is read by the Task's next run and by the Tasks after it. " +
+const REASON_LINE = "Your rationale is kept with your choice and is read by the Task's next run and by the Tasks after it. " +
   "For a retry, name in it exactly what the next run must change, with the values or files involved; a retry without that repeats the same run.";
 
 const ANSWER_WORDS: Readonly<Record<string, Exclude<AmuxDmOwnerSettlementDecision, "remake">>> =
@@ -351,8 +348,6 @@ export function amuxDmOwnerSettlementAnswerOf(input: {
   optionId: string | null;
   dmAnswer?: string;
   operatorAnswer?: string;
-  /** The Decision Maker's rationale for its proposal. */
-  dmRationale?: string;
 }): AmuxDmOwnerSettlementAnswer | null {
   const text = input.judgmentKind === "edit_confirm" ? input.operatorAnswer :
     input.outputKind === "select" ? input.optionId : input.dmAnswer;
@@ -368,11 +363,27 @@ export function amuxDmOwnerSettlementAnswerOf(input: {
   const lead = input.judgmentKind === "edit_confirm" ? LEADING_WORD.exec(text)?.[1]?.toLowerCase() : undefined;
   const decision = Object.hasOwn(ANSWER_WORDS, word) ? ANSWER_WORDS[word]! :
     lead !== undefined && Object.hasOwn(ANSWER_WORDS, lead) ? ANSWER_WORDS[lead]! : null;
-  if (!decision || !allowed.includes(decision)) return null;
-  // A person who edited the answer gives their own reason after the word; the
-  // Decision Maker's rationale argued for its proposal, which they changed.
-  const edited = input.judgmentKind === "edit_confirm" && !Object.hasOwn(ANSWER_WORDS, word) ?
-    text.slice(LEADING_WORD.exec(text)![0].length) : "";
-  const reason = (input.judgmentKind === "edit_confirm" ? edited : input.dmRationale ?? "").trim();
-  return reason ? { decision, reason } : { decision };
+  return decision && allowed.includes(decision) ? { decision } : null;
+}
+
+/**
+ * Why an applied settlement decided as it did, read from the request's stored
+ * bodies when a later run needs it (owner decision 2026-12-08): a person's
+ * edited answer gives its reason after the word, and otherwise the Decision
+ * Maker's rationale stands. The bodies stay in the body store under its
+ * retention and erasure rules (docs/policy/amux-decision-maker.md §10); nothing
+ * is copied into a resolution or an audit entry, so a purged body takes its
+ * reason with it. Null when there is none.
+ */
+export function amuxDmOwnerSettlementReasonOf(bodies: {
+  operatorAnswer: string | null; rationale: string | null }): string | null {
+  const edited = bodies.operatorAnswer?.trim();
+  if (edited) {
+    const lead = LEADING_WORD.exec(edited);
+    const reason = lead && Object.hasOwn(ANSWER_WORDS, lead[1]!.toLowerCase()) ?
+      edited.slice(lead[0].length).trim() : "";
+    // The word alone, or an edit that is not a word and a reason: no reason of its own.
+    return reason || null;
+  }
+  return bodies.rationale?.trim() || null;
 }

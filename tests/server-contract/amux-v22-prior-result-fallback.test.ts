@@ -36,6 +36,8 @@ const core = () => import(mod("lib/amux/v22ConclusionCore.ts"));
 const service = () => import(mod("lib/amux/v22PriorConclusionService.ts"));
 
 const terminal = new Date("2026-11-08T00:00:00Z");
+const dmRequest = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+const purgedRequest = "7f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4c";
 const registered = (localRef: string | null) =>
   localRef === null ? [] : [{ draftUnit: { localRef } }];
 const card = (id: string, displayKey: string | null, taskRole: string, localRef: string | null,
@@ -55,7 +57,9 @@ const conclusionSha = async () => {
 
 function fakeTx(dependencies: unknown[], results: unknown[],
   patches: Array<{ attemptId: string; taskId: string }> = [],
-  escalations: Array<Record<string, unknown>> = []) {
+  escalations: Array<Record<string, unknown>> = [],
+  settlements: Array<Record<string, unknown>> = [],
+  bodies: Array<Record<string, unknown>> = []) {
   type Args = { select: { dependency: { select: Record<string, unknown> } } };
   const calls: Array<{ op: string; args: Args }> = [];
   const tx = {
@@ -82,6 +86,16 @@ function fakeTx(dependencies: unknown[], results: unknown[],
       calls.push({ op: "amuxHumanEscalation.findMany", args });
       return escalations.filter((row) => args.where.taskId.in.includes(row.taskId as string));
     } },
+    amuxDmOwnerSettlement: { findMany: async (args: Args & { where: { taskId: { in: string[] } } }) => {
+      calls.push({ op: "amuxDmOwnerSettlement.findMany", args });
+      return settlements.filter((row) => args.where.taskId.in.includes(row.taskId as string));
+    } },
+    // The body store's one-statement read of the settlements' requests.
+    $queryRaw: async (strings: TemplateStringsArray) => {
+      calls.push({ op: "$queryRaw", args: {} as Args });
+      assert.match(strings.join("?"), /FROM unnest\(/);
+      return bodies;
+    },
   };
   return { tx, calls };
 }
@@ -184,12 +198,18 @@ test("a patch-writing prerequisite goes with its shipped change, its pull reques
     card("t-inv", "AMUX-AEOBASE-004", "investigate", null, { reviewPrNumber: 4000 }),
   ], [sealed("a-tpl", "t-tpl", null), sealed("a-tpl-old", "t-tpl", null), sealed("a-inv", "t-inv", null)],
   [{ attemptId: "a-tpl", taskId: "t-tpl" }, { attemptId: "a-tpl-old", taskId: "t-tpl" }],
-  [{ taskId: "t-tpl", resolution: "Decision Maker settlement (dm): retry. Reason: use ok and missing",
+  [{ taskId: "t-tpl", resolution: "Decision Maker settlement (dm): retry",
     resolutionOutcome: "retry", resolvedAt: new Date("2026-12-08T04:05:00Z") },
   { taskId: "t-tpl", resolution: "  ", resolutionOutcome: "approve", resolvedAt: new Date("2026-12-08T05:00:00Z") },
-  { taskId: "t-other", resolution: "not this one", resolutionOutcome: "retry", resolvedAt: null }]);
+  { taskId: "t-other", resolution: "not this one", resolutionOutcome: "retry", resolvedAt: null }],
+  [{ taskId: "t-tpl", decision: "retry", requestId: dmRequest, decidedAt: new Date("2026-12-08T04:05:00Z") },
+    { taskId: "t-tpl", decision: "close", requestId: "not-a-request-id", decidedAt: new Date("2026-12-08T06:00:00Z") },
+    { taskId: "t-tpl", decision: "approve", requestId: purgedRequest, decidedAt: new Date("2026-12-08T06:30:00Z") }],
+  [{ requestId: dmRequest, rationale: "use ok and missing", operatorAnswer: null },
+    { requestId: purgedRequest, rationale: null, operatorAnswer: null }]);
   const rows = await readAmuxV22PriorConclusionRows(tx as never, "task-dependent");
   assert.equal(calls.length, AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS, "the widest read is the boundary's count");
+  assert.deepEqual(calls.filter((call) => call.op === "$queryRaw").length, 1, "every request's bodies in one statement");
   const patchCall = calls.find((call) => call.op === "amuxV22TaskPatch.findMany")!;
   assert.deepEqual((patchCall.args as unknown as { where: unknown }).where, { attemptId: { in: ["a-tpl"] } },
     "only the newest run of a patch-writing prerequisite");
@@ -197,13 +217,15 @@ test("a patch-writing prerequisite goes with its shipped change, its pull reques
   assert.deepEqual(entries, [
     { label: "AMUX-AEOBASE-005 (c0:card-5)", findings: "Added the baseline template.", note: null, source: "result",
       patch: "diff --git a/baseline.csv b/baseline.csv\n+status\n+ok\n+missing\n", pullNumber: 4593,
-      ownerNotes: ["2026-12-08 04:05Z [retry] Decision Maker settlement (dm): retry. Reason: use ok and missing"] },
+      ownerNotes: ["2026-12-08 04:05Z [retry] Decision Maker settlement (dm): retry",
+        "2026-12-08 04:05Z [retry] The Decision Maker's reason: use ok and missing"] },
     { label: "AMUX-AEOBASE-004", findings: "Investigated.", note: null, source: "result",
       patch: null, pullNumber: null, ownerNotes: [] },
   ], "a read-only prerequisite names no pull request and has no patch row");
   const whole = buildAmuxV22PriorConclusionSection({ entries, budgetBytes: null })!;
   assert.match(whole.section, /Its shipped change \(pull request #4593\), the newest run's patch, whole:\ndiff --git a\/baseline\.csv/);
-  assert.match(whole.section, /- 2026-12-08 04:05Z \[retry\] Decision Maker settlement \(dm\): retry\. Reason: use ok and missing/);
+  assert.match(whole.section, /- 2026-12-08 04:05Z \[retry\] The Decision Maker's reason: use ok and missing/);
+  // A purged body (§10) takes its reason with it; nothing was copied.
 });
 
 test("the newest result decides: an older conclusion is not revived under a newer result without one", async () => {

@@ -79,6 +79,7 @@ const tx = {
   amuxV22TaskQuestion: { findFirst: async () => null },
   amuxV52ReviewRecord: { findMany: async () => history },
   amuxHumanEscalation: { findMany: async () => escalations },
+  amuxDmOwnerSettlement: { findMany: async () => [] },
   amuxV22WorkerAssignment: { findUnique: async () => ({
     id: assignmentId, authorizationAuditLogId: "assignment-audit", workItemId: taskId,
     taskRevision: 6, workerName: worker, workerInstanceId: instanceId, workerGeneration: 1,
@@ -219,6 +220,8 @@ test("a retried run reads why the owner or the Decision Maker sent it back, afte
   await seedTwoRejections();
   escalations = [{ taskId, resolution: "Decision Maker settlement (dm): retry. Reason: write the file before the redirect",
     resolutionOutcome: "retry", resolvedAt: new Date("2026-11-15T11:00:00.000Z") }];
+  // (The Decision Maker's own reason is read from its stored bodies:
+  // amux-v22-prior-result-fallback.test.ts.)
   const got = await pull();
   const file = await reviewFile(got.prompt);
   assert.ok(file);

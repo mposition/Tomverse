@@ -619,12 +619,16 @@ export async function pullAmuxWorkDelivery(input: {
         // The cards this Task depends on, as its worker reads them (owner
         // decision 2026-11-28): a criterion may name their output.
         if (priorRows?.taskId === delivery.taskId)
-          reviewScope = amuxV52ReviewScopeWithDependencies(reviewScope, priorEntries.map((entry) =>
-            ({ label: entry.label, text: [entry.report?.trim() ? entry.report : entry.findings,
-              // What it shipped, so the review checks this change against the
-              // real values, not the brief's (owner decision 2026-12-08).
-              ...(entry.patch?.trim() ? [`Its shipped change${entry.pullNumber ?
-                ` (pull request #${entry.pullNumber})` : ""}, whole:`, entry.patch] : [])].join("\n") })));
+          reviewScope = amuxV52ReviewScopeWithDependencies(reviewScope, [
+            ...priorEntries.map((entry) =>
+              ({ label: entry.label, text: entry.report?.trim() ? entry.report : entry.findings })),
+            // What each one shipped, so the review checks this change against
+            // the real values, not the brief's (owner decision 2026-12-08).
+            // Separate entries after every report: a patch too large for the
+            // request is named with its size and never takes a report with it.
+            ...priorEntries.flatMap((entry) => entry.patch?.trim() ? [{
+              label: `${entry.label}: its shipped change${entry.pullNumber ?
+                ` (pull request #${entry.pullNumber})` : ""}`, text: entry.patch }] : [])]);
         const newest = reviewHistory?.[0];
         // The findings ride in the prompt below. When the newest rejection's own
         // findings could not be read (an older record, a purged or unopenable

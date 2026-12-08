@@ -166,7 +166,7 @@ test("delivery wiring: rules for investigate only, the section after the resume 
   assert.match(service, /tx\.amuxV22TaskPatch\.findMany\(\{\s+where: \{ attemptId: \{ in: writers\.map/);
   assert.match(service, /await openAmuxV22TaskPatchRow\(row\.attemptId, patchRow\)/);
   assert.match(service, /status: "resolved", resolution: \{ not: null \}/);
-  assert.match(service, /AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS = 5;/);
+  assert.match(service, /AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS = 7;/);
   assert.match(source, /AMUX_V52_REVIEW_HISTORY_PRISMA_CALLS \+ AMUX_V22_OWNER_NOTES_PRISMA_CALLS \}/);
   assert.match(source, /buildAmuxV52PriorReviewFile\(rejected, ownNotes\)/,
     "the Task's own retry reasons go to its next run");
@@ -175,14 +175,14 @@ test("delivery wiring: rules for investigate only, the section after the resume 
 test("the local CLI flow's prior file carries a patch-writing prerequisite's shipped change and owner notes", () => {
   const entries = [{ label: "AMUX-AEOBASE-005", findings: "## Report\nAdded the template.", note: null,
     source: "result", patch: "diff --git a/t.csv b/t.csv\n+status\n+ok\n", pullNumber: 4593,
-    ownerNotes: ["2026-12-08 04:00Z [retry] Decision Maker settlement (dm): retry. Reason: use ok, missing"] }];
+    ownerNotes: ["2026-12-08 04:00Z [retry] The Decision Maker's reason: use ok, missing"] }];
   const whole = buildAmuxV22PriorConclusionSection({ entries, budgetBytes: null });
   assert.match(whole.section, /From AMUX-AEOBASE-005:\nResult \(this Task recorded no conclusion line; its final report follows\):\n## Report\nAdded the template\./);
-  assert.match(whole.section, /What the owner or the Decision Maker said when settling its review:\n- 2026-12-08 04:00Z \[retry\] Decision Maker settlement \(dm\): retry\. Reason: use ok, missing\n/);
+  assert.match(whole.section, /What the owner or the Decision Maker said when settling its review:\n- 2026-12-08 04:00Z \[retry\] The Decision Maker's reason: use ok, missing\n/);
   assert.match(whole.section, /Its shipped change \(pull request #4593\), the newest run's patch, whole:\ndiff --git a\/t\.csv b\/t\.csv\n\+status\n\+ok\n/);
   const budgeted = buildAmuxV22PriorConclusionSection({ entries, budgetBytes: 100_000 });
   assert.doesNotMatch(budgeted.section, /diff --git/, "the budgeted inline section carries no patch");
-  assert.match(budgeted.section, /Reason: use ok, missing/, "but it keeps the notes");
+  assert.match(budgeted.section, /reason: use ok, missing/, "but it keeps the notes");
 });
 
 test("settlement wiring: the verdict applies behind auto, proceed is terminal, and the audit goes through the chain writer in the transaction", () => {

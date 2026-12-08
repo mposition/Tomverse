@@ -359,8 +359,7 @@ export async function readAmuxV22ResolveStep(
     const answer = candidate?.status === "ready" ?
       amuxDmOwnerSettlementAnswerOf({ kind: settlement.kind, judgmentKind: judgment.judgmentKind,
         outputKind: detail?.outputKind ?? null, optionId: detail?.optionId ?? null,
-        dmAnswer: bodies.dm_answer, operatorAnswer: bodies.operator_answer,
-        dmRationale: bodies.dm_rationale }) : null;
+        dmAnswer: bodies.dm_answer, operatorAnswer: bodies.operator_answer }) : null;
     return answer ? { kind: "owner_settlement", ...settlementBase, answer } :
       { kind: "owner_settlement_handoff", ...settlementBase };
   }
