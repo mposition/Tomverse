@@ -154,7 +154,7 @@ import { browserToolsFor, browserWebFor, createBrowserAgentSwitch } from "./code
 import { permissionForLane } from "./task-lanes";
 import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
 import { launchScheduledRun } from "./schedule-launch";
-import { createManagedWorktree, discardUnstartedWorktree, readGitProject, startWorktreeMerge, readManagedWorktree, worktreeBranch, worktreePath,
+import { abortWorktreeMerge, createManagedWorktree, discardUnstartedWorktree, readGitProject, startWorktreeMerge, readManagedWorktree, worktreeBranch, worktreePath,
   WorktreeConfigError, worktreeRoot, type GitProject, type ManagedWorktree } from "./git-worktree";
 import { configureUpdates } from "./updates";
 import { mentionsGithub, type DesktopGithubSignIn } from "./provider-cli-github";
@@ -659,9 +659,15 @@ async function openTaskWorktree(lane: { key: string; isolated: boolean; project:
       // The base did not merge cleanly: the merge is left in progress there, and the new task resolves it before anything else.
       let conflicts: string[];
       try { conflicts = await startWorktreeMerge(git, worktree, reply.merged.head); }
-      catch (error) {
+      catch {
         await discardUnstartedWorktree(git, home, worktree, reply.sha).catch(() => {});
-        return { status: "error", code: error instanceof Error && error.message === "identity" ? "identity" : "unavailable" };
+        return { status: "error", code: "unavailable" };
+      }
+      // Stopped while the merge ran: it is taken back, and the worktree, unchanged again, goes.
+      if (!running()) {
+        await abortWorktreeMerge(git, worktree).catch(() => {});
+        await discardUnstartedWorktree(git, home, worktree, reply.sha).catch(() => {});
+        return { status: "denied" };
       }
       prompt += "\n\n(Desktop) Merging " + reply.merged.branch + " into this pull request's branch is in progress with conflicts in: " +
         conflicts.join(", ") + ". Resolve every conflict first, keeping both sides' intent, then run the checks and commit with a tomverse-git " +

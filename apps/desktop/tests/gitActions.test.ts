@@ -625,7 +625,16 @@ test("A commit in a worktree with a merge in progress completes the merge once e
   assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["d.txt"] }, "user"), { status: "error", code: "merge-conflicts" });
   assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "user"), { status: "error", code: "merge-conflicts" });
   assert.equal(git(work, "rev-parse", "HEAD"), pr);
+  // Staged with conflict markers still in it (no longer unmerged), or a new file holding them: still nothing is committed.
+  git(work, "add", "b.txt");
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "agent", approvals()), { status: "error", code: "merge-conflicts" });
   writeFileSync(join(work, "b.txt"), "pull request and main\n");
+  writeFileSync(join(work, "d.txt"), "<<<<<<< HEAD\n");
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "agent", approvals()), { status: "error", code: "merge-conflicts" });
+  writeFileSync(join(work, "d.txt"), "the task's own change\n");
+  // The person's own commit has no card: what the merge staged and they did not select is refused, as any file staged elsewhere.
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "user"), { status: "error", code: "staged-elsewhere" });
+  assert.equal(git(work, "rev-parse", "HEAD"), pr);
   const cards = approvals();
   const done = await commitChanges(ctx, { message: "Merge main into pr", paths: ["b.txt", "d.txt"] }, "agent", cards);
   assert.equal(done.status, "ok");

@@ -303,14 +303,19 @@ export async function startWorktreeMerge(repo: GitProject, worktree: ManagedWork
   if (!checkout) throw new Error("The worktree is unavailable.");
   const context = { ...repo, root: checkout };
   try {
-    await git(context, ["-c", "core.hooksPath=" + join(dirname(checkout), "disabled-hooks"), "merge", "--no-ff", "--no-commit", "--no-edit",
-      "--end-of-options", codeWorktreeCommit.parse(commit)], 120_000);
-  } catch (error) {
-    // A merge with conflicts ends with an error: what it left is read below. Git needs the person's identity even to start one.
-    if (/tell me who you are|empty ident|unable to auto-detect/i.test(String((error as { stderr?: unknown }).stderr ?? ""))) throw new Error("identity");
-  }
+    // Git asks for an identity even to start a merge it does not commit, and Desktop's Git reads no global config: this one is recorded
+    // nowhere (no commit is made), and the task's own commit that completes the merge carries the person's identity as usual.
+    await git(context, ["-c", "core.hooksPath=" + join(dirname(checkout), "disabled-hooks"), "-c", "user.name=Tomverse Desktop",
+      "-c", "user.email=desktop@tomverse.invalid", "merge", "--no-ff", "--no-commit", "--no-edit", "--end-of-options", codeWorktreeCommit.parse(commit)], 120_000);
+  } catch { /* A merge with conflicts ends with an error: what it left is read below. */ }
   if (!await git(context, ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).catch(() => "")) throw new Error("The merge did not start.");
-  return (await git(context, ["diff", "--name-only", "--diff-filter=U"])).split("\n").filter(Boolean);
+  return (await git(context, ["diff", "--name-only", "-z", "--diff-filter=U"])).split("\0").filter(Boolean);
+}
+
+/** Takes back a merge startWorktreeMerge left, so the unstarted worktree is unchanged again and can go. */
+export async function abortWorktreeMerge(repo: GitProject, worktree: ManagedWorktree) {
+  const checkout = worktree.project.worktree?.checkout;
+  if (checkout) await git({ ...repo, root: checkout }, ["-c", "core.hooksPath=" + join(dirname(checkout), "disabled-hooks"), "merge", "--abort"], 60_000);
 }
 
 async function gitCommonDirectory(repo: Pick<GitProject, "root" | "executable">) {
