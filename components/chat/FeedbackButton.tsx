@@ -101,6 +101,7 @@ export function FeedbackButton({
   triggerTestId,
   respondsToOpenRequests = false,
   sourceMessageId,
+  imageGenerationId,
 }: {
   currentModelId?: string | null;
   currentPlan?: string | null;
@@ -129,10 +130,11 @@ export function FeedbackButton({
    */
   respondsToOpenRequests?: boolean;
   sourceMessageId?: string;
+  imageGenerationId?: string;
 }) {
   const { t, lang } = useLanguage();
   const { status } = useSession();
-  const isErrorReport = Boolean(rawErrorDetails);
+  const isErrorReport = Boolean(rawErrorDetails || imageGenerationId);
   const [open, setOpen] = useState(false);
   const [type, setType] = useState<"bug" | "feature" | "billing" | "other">("bug");
   const [message, setMessage] = useState("");
@@ -283,7 +285,7 @@ export function FeedbackButton({
   }, [t]);
 
   const openDialog = () => {
-    if (!traceId && typeof window !== "undefined") {
+    if (!imageGenerationId && !traceId && typeof window !== "undefined") {
       // Auto-filled once, and only into an empty field: a value the user typed
       // or corrected is never overwritten. The message's own trace always
       // wins; the legacy last-error localStorage key is a convenience
@@ -449,6 +451,7 @@ export function FeedbackButton({
         message.trim() || (isErrorReport ? errorReportDefaultMessage : "");
       const outcome = await submitFeedback({
         ...(sourceMessageId ? { messageId: sourceMessageId, answerSignal: "needs_improvement" as const } : {}),
+        ...(imageGenerationId ? { imageGenerationId } : {}),
         type: sourceMessageId ? "bug" : type,
         message: composeFeedbackMessage({
           description,

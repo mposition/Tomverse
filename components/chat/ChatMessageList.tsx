@@ -1676,7 +1676,7 @@ export function ChatMessageList({
                   {msg.role === "assistant" && msg.researchRunId && !msg.content ? null : msg.role === "assistant" && msg.imageTurn && msg.status !== "error" ? (
                     // An image turn's answer is the picture; its text is only
                     // the record kept for later turns and exports.
-                    <ChatImageTurnCard groupId={msg.imageTurn.groupId} modelIds={msg.imageTurn.modelIds} />
+                    <ChatImageTurnCard groupId={msg.imageTurn.groupId} modelIds={msg.imageTurn.modelIds} allowEdit={currentProduct === "chat"} />
                   ) : msg.role === "assistant" && !msg.content && msg.status !== "error" && !cardOnlyAnswer ? (
                     isActivelyGenerating ? (
                       <div className="flex items-center gap-2">

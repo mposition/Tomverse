@@ -66,6 +66,7 @@ import {
   googleNonImageBillableTokens,
   parseGoogleImageResponse,
   readGoogleImageInteraction,
+  readGoogleImageOutputMimeTypes,
 } from "@/lib/googleImageRequest";
 import {
   buildQwenImageRequest,
@@ -129,6 +130,8 @@ export class ImageProviderError extends Error {
       ImageGenerationFailurePhase,
       | "provider_moderation_rejected"
       | "provider_user_error"
+      | "provider_billing_unavailable"
+      | "provider_output_invalid"
       | "provider_rate_limited"
       | "provider_failed"
     >,
@@ -186,6 +189,7 @@ export const classifyImageProviderFailure = (
   status: number,
   body: unknown
 ): ImageProviderError["failurePhase"] => {
+  if (status === 402) return "provider_billing_unavailable";
   if (status === 429) return "provider_rate_limited";
   if (status >= 500) return "provider_failed";
   const error =
@@ -887,12 +891,25 @@ const generateWithGoogle = async (
     }
     const parsed = parseGoogleImageResponse(payload);
     if (!parsed) {
+      const interaction = readGoogleImageInteraction(payload);
+      const returnedMimeTypes = readGoogleImageOutputMimeTypes(payload);
+      const identifier = (value: string | null) =>
+        value && /^[a-z0-9_.-]{1,64}$/i.test(value) ? value : null;
       const refused = new ImageProviderError(
-        "provider_failed",
+        "provider_output_invalid",
         "Image provider returned no usable image payload.",
         response.status,
         providerRequestId,
-        requestParams
+        {
+          ...requestParams,
+          responseEvidence: {
+            httpStatus: response.status,
+            status: identifier(interaction?.status ?? null),
+            imageCount: interaction?.modelOutputImageCount ?? null,
+            stepTypes: [...new Set(interaction?.stepTypes.map(identifier))].slice(0, 8),
+            mimeTypes: returnedMimeTypes,
+          },
+        }
       );
       refused.nonImageBillableTokens = nonImageBillableTokens;
       refused.billedImageTokens = googleBilledImageTokens(payload);

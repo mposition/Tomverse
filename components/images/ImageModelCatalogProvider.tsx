@@ -19,7 +19,10 @@ import {
  * happen. Without a provider the code seed is served, which is also what the
  * server falls back to when the database cannot be read.
  */
+export type ImageEditQuoteSummary = Record<string, { credits: number; size: string }>;
+
 type ImageModelCatalogValue = {
+  editQuotes?: ImageEditQuoteSummary;
   models: readonly ImageModelProfile[];
   enabledModels: readonly ImageModelProfile[];
   getModel: (modelId: string) => ImageModelProfile | null;
@@ -31,9 +34,11 @@ type ImageModelCatalogValue = {
 };
 
 const buildValue = (
-  models: readonly ImageModelProfile[]
+  models: readonly ImageModelProfile[],
+  editQuotes?: ImageEditQuoteSummary,
 ): ImageModelCatalogValue => ({
   models,
+  editQuotes,
   enabledModels: models.filter((model) => model.disabledReason === null),
   getModel: (modelId) => findImageModel(models, modelId),
   getPrice: (modelId, quality, size) =>
@@ -46,15 +51,17 @@ const ImageModelCatalogContext = createContext<ImageModelCatalogValue>(
 
 export function ImageModelCatalogProvider({
   models,
+  editQuotes,
   children,
 }: {
   /** Undefined (image generation off, or no server copy) serves the code seed. */
   models?: readonly ImageModelProfile[];
+  editQuotes?: ImageEditQuoteSummary;
   children: ReactNode;
 }) {
   const value = useMemo(
-    () => buildValue(models ?? IMAGE_MODEL_REGISTRY),
-    [models]
+    () => buildValue(models ?? IMAGE_MODEL_REGISTRY, editQuotes),
+    [models, editQuotes]
   );
   return (
     <ImageModelCatalogContext.Provider value={value}>

@@ -1278,12 +1278,38 @@ export const imageEditCredits = (
   return credits > 0 && worst / credits <= IMAGE_COST_PER_CREDIT_CEILING_MICRO_USD ? credits : null;
 };
 
-/**
- * The policy floor on credits for one option: the smallest number of credits
- * that keeps the worst-case cost at or under the per-credit ceiling. This is
- * a mathematical minimum, not the sale price -- the sale price adds the
- * margin and drift allowance the policy requires to be approved separately.
- */
+export const imageQuoteOptions = (model: ImageModelProfile, edit: boolean) =>
+  model.disabledReason === null ? model.prices.flatMap((price) => {
+    const credits = edit ? imageEditCredits(model, price) : price.credits;
+    return credits !== null ? [{ ...price, credits }] : [];
+  }) : [];
+
+/** Prefer the requested size, then the same shape, then square. */
+export const imageQuoteSizeRank = (size: ImageSize, preferred: ImageSize) => {
+  if (size === preferred) return 0;
+  const shape = (value: ImageSize) => {
+    const [w, h] = value.split("x").map(Number);
+    return Math.sign(w - h);
+  };
+  return shape(size) === shape(preferred) ? 1 : shape(size) === 0 ? 2 : 3;
+};
+
+export const chooseImageQuote = (
+  model: ImageModelProfile, edit: boolean, preferred: ImageSize, quality: ImageQuality,
+) => imageQuoteOptions(model, edit).filter((option) => option.quality === quality)
+  .sort((a, b) => imageQuoteSizeRank(a.size, preferred) - imageQuoteSizeRank(b.size, preferred) || a.credits - b.credits)[0];
+
+export const chooseDefaultImageQuote = (
+  model: ImageModelProfile, edit: boolean, preferred: ImageSize, quality: ImageQuality = "medium",
+) => {
+  const priorities: ImageQuality[] = [...new Set<ImageQuality>([quality, "medium", "low", "high"])];
+  return imageQuoteOptions(model, edit).sort((a, b) =>
+    priorities.indexOf(a.quality) - priorities.indexOf(b.quality) ||
+    imageQuoteSizeRank(a.size, preferred) - imageQuoteSizeRank(b.size, preferred) ||
+    a.credits - b.credits)[0];
+};
+
+/** The mathematical policy floor. Sale prices are approved separately. */
 export const minimumCreditsForImageOption = (
   model: ImageModelProfile,
   price: ImageModelOptionPrice

@@ -33,8 +33,6 @@ import {
 import type { AiModel } from "@/lib/models";
 import { isImageGenerationEnabledCached } from "@/lib/appSettings";
 import { imageEditEnabled } from "@/lib/imageEditSource";
-import { IMAGE_QUALITY_BY_PRESET, type ImagePreset } from "@/lib/imageGenerationPricing";
-import { imageEditCredits } from "@/lib/imageModelRegistry";
 import { planAllowsFeature } from "@/lib/billingEntitlements";
 import type { BillingPlanConfig } from "@/lib/billingPlanDefaults";
 import { assertUserOperationalAccess } from "@/lib/chatSecurity";
@@ -176,27 +174,7 @@ async function prepareChatImageRequest(input: ChatImageRequestInput): Promise<Pr
             runtimeModels.filter((entry) => entry.enabled && !entry.catalogDeleted),
             configured
         );
-        candidates = chatImageModelCandidates(imageModels, typicalSeconds);
-        if (attachedPhoto) {
-            // Only models that can edit, at the square price an edit charges --
-            // the check the reservation makes, applied to the 1024x1024 option
-            // these candidates show. A non-square edit is checked again there.
-            candidates = candidates.flatMap((candidate) => {
-                const model = imageModels.find((entry) => entry.id === candidate.id);
-                const credits = Object.fromEntries(
-                    (Object.keys(candidate.credits) as ImagePreset[]).flatMap((preset) => {
-                        const price = model?.prices.find(
-                            (option) =>
-                                option.size === "1024x1024" &&
-                                option.quality === IMAGE_QUALITY_BY_PRESET[preset]
-                        );
-                        const editCredits = model && price ? imageEditCredits(model, price) : null;
-                        return editCredits === null ? [] : [[preset, editCredits]];
-                    })
-                );
-                return Object.keys(credits).length > 0 ? [{ ...candidate, credits }] : [];
-            });
-        }
+        candidates = chatImageModelCandidates(imageModels, typicalSeconds, attachedPhoto);
     } catch {
         return null;
     }

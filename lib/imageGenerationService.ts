@@ -1,3 +1,5 @@
+import type { StoredImageEditSource } from "@/lib/imageEditSource";
+import { imageFailurePhase, imageFailureRecovery } from "@/lib/imageGenerationStateCore";
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -240,12 +242,17 @@ export const settledEditInputCostMicroUsd = (
  * generation. The reservation is the record of what was sold, so the executor
  * and a retry read the edit from it rather than from anything else.
  */
-export const reservationEditSource = (snapshot: unknown): string | null => {
+export const storedImageEditSource = (snapshot: unknown): StoredImageEditSource | null => {
   if (!snapshot || typeof snapshot !== "object") return null;
-  const edit = (snapshot as { edit?: { attachmentId?: unknown } }).edit;
-  return edit && typeof edit.attachmentId === "string" && edit.attachmentId
-    ? edit.attachmentId
-    : null;
+  const edit = (snapshot as { edit?: { attachmentId?: unknown; sourceGenerationId?: unknown } }).edit;
+  if (typeof edit?.sourceGenerationId === "string" && edit.sourceGenerationId) return { sourceGenerationId: edit.sourceGenerationId };
+  if (typeof edit?.attachmentId === "string" && edit.attachmentId) return { attachmentId: edit.attachmentId };
+  return null;
+};
+
+export const reservationEditSource = (snapshot: unknown): string | null => {
+  const source = storedImageEditSource(snapshot);
+  return source && "attachmentId" in source ? source.attachmentId : null;
 };
 
 const reservationIdFor = (generationId: string) =>
@@ -277,6 +284,7 @@ export type ImageGenerationRequestInput = {
    * Omitted (older clients) skips the check.
    */
   expectedPricingVersions?: Record<string, string>;
+  expectedCredits?: number;
   /**
    * Server-only: the image answers a turn inside this chat conversation
    * (Tomverse Chat, lib/chatImageTurn.ts), so `conversationId` may name a
@@ -293,7 +301,7 @@ export type ImageGenerationRequestInput = {
    * Every model must support editing, and each target's price adds its
    * model's edit surcharge (lib/imageGenerationPricing.ts).
    */
-  editSource?: { attachmentId: string } | { bindAttachment: (tx: Prisma.TransactionClient, conversationId: string) => Promise<string> };
+  editSource?: StoredImageEditSource | { bindAttachment: (tx: Prisma.TransactionClient, conversationId: string) => Promise<string> };
   /**
    * Server-only: runs once inside the reservation transaction of a new request, with the conversation
    * it belongs to, and rolls back with it. Studio records a photo-less request here; a Review image
@@ -521,6 +529,10 @@ export const requestImageGeneration = async (
       undefined,
       { unsupportedModels: overCeiling.map((target) => target.modelId) }
     );
+  }
+  if (input.expectedCredits !== undefined &&
+      resolvedTargets.reduce((total, target) => total + target.credits, 0) !== input.expectedCredits) {
+    throw new ChatAccessError(409, "IMAGE_PRICE_CHANGED", "The image price has changed. Get a new quote.");
   }
   const stale = stalePricingVersions(
     input.expectedPricingVersions,
@@ -945,9 +957,9 @@ export const requestImageGeneration = async (
         });
       }
 
-      const editAttachmentId = edit && ("attachmentId" in edit
-        ? edit.attachmentId
-        : await edit.bindAttachment(tx, conversationId));
+      const editReference = edit && ("bindAttachment" in edit
+        ? { attachmentId: await edit.bindAttachment(tx, conversationId) }
+        : edit);
       await input.onReserved?.(tx, conversationId);
       const group = await tx.imageGenerationGroup.create({
         data: {
@@ -1048,10 +1060,10 @@ export const requestImageGeneration = async (
               measuredNonImageBound: imageMeasuredOutputLimitBound(target.model),
               // An edit: which photo, and the image-input budget its
               // surcharge bought. Read by the executor and by a retry.
-              ...(editAttachmentId && target.editPricing
+              ...(editReference && target.editPricing
                 ? {
                     edit: {
-                      attachmentId: editAttachmentId,
+                      ...editReference,
                       surchargeCredits: target.editPricing.surchargeCredits,
                       inputBudgetMicroUsd: target.editPricing.inputBudgetMicroUsd,
                       // Null for a photo billed per edit rather than per token.
@@ -1671,13 +1683,14 @@ export const processImageGeneration = async (
 
   // An edit sends the photo its reservation names. A photo that is gone or
   // unreadable fails before the provider is reached, so everything is returned.
-  const editAttachmentId = reservationEditSource(reservation?.pricingSnapshot);
+  const editReference = storedImageEditSource(reservation?.pricingSnapshot);
   let editImage: ImageEditInput | undefined;
-  if (editAttachmentId) {
+  if (editReference) {
     try {
       editImage = await loadImageEditInput({
         userId: generation.userId,
-        attachmentId: editAttachmentId,
+        conversationId: generation.conversationId,
+        ...editReference,
       });
     } catch (error) {
       await finalizeFailure({
@@ -2594,6 +2607,8 @@ export const retryImageGenerationTarget = async (
           quality: true,
           size: true,
           attemptNumber: true,
+          failurePhase: true,
+          internalErrorDetail: true,
           leaseId: true,
         },
       },
@@ -2664,6 +2679,10 @@ export const retryImageGenerationTarget = async (
     };
   }
 
+  if (!imageFailureRecovery(imageFailurePhase(current.failurePhase, current.internalErrorDetail), current.attemptNumber).retry) {
+    throw new ChatAccessError(409, "IMAGE_RETRY_NOT_ALLOWED", "This attempt cannot be retried with the same model.");
+  }
+
   // The retry button shows what the failed attempt reserved, so the retry is
   // bound to that attempt's price version: a price changed in between answers
   // IMAGE_PRICE_CHANGED instead of charging an amount the user was not shown.
@@ -2672,7 +2691,7 @@ export const retryImageGenerationTarget = async (
     select: { pricingVersion: true, pricingSnapshot: true },
   });
   // A failed edit is retried as the same edit, never as a fresh drawing.
-  const retryEditAttachmentId = reservationEditSource(failedReservation?.pricingSnapshot);
+  const retryEditSource = storedImageEditSource(failedReservation?.pricingSnapshot);
   const result = await requestImageGeneration(
     {
       userId: input.userId,
@@ -2685,7 +2704,7 @@ export const retryImageGenerationTarget = async (
       ...(failedReservation
         ? { expectedPricingVersions: { [target.modelId]: failedReservation.pricingVersion } }
         : {}),
-      ...(retryEditAttachmentId ? { editSource: { attachmentId: retryEditAttachmentId } } : {}),
+      ...(retryEditSource ? { editSource: retryEditSource } : {}),
       // A photo tool's target exists only because its feature admitted it; the
       // id retried is that stored target's, never one the caller sent.
       ...(isImagePhotoTool(target.modelId) ? { photoTools: [target.modelId] } : {}),

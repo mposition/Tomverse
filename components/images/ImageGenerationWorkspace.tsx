@@ -42,6 +42,9 @@ import {
   imageComposerModelLayout,
   type ImageModelProfile,
 } from "@/lib/imageModelRegistry";
+import { ImageFailureReport, ImageResultAction, imageFailureLabel } from "@/components/images/ImageResultActions";
+import { ChatImageTurnCard } from "@/components/chat/ChatImageTurnCard";
+import { imageFailureRecovery } from "@/lib/imageGenerationStateCore";
 import { useImageModelCatalog } from "@/components/images/ImageModelCatalogProvider";
 import { ImageFeedbackButtons, ImageSelectButton, useImageResultSelection } from "@/components/images/ImageSignalControls";
 import {
@@ -128,6 +131,7 @@ type GenerationView = {
   reservedCredits: number | null;
   refunded: boolean;
   publicErrorCode: string | null;
+  failurePhase?: string | null;
   createdAt: string;
   assets: GenerationAsset[];
   // v2 identity: which comparison slot and model this attempt belongs to.
@@ -289,7 +293,7 @@ export function ImageGenerationWorkspace({
   autoGeneratePreference = false,
   onAutoGeneratePreferenceChange,
 }: ImageGenerationWorkspaceProps) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
   const isMobileShell = useIsMobileShell();
   const {
     models: catalogModels,
@@ -359,6 +363,7 @@ export function ImageGenerationWorkspace({
     optionsConsistent: boolean;
   } | null>(null);
   const [retryingTargetIds, setRetryingTargetIds] = useState<string[]>([]);
+  const retryKeys = useRef(new Map<string, string>());
   const [isSubmitting, setIsSubmitting] = useState(false);
   const preparedPromptRef = useRef<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -921,11 +926,13 @@ export function ImageGenerationWorkspace({
     if (!targetId || retryingTargetIds.includes(targetId)) return;
     setRetryingTargetIds((current) => [...current, targetId]);
     setSubmitError(null);
+    const key = retryKeys.current.get(generation.generationId) ?? crypto.randomUUID();
+    retryKeys.current.set(generation.generationId, key);
     try {
       const response = await fetch(`/api/images/targets/${targetId}/retry`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ retryIdempotencyKey: crypto.randomUUID() }),
+        body: JSON.stringify({ retryIdempotencyKey: key }),
       });
       const payload = (await response.json().catch(() => null)) as {
         targets?: Array<{
@@ -1077,6 +1084,7 @@ export function ImageGenerationWorkspace({
 
   const renderResult = (generation: GenerationView) => {
     if (generation.status === "failed") {
+      const recovery = imageFailureRecovery(generation.failurePhase, generation.attemptNumber ?? 1);
       const moderation =
         generation.publicErrorCode === "IMAGE_MODERATION_BLOCKED";
       return (
@@ -1091,9 +1099,9 @@ export function ImageGenerationWorkspace({
             <p className="font-semibold">
               {moderation
                 ? t("chat.imageGenerationModerationBlocked")
-                : t("chat.imageGenerationFailed")}
+                : imageFailureLabel(generation.failurePhase, lang) ?? t("chat.imageGenerationFailed")}
             </p>
-            {generation.targetId && (
+            {generation.targetId && recovery.retry && (
               <button
                 type="button"
                 data-testid="image-generation-retry"
@@ -1119,6 +1127,9 @@ export function ImageGenerationWorkspace({
                 )}
               </button>
             )}
+            <ImageFailureReport generationId={generation.generationId} refunded={generation.refunded} />
+            {recovery.alternative && <ImageResultAction generationId={generation.generationId} edit={false}
+              renderResult={id => <ChatImageTurnCard groupId={id} />} />}
           </div>
         </div>
       );
