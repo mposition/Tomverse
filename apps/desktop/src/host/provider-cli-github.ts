@@ -97,7 +97,6 @@ function readCliGitBlock(message: string): { proposal: LocalGitInspection | impo
   const block = /^\x60{3}tomverse-git[ \t]*\r?\n([\s\S]+?)\r?\n\x60{3}$/.exec(text.slice(start));
   if (!block) return null;
   const prose = text.slice(0, start).trim();
-  if (block[1]!.length > 16_000) return { reason: "The tomverse-git block is longer than 16000 characters.", prose };
   let json: unknown;
   try { json = JSON.parse(block[1]!); } catch { return { reason: "The tomverse-git block is not valid JSON.", prose }; }
   const read = inspect.safeParse(json);

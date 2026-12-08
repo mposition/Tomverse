@@ -69,7 +69,7 @@ export const agentGitAction = z.discriminatedUnion("kind", [
   // of an existing pull request whose own branch is `base`), that branch is merged into the start, so the new task can update the
   // same pull request with a plain push. A merge that conflicts is left in progress in the new worktree for the new task to resolve.
   z.object({ kind: z.literal("worktree"), base: gitBranchName, merge: gitBranchName.optional(), remote: gitRemoteName.optional(),
-    commits: z.array(gitCommitId).max(50), prompt: z.string().trim().min(1).max(12_000) }).strict(),
+    commits: z.array(gitCommitId).max(50), prompt: z.string().trim().min(1) }).strict(),
 ]);
 export type AgentGitAction = z.infer<typeof agentGitAction>;
 

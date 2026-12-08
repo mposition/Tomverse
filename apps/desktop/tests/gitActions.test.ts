@@ -558,9 +558,9 @@ test("A task that keeps its existing pull request moves to a worktree on that pu
   const head = git(work, "rev-parse", "HEAD");
   const before = remoteRefs(bare);
   assert.equal(agentGitAction.safeParse({ kind: "worktree", base: "pr", merge: "main", commits: [task], prompt: "Update the pull request." }).success, true);
-  // A full brief fits (the first one a CLI wrote was refused at 4000 characters); the block's own limit is 16000.
-  assert.equal(agentGitAction.safeParse({ kind: "worktree", base: "pr", merge: "main", commits: [], prompt: "x".repeat(12_000) }).success, true);
-  assert.equal(agentGitAction.safeParse({ kind: "worktree", base: "pr", merge: "main", commits: [], prompt: "x".repeat(12_001) }).success, false);
+  // A brief of any length is a proposal (the first one a CLI wrote was refused at 4000 characters): the prompt goes to the CLI on stdin.
+  const long = { kind: "worktree", base: "pr", merge: "main", commits: [], prompt: "x".repeat(40_000) };
+  assert.deepEqual(readCliGitProposal("Moving on.\n\n\x60\x60\x60tomverse-git\n" + JSON.stringify(long) + "\n\x60\x60\x60"), long);
   const kept = await worktreeHead(ctx, { base: "pr", merge: "main", commits: [task] });
   assert.equal(kept.status, "ok");
   if (kept.status !== "ok") return;
