@@ -191,6 +191,23 @@ test("An agent's push without a pull request only updates a branch the remote al
   assert.deepEqual(await publishBranch(ctx, {}, "agent", ask, { update: true }), { status: "ok", remote: "origin", branch: "feature", sha: next });
   assert.equal(ask.views.length, 1);
   assert.match(remoteRefs(bare), new RegExp("refs/heads/feature " + next));
+  // Deleted after the card was answered and the branch read again: the lease rejects the push, and no branch is made again.
+  await featureCommit(work, ctx, "last.txt");
+  let removed = false;
+  const racing = { ...approvals(), stillAllowed: () => {
+    if (!removed) { removed = true; git(bare, "update-ref", "-d", "refs/heads/feature"); }
+    return true;
+  } };
+  assert.deepEqual(await publishBranch(ctx, {}, "agent", racing, { update: true }), { status: "error", code: "push-rejected" });
+  assert.equal(removed, true);
+  assert.doesNotMatch(remoteRefs(bare), /refs\/heads\/feature/);
+  // A remote branch at a commit this one does not contain is never overwritten: nothing is pushed, before any card.
+  const unrelated = git(work, "commit-tree", "HEAD^{tree}", "-m", "Someone else's history");
+  git(work, "push", "-q", "origin", unrelated + ":refs/heads/feature");
+  const never = approvals();
+  assert.deepEqual(await publishBranch(ctx, {}, "agent", never, { update: true }), { status: "error", code: "push-rejected" });
+  assert.equal(never.views.length, 0);
+  assert.match(remoteRefs(bare), new RegExp("refs/heads/feature " + unrelated));
 });
 
 test("Nothing is pushed without approval: a denied card, a card that throws and a card nobody answered all leave the remote unchanged", async () => {
@@ -626,7 +643,10 @@ test("A commit in a worktree with a merge in progress completes the merge once e
   const { work, ctx } = await repository({ remote: false });
   git(work, "switch", "-q", "-c", "pr");
   writeFileSync(join(work, "b.txt"), "pull request\n");
-  git(work, "commit", "-q", "-am", "Edit b on the pull request");
+  // A marker line the pull request's branch already holds, which this task removes: that is no conflict left behind.
+  writeFileSync(join(work, "e.txt"), "<<<<<<< kept by mistake\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "Edit b on the pull request");
   git(work, "switch", "-q", "main");
   writeFileSync(join(work, "b.txt"), "main\n");
   writeFileSync(join(work, "c.txt"), "c\n");
@@ -658,10 +678,11 @@ test("A commit in a worktree with a merge in progress completes the merge once e
   assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "user"), { status: "error", code: "staged-elsewhere" });
   assert.equal(git(work, "rev-parse", "HEAD"), pr);
   const cards = approvals();
-  const done = await commitChanges(ctx, { message: "Merge main into pr", paths: ["b.txt", "d.txt"] }, "agent", cards);
+  writeFileSync(join(work, "e.txt"), "clean\n");
+  const done = await commitChanges(ctx, { message: "Merge main into pr", paths: ["b.txt", "d.txt", "e.txt"] }, "agent", cards);
   assert.equal(done.status, "ok");
   // The card listed what the merge staged too, and the commit has both parents: the merge is complete.
-  assert.deepEqual(cards.views[0]?.commit?.files.map((file) => file.path).sort(), ["b.txt", "c.txt", "d.txt"]);
+  assert.deepEqual(cards.views[0]?.commit?.files.map((file) => file.path).sort(), ["b.txt", "c.txt", "d.txt", "e.txt"]);
   assert.equal(git(work, "rev-list", "--parents", "-n", "1", "HEAD"), [git(work, "rev-parse", "HEAD"), pr, main].join(" "));
   assert.equal(git(work, "show", "HEAD:c.txt"), "c");
   assert.equal(git(work, "show", "HEAD:d.txt"), "the task's own change");
@@ -802,6 +823,7 @@ test("The renderer can ask for neither a force push, a branch deletion nor its o
 
 test("The push is built from the approved commit and never from a forcing or deleting form", () => {
   const source = readFileSync(new URL("../src/host/git-actions.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /--force|--delete|--mirror|--prune|"-f"|"-d"|"-D"|\+refs|--tags|--all/);
+  // The one lease: an update's push lands only while the remote still holds the commit read before the card, which is in the pushed one.
+  assert.doesNotMatch(source, /--force(?!-with-lease=refs\/heads\/" \+ view\.remoteBranch \+ ":" \+ second\.lease)|--delete|--mirror|--prune|"-f"|"-d"|"-D"|\+refs|--tags|--all/);
   assert.match(source, /view\.head \+ ":refs\/heads\/" \+ view\.remoteBranch/);
 });

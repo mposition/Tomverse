@@ -315,7 +315,10 @@ async function stagedUnseenSafe(ctx: GitContext, index: string, selected: Readon
 
 const label = (file: GitFileStatus) => (file.index !== " " && file.index !== "?" ? file.index : file.worktree);
 
-/** Whether a change against HEAD (the working tree, or the index) adds or removes a line that opens or closes a conflict. */
+/**
+ * Whether a file that differs from HEAD (in the working tree, or in the index: what the commit records) holds a line that opens or
+ * closes a conflict, anywhere in its content: a marker on a line the merge left unchanged counts, one this change removed does not.
+ */
 async function holdsConflictMarkers(ctx: GitContext, scope: "HEAD" | "--cached", index: { index?: string } = {}): Promise<boolean | null> {
   const changed = await ctx.run(["diff", scope, "--name-only", "-z"], { timeoutMs: 60_000, ...index });
   if (changed.code !== 0) return null;
@@ -326,8 +329,15 @@ async function holdsConflictMarkers(ctx: GitContext, scope: "HEAD" | "--cached",
   const fields = attrs.code === 0 ? attrs.stdout.split("\0") : [];
   let size = 7;
   for (let at = 2; at < fields.length; at += 3) if (/^\d+$/.test(fields[at]!)) size = Math.min(size, Math.max(1, Number(fields[at])));
-  const found = await ctx.run(["diff", scope, "--name-only", "-z", "-G", "^(<{" + size + ",}|>{" + size + ",})( |$)"], { timeoutMs: 60_000, ...index });
-  return found.code === 0 ? found.stdout.split("\0").some(Boolean) : null;
+  const pattern = "^(<{" + size + ",}|>{" + size + ",})( |$)";
+  // In groups, so the command line stays short however many files the merge brought in. Exit 1: no match.
+  for (let at = 0; at < paths.length; at += 100) {
+    const found = await ctx.run(["grep", ...(scope === "--cached" ? ["--cached"] : []), "-I", "-l", "-E", pattern, "--", ...paths.slice(at, at + 100)],
+      { timeoutMs: 60_000, ...index });
+    if (found.code === 0) return true;
+    if (found.code !== 1) return null;
+  }
+  return false;
 }
 
 async function commitPlan(ctx: GitContext, input: { message: string; paths: string[] }, origin: "user" | "agent") {
@@ -416,7 +426,9 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
   return sha ? { status: "ok", sha } : fail("commit-failed");
 }
 
-type PublishPlan = { view: NonNullable<GitApprovalView["publish"]>; digest: string; draft?: PullRequestDraft; repo?: string };
+type PublishPlan = { view: NonNullable<GitApprovalView["publish"]>; digest: string; draft?: PullRequestDraft; repo?: string;
+  /** An update's remote branch as read before the card: the push lands only while the remote still holds exactly this commit. */
+  lease?: string };
 
 const protectedBranches = new Set(["main", "master"]);
 
@@ -435,11 +447,17 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: s
   const defaultBranch = await defaultBranchOf(ctx, chosen.name);
   // Never straight to the default branch: it goes through a branch and a pull request.
   if (protectedBranches.has(remoteBranch) || remoteBranch === defaultBranch) return fail("default-branch");
+  let lease: string | undefined;
   if (update) {
     // An update reaches only a branch the remote has now, read from the one push address; a new branch goes with its draft pull request.
     const listed = await ctx.run(["ls-remote", "--heads", chosen.url, "refs/heads/" + remoteBranch], { timeoutMs: 60_000 });
     if (listed.code !== 0) return fail("unavailable");
-    if (!listed.stdout.split("\n").some((line) => line.endsWith("\trefs/heads/" + remoteBranch))) return fail("new-branch-needs-pr");
+    const found = listed.stdout.split("\n").find((line) => line.endsWith("\trefs/heads/" + remoteBranch));
+    if (!found) return fail("new-branch-needs-pr");
+    lease = found.split("\t")[0]!;
+    if (!objectId.test(lease)) return fail("unavailable");
+    // A fast-forward of what the remote holds now: that commit must be in the branch pushed (it started from the pull request's branch).
+    if ((await ctx.run(["merge-base", "--is-ancestor", lease, head])).code !== 0) return fail("push-rejected");
   }
   const log = await ctx.run(["log", head, "--not", "--remotes=" + chosen.name, "--format=%H%x1f%an%x1f%s", "-n", String(MAX_COMMITS + 1)], { timeoutMs: 30_000 });
   if (log.code !== 0) return fail("unavailable");
@@ -482,7 +500,7 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: s
     moreCommits: Math.max(0, Number(total) - commits.length), uncommitted: files?.length ?? 0, ...(pullRequest ? { pullRequest } : {}),
   };
   // The raw address binds the digest, so a changed remote is caught even when its masked display is the same.
-  return { view, digest: digestOf({ repository: ctx.top, view, rawRemote: chosen.url }), ...(input.pullRequest ? { draft: input.pullRequest } : {}), ...(repo ? { repo } : {}) };
+  return { view, digest: digestOf({ repository: ctx.top, view, rawRemote: chosen.url, ...(lease ? { lease } : {}) }), ...(lease ? { lease } : {}), ...(input.pullRequest ? { draft: input.pullRequest } : {}), ...(repo ? { repo } : {}) };
 }
 
 /**
@@ -544,7 +562,10 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
   if (!approvals.ledger.redeem(ticket, second.digest)) return fail("changed");
   const { view } = second;
-  const pushed = await ctx.run(["push", "--porcelain", "--no-verify", "--no-recurse-submodules", view.remote.name, view.head + ":refs/heads/" + view.remoteBranch],
+  // An update carries a lease on the commit read before the card: a branch deleted or moved meanwhile rejects the push instead of being
+  // made again, and since that commit is in the one pushed, what lands is a fast-forward, never an overwrite.
+  const lease = second.lease ? ["--force-with-lease=refs/heads/" + view.remoteBranch + ":" + second.lease] : [];
+  const pushed = await ctx.run(["push", "--porcelain", "--no-verify", "--no-recurse-submodules", ...lease, view.remote.name, view.head + ":refs/heads/" + view.remoteBranch],
     { timeoutMs: 180_000 });
   if (pushed.code !== 0) return fail(rejected.test(pushed.stderr + pushed.stdout) ? "push-rejected" : "push-failed");
   // Track the remote branch when Git has it; the push itself already succeeded.

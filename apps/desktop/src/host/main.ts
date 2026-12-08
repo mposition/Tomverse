@@ -672,7 +672,7 @@ async function openTaskWorktree(lane: { key: string; isolated: boolean; project:
       prompt += "\n\n(Desktop) Merging " + reply.merged.branch + " into this pull request's branch is in progress with conflicts in: " +
         conflicts.join(", ") + ". Resolve every conflict first, keeping both sides' intent, then run the checks and commit with a tomverse-git " +
         "commit that lists the resolved files and your own changes: that commit completes the merge. Then update the pull request with a tomverse-git " +
-        JSON.stringify({ kind: "publish", remote: "origin", remoteBranch: reply.base, update: true }) + " (no pullRequest).";
+        JSON.stringify({ kind: "publish", ...(action.data.remote ? { remote: action.data.remote } : {}), remoteBranch: reply.base, update: true }) + " (no pullRequest).";
       reply = { ...reply, conflicts };
     }
     worktreeContinuations.set(lane.key, { source: lane.project, worktree, prompt });
