@@ -181,6 +181,22 @@ export async function previewAmuxPortfolioScore(session: Session,
   { isolationLevel: "RepeatableRead", maxWait: 2_000, timeout: 8_000 });
 }
 
+/** Whether one Task's score can be written now inside the caller's
+ * transaction: the Task is registered and every subject on its path has a
+ * current assessment. Reads only, through the same checks the writer runs, so
+ * a false answer leaves the transaction usable. Any other refusal is thrown. */
+export async function amuxPortfolioScoreReadyInTx(tx: Prisma.TransactionClient,
+  input: { actorUserId: string; taskId: string; digestKey: AmuxDigestKey }): Promise<boolean> {
+  try {
+    await buildScorePlan(tx, input.actorUserId, { id: randomUUID(),
+      requestId: randomUUID(), taskId: input.taskId }, input.digestKey);
+    return true;
+  } catch (error) {
+    if (error instanceof AmuxPortfolioError && error.code === "not_ready") return false;
+    throw error;
+  }
+}
+
 /** One score inside the caller's transaction. The single route passes the
  * digest its preview showed; the plan approval passes null. */
 export async function writeAmuxPortfolioScoreInTx(tx: Prisma.TransactionClient,

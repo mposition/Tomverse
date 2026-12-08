@@ -314,6 +314,7 @@ export function AmuxIdeaPlanApprovalPanel({ ideaId, onChanged }: { ideaId: strin
   // The dialog already carries the notice while it shows an unknown outcome.
   if (listed.length === 0) return <>{resultTone === "unknown" ? null : readBackNotice}{dialog}</>;
   const scored = new Set(preview?.scoreTaskUnitIds ?? []);
+  const assessed = new Set((preview?.assessments ?? []).map((entry) => entry.unitId));
   const deferred = new Set(round?.deferred ?? []);
 
   const setMetric = (unitId: string, base: Record<string, number>, key: string, value: number) => {
@@ -349,7 +350,8 @@ export function AmuxIdeaPlanApprovalPanel({ ideaId, onChanged }: { ideaId: strin
             </label>)}
           </fieldset> : null}
           {unit.kind === "task" && !later ? <p className="mt-1 text-xs">
-            {scored.has(unit.unitId) ? m.planApprovalScored : m.planApprovalNotScored}
+            {scored.has(unit.unitId) ? m.planApprovalScored : assessed.has(unit.unitId) ?
+              m.planApprovalScoredIfParentsAssessed : m.planApprovalNotScored}
           </p> : null}
           {amuxV4PlanShowsPublicPrConsent(unit) && !later ? <label className="mt-2 flex items-center gap-2">
             <input type="checkbox" checked={!consentOff.has(unit.unitId)} disabled={state !== "idle"}

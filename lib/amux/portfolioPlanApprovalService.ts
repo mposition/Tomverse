@@ -10,7 +10,8 @@ import { loadCurrentAmuxContentKeys } from "./ideaKeyConfig.ts";
 import { AmuxPortfolioError, amuxPortfolioOwnerId,
   writeAmuxPortfolioAssessmentInTx } from
   "./portfolioAssessmentService.ts";
-import { writeAmuxPortfolioScoreInTx } from "./portfolioScoreService.ts";
+import { amuxPortfolioScoreReadyInTx, writeAmuxPortfolioScoreInTx } from
+  "./portfolioScoreService.ts";
 import { amuxV4ScorePlanRowRequestId, isAmuxV4PlanRequestId } from "./portfolioPlanCore.ts";
 import type { AmuxPortfolioAssessmentPayload } from "./portfolioScoreSchemas.ts";
 
@@ -43,10 +44,16 @@ export type AmuxV4ScorePlanAssessment = {
  * deterministically from the latest assessments. A refusal of any one rolls
  * the whole plan back. The values written are the ones in this request, so
  * there is no separate preview digest to echo.
+ *
+ * `scoreIfReadyTaskIds` (owner decision 2026-12-08): Tasks the plan screen
+ * could not list because a subject on their path was approved earlier. Each
+ * is scored in the same transaction when every subject on its path already
+ * has a current assessment, and is left for the score screen otherwise; it
+ * never refuses the plan.
  */
 export async function approveAmuxV4ScorePlan(session: Session, request: Request, input: {
   planRequestId: string; assessments: readonly AmuxV4ScorePlanAssessment[];
-  taskIds: readonly string[];
+  taskIds: readonly string[]; scoreIfReadyTaskIds?: readonly string[];
 }) {
   const prepared = await prepareAmuxV4ScorePlan(session, request, input);
   let callbackReturned = false;
@@ -69,19 +76,21 @@ export type AmuxV4ScorePlanPrepared = Awaited<ReturnType<typeof prepareAmuxV4Sco
  * allowEmpty, a plan with nothing to score yields an empty part. */
 export async function prepareAmuxV4ScorePlan(session: Session, request: Request, input: {
   planRequestId: string; assessments: readonly AmuxV4ScorePlanAssessment[];
-  taskIds: readonly string[];
+  taskIds: readonly string[]; scoreIfReadyTaskIds?: readonly string[];
 }, options: { allowEmpty?: boolean } = {}) {
   amuxPortfolioOwnerId(session);
   await assertRecentAdminAuthentication(session);
   const empty = input.assessments.length + input.taskIds.length === 0;
   const subjects = input.assessments.map((entry) => entry.subject.id);
+  const ifReady = input.scoreIfReadyTaskIds ?? [];
+  const allTasks = [...input.taskIds, ...ifReady];
   if ((empty && !options.allowEmpty) ||
       input.assessments.length > AMUX_V4_SCORE_PLAN_MAX_ASSESSMENTS ||
-      input.taskIds.length > AMUX_V4_SCORE_PLAN_MAX_TASKS ||
+      allTasks.length > AMUX_V4_SCORE_PLAN_MAX_TASKS ||
       new Set(subjects).size !== subjects.length ||
-      new Set(input.taskIds).size !== input.taskIds.length ||
+      new Set(allTasks).size !== allTasks.length ||
       !isAmuxV4PlanRequestId(input.planRequestId) ||
-      [...subjects, ...input.taskIds].some((id) => !ID.test(id))) {
+      [...subjects, ...allTasks].some((id) => !ID.test(id))) {
     throw new AmuxPortfolioError("invalid_input");
   }
   // "initial" for a subject never assessed, an owner override otherwise; the
@@ -94,13 +103,14 @@ export async function prepareAmuxV4ScorePlan(session: Session, request: Request,
   const digestKey = loadCurrentAmuxContentKeys(process.env);
   // A second in the past, so the writer's "not in the future" check holds on either clock.
   const evidenceAsOf = new Date(Date.now() - 1_000).toISOString();
-  return { session, request, input, assessed, digestKey, evidenceAsOf };
+  return { session, request, input, assessed, digestKey, evidenceAsOf,
+    actorUserId: amuxPortfolioOwnerId(session) };
 }
 
 /** The score part inside the caller's transaction: assessments, then scores. */
 export async function runAmuxV4ScorePlanInTx(tx: Prisma.TransactionClient,
   prepared: AmuxV4ScorePlanPrepared) {
-  const { session, request, input, assessed, digestKey, evidenceAsOf } = prepared;
+  const { session, request, input, assessed, digestKey, evidenceAsOf, actorUserId } = prepared;
   const assessments = [];
   for (const entry of input.assessments) {
     const written = await writeAmuxPortfolioAssessmentInTx(tx, {
@@ -117,7 +127,11 @@ export async function runAmuxV4ScorePlanInTx(tx: Prisma.TransactionClient,
       assessmentVersion: written.assessmentVersion });
   }
   const scores = [];
-  for (const taskId of input.taskIds) {
+  const ready = [];
+  for (const taskId of input.scoreIfReadyTaskIds ?? []) {
+    if (await amuxPortfolioScoreReadyInTx(tx, { actorUserId, taskId, digestKey })) ready.push(taskId);
+  }
+  for (const taskId of [...input.taskIds, ...ready]) {
     const written = await writeAmuxPortfolioScoreInTx(tx, {
       session, request, digestKey, confirmationDigest: null,
       payload: { id: randomUUID(),

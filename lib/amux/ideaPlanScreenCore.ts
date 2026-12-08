@@ -89,8 +89,10 @@ export function amuxV4PlanRound(units: readonly AmuxV4PlanScreenUnit[]) {
  * model's signal) is assessed once, bound to its proposal's body digest. A
  * Task is scored only when every subject on its path -- Feature, Epic,
  * Initiative and its Story if any -- is a unit of this plan with metrics; a
- * path through an earlier approval is left for the single score screen,
- * because this screen cannot see whether that subject is assessed.
+ * path through an earlier approval is not listed, because this screen cannot
+ * see whether that subject is assessed; the server scores such an assessed
+ * Task when its whole path is assessed (owner decision 2026-12-08), and the
+ * single score screen covers the rest.
  */
 /** The plan screen shows a public PR consent box for a Task whose run leaves
  * a patch: implement, and test (owner decision 2026-10-30). */

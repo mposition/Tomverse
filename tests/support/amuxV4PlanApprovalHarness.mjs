@@ -111,6 +111,15 @@ const scoreInput = calls.find(([k]) => k === "prepareScores")[1];
 assert.deepEqual(scoreInput.assessments.map((a) => a.subject), [
   { kind: "initiative", id: "node-i" }, { kind: "task", id: "card-t" }, { kind: "epic", id: "node-existing-epic" }]);
 assert.deepEqual(scoreInput.taskIds, ["card-t"]);
+assert.deepEqual(scoreInput.scoreIfReadyTaskIds, []);
+// Owner decision 2026-12-08: an assessed Task the screen did not list (its
+// path runs through an earlier approval) is passed to be scored if ready.
+reset();
+await approveAmuxV4Plan(session, request, input({ scoreTaskUnitIds: [] }));
+const unlisted = calls.find(([k]) => k === "prepareScores")[1];
+assert.deepEqual(unlisted.taskIds, []);
+assert.deepEqual(unlisted.scoreIfReadyTaskIds, ["card-t"]);
+reset();
 assert.equal(scoreInput.planRequestId, "11111111-2222-4333-8444-555555555555");
 
 // A refusal in any part surfaces as itself; after the callback, an unknown outcome.
