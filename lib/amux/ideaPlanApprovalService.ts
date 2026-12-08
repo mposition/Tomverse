@@ -93,6 +93,14 @@ export async function approveAmuxV4Plan(session: Session, request: Request, inpu
       evidenceRefs: entry.evidenceRefs, modelProposalDigest: entry.modelProposalDigest,
     })),
     taskIds: input.scoreTaskUnitIds.map((unitId) => subjectOfUnit.get(unitId)!.id),
+    // A Task assessed here whose path runs through an earlier approval: the
+    // screen cannot see that subject's assessment, so it is scored when the
+    // whole path turns out to be assessed (owner decision 2026-12-08).
+    scoreIfReadyTaskIds: input.assessments.flatMap((entry) => {
+      const subject = entry.unitId ? subjectOfUnit.get(entry.unitId) : undefined;
+      return subject?.kind === "task" && !input.scoreTaskUnitIds.includes(entry.unitId!) ?
+        [subject.id] : [];
+    }),
   }, { allowEmpty: true });
 
   let callbackReturned = false;
