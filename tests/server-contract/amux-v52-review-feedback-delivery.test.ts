@@ -28,6 +28,7 @@ const JOB = "r-20261115-072108-90c5fc";
 
 type History = Array<Record<string, unknown>>;
 let history: History = [];
+let escalations: Array<Record<string, unknown>> = [];
 let sealedBodies = new Map<string, Buffer | Error>();
 let audits: Array<Record<string, unknown>> = [];
 
@@ -77,6 +78,7 @@ const tx = {
   },
   amuxV22TaskQuestion: { findFirst: async () => null },
   amuxV52ReviewRecord: { findMany: async () => history },
+  amuxHumanEscalation: { findMany: async () => escalations },
   amuxV22WorkerAssignment: { findUnique: async () => ({
     id: assignmentId, authorizationAuditLogId: "assignment-audit", workItemId: taskId,
     taskRevision: 6, workerName: worker, workerInstanceId: instanceId, workerGeneration: 1,
@@ -173,7 +175,7 @@ async function reviewFile(prompt: string) {
     .find((file: { name: string; text: string }) => file.name === AMUX_V22_CONTEXT_FILES.reviewFindings)?.text ?? null;
 }
 
-const reset = () => { history = []; sealedBodies = new Map(); };
+const reset = () => { history = []; sealedBodies = new Map(); escalations = []; };
 
 const seedTwoRejections = async () => {
   history = [reviewRow(2), reviewRow(1)];
@@ -208,6 +210,27 @@ test("a retried run's checkout gets every earlier rejection's findings, whole, a
   const receipt = audits.find((audit) => audit.action === "amux.delivery.receipt_issued");
   assert.equal((receipt?.metadata as Record<string, unknown>).review_feedback_digest,
     createHash("sha256").update(file, "utf8").digest("hex"), "the receipt names the file the worker read");
+});
+
+// Owner decision 2026-12-08: AEOBASE-006 was sent back twice and its next
+// runs never learned why; the reason the Task was settled with reaches them.
+test("a retried run reads why the owner or the Decision Maker sent it back, after the review findings", async () => {
+  reset();
+  await seedTwoRejections();
+  escalations = [{ taskId, resolution: "Decision Maker settlement (dm): retry. Reason: write the file before the redirect",
+    resolutionOutcome: "retry", resolvedAt: new Date("2026-11-15T11:00:00.000Z") }];
+  const got = await pull();
+  const file = await reviewFile(got.prompt);
+  assert.ok(file);
+  assert.ok(file.indexOf("Attempt 1") < file.indexOf("What the owner or the Decision Maker wrote"));
+  assert.ok(file.includes("A retry's reason says what this run must change"));
+  assert.ok(file.includes("- 2026-11-15 11:00Z [retry] Decision Maker settlement (dm): retry. Reason: write the file before the redirect"));
+  reset();
+  escalations = [{ taskId, resolution: "Owner: use the shipped template", resolutionOutcome: "retry", resolvedAt: null }];
+  const alone = await reviewFile((await pull()).prompt);
+  assert.equal(alone, "What the owner or the Decision Maker wrote when settling this Task's earlier runs, oldest first. " +
+    "A retry's reason says what this run must change: address each one and say how in your final report.\n" +
+    "- [retry] Owner: use the shipped template\n", "a Task with no rejection still gets the reason");
 });
 
 test("a first review has no earlier findings in its scope", async () => {

@@ -5,7 +5,8 @@ import type { Prisma } from "@prisma/client";
 import { amuxV22ConclusionSha256, amuxV22HandoffNotesFor, amuxV22PriorLabel,
   parseAmuxV22Conclusion, type AmuxV22PriorConclusionEntry } from
   "@/lib/amux/v22ConclusionCore";
-import { openAmuxV22TaskResultRow } from "@/lib/amux/v22TaskResultStore";
+import { openAmuxV22TaskPatchRow, openAmuxV22TaskResultRow } from
+  "@/lib/amux/v22TaskResultStore";
 import { amuxV22TaskWritesPatch } from "@/lib/amux/v22WorkerClaimCore";
 
 /**
@@ -18,10 +19,18 @@ import { amuxV22TaskWritesPatch } from "@/lib/amux/v22WorkerClaimCore";
  * verify, design, review) whose newest result has no conclusion line goes as
  * that result's text instead, so a report finished without the line still
  * reaches the Task that waits on it (AMUX-AUTOFILE-006, 2026-11-08).
+ *
+ * Owner decision 2026-12-08 (AEOBASE-006): a patch-writing prerequisite is
+ * carried too, with its newest run's report and patch whole, so the dependent
+ * reads what was actually shipped rather than only what its brief, written
+ * before, said would be; and every prerequisite carries what the owner or the
+ * Decision Maker wrote when settling its review.
  */
 
 /** Prisma calls `readAmuxV22PriorConclusionRows` makes, for its caller's boundary. */
-export const AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS = 3;
+export const AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS = 5;
+/** Prisma calls `readAmuxV22OwnerNotes` makes. */
+export const AMUX_V22_OWNER_NOTES_PRISMA_CALLS = 1;
 // Every finished prerequisite is carried (v22LocalCliFlowCore.ts).
 // No body: it is read in slices when the row is opened (sealedByteaRead.ts).
 const SEALED = { ideaId: true, keyId: true, keyVersion: true,
@@ -35,6 +44,30 @@ const localRefOf = (item: { amuxV4RegisteredDecisions?:
   Array<{ draftUnit: { localRef: string | null } | null }> }) =>
   item.amuxV4RegisteredDecisions?.[0]?.draftUnit?.localRef ?? null;
 
+/**
+ * What the owner or the Decision Maker wrote when settling each Task's
+ * escalations (a review, a stop), oldest first, by Task id: the resolution
+ * text, after the decision it recorded. A retry's reason reaches the next run
+ * this way, and a prerequisite's notes reach the Tasks after it.
+ */
+export async function readAmuxV22OwnerNotes(tx: Prisma.TransactionClient,
+  taskIds: readonly string[]): Promise<Map<string, string[]>> {
+  const notes = new Map<string, string[]>();
+  if (taskIds.length === 0) return notes;
+  const rows = await tx.amuxHumanEscalation.findMany({
+    where: { taskId: { in: [...taskIds] }, status: "resolved", resolution: { not: null } },
+    orderBy: [{ resolvedAt: "asc" }, { id: "asc" }],
+    select: { taskId: true, resolution: true, resolutionOutcome: true, resolvedAt: true } });
+  for (const row of rows) {
+    const text = row.resolution?.trim();
+    if (!text) continue;
+    const when = row.resolvedAt ? `${row.resolvedAt.toISOString().slice(0, 16).replace("T", " ")}Z ` : "";
+    const outcome = row.resolutionOutcome ? `[${row.resolutionOutcome}] ` : "";
+    notes.set(row.taskId, [...(notes.get(row.taskId) ?? []), `${when}${outcome}${text}`]);
+  }
+  return notes;
+}
+
 export async function readAmuxV22PriorConclusionRows(tx: Prisma.TransactionClient,
   taskId: string) {
   const found = await tx.amuxWorkItem.findUnique({ where: { id: taskId },
@@ -45,7 +78,8 @@ export async function readAmuxV22PriorConclusionRows(tx: Prisma.TransactionClien
   const links = await tx.amuxWorkDependency.findMany({ where: { taskId },
     orderBy: { dependencyId: "asc" },
     select: { dependency: { select: { id: true, displayKey: true, status: true,
-      sourceSystem: true, v4TerminalAt: true, taskRole: true, ...LOCAL_REF } } } });
+      sourceSystem: true, v4TerminalAt: true, taskRole: true, reviewPrNumber: true,
+      ...LOCAL_REF } } } });
   const done = links.map((link) => link.dependency).filter((item) =>
     item.status === "done" && item.v4TerminalAt !== null &&
     item.sourceSystem === "admin-idea-v4");
@@ -58,17 +92,23 @@ export async function readAmuxV22PriorConclusionRows(tx: Prisma.TransactionClien
     select: { ...SEALED, attemptId: true, taskId: true, sourceSha256: true,
       conclusionSha256: true },
   });
-  type PriorRow = { label: string; row: (typeof results)[number];
-    source: "conclusion" | "result" };
-  const rows = done.flatMap((item): PriorRow[] => {
+  const newest = done.flatMap((item) => {
     const row = results.find((result) => result.taskId === item.id);
-    if (!row) return [];
-    const label = amuxV22PriorLabel(item, localRefOf(item));
-    if (row.conclusionSha256) return [{ label, row, source: "conclusion" as const }];
-    // A patch-writing Task's result describes a pull request, not a report.
-    return amuxV22TaskWritesPatch(item.taskRole) ? [] :
-      [{ label, row, source: "result" as const }];
+    return row ? [{ item, row }] : [];
   });
+  // The patch of each patch-writing prerequisite's newest run: what it shipped.
+  const writers = newest.filter(({ item }) => amuxV22TaskWritesPatch(item.taskRole));
+  const patches = writers.length === 0 ? [] : await tx.amuxV22TaskPatch.findMany({
+    where: { attemptId: { in: writers.map(({ row }) => row.attemptId) } },
+    select: { ...SEALED, attemptId: true, taskId: true, patchSha256: true } });
+  const notes = await readAmuxV22OwnerNotes(tx, newest.map(({ item }) => item.id));
+  const rows = newest.map(({ item, row }) => ({
+    label: amuxV22PriorLabel(item, localRefOf(item)), row,
+    source: row.conclusionSha256 ? "conclusion" as const : "result" as const,
+    patch: patches.find((patch) => patch.attemptId === row.attemptId &&
+      patch.taskId === item.id) ?? null,
+    pullNumber: amuxV22TaskWritesPatch(item.taskRole) ? item.reviewPrNumber ?? null : null,
+    ownerNotes: notes.get(item.id) ?? [] }));
   return rows.length > 0 ? { taskId, self, rows } : null;
 }
 
@@ -79,14 +119,21 @@ export async function openAmuxV22PriorConclusions(
   rows: NonNullable<Awaited<ReturnType<typeof readAmuxV22PriorConclusionRows>>>):
   Promise<AmuxV22PriorConclusionEntry[]> {
   const entries: AmuxV22PriorConclusionEntry[] = [];
-  for (const { label, row, source } of rows.rows) {
+  for (const { label, row, source, patch: patchRow, pullNumber, ownerNotes } of rows.rows) {
     let text: string | null = null;
     try { text = await openAmuxV22TaskResultRow(row.attemptId, row); }
     catch { continue; }
     if (!text) continue;
+    // A patch that cannot be opened leaves the change out; the report still goes.
+    let patch: string | null = null;
+    if (patchRow) {
+      try { patch = await openAmuxV22TaskPatchRow(row.attemptId, patchRow); }
+      catch { patch = null; }
+    }
+    const shipped = { patch, pullNumber, ownerNotes };
     if (source === "result") {
       const body = text.trim();
-      if (body.length > 0) entries.push({ label, findings: body, note: null, source });
+      if (body.length > 0) entries.push({ label, findings: body, note: null, source, ...shipped });
       continue;
     }
     const conclusion = parseAmuxV22Conclusion(text);
@@ -95,7 +142,7 @@ export async function openAmuxV22PriorConclusions(
     // The report goes too: a conclusion sums the work up, and what the
     // dependent must act on (a list, a table) may be only in the report.
     entries.push({ label, findings: conclusion.findings,
-      note: amuxV22HandoffNotesFor(conclusion, rows.self), report: text });
+      note: amuxV22HandoffNotesFor(conclusion, rows.self), report: text, ...shipped });
   }
   return entries;
 }

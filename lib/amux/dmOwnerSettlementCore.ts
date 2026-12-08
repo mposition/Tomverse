@@ -34,7 +34,10 @@ export type AmuxDmOwnerSettlementDecision = "retry" | "complete" | "close" | "re
 
 /** What an answer decided: remake carries the new idea's text. */
 export type AmuxDmOwnerSettlementAnswer =
-  | { decision: Exclude<AmuxDmOwnerSettlementDecision, "remake"> }
+  /** `reason`: why, as the Decision Maker's rationale or a person's text after
+   * the word gave it; recorded on the card and read by the Task's next run and
+   * the Tasks after it (owner decision 2026-12-08). */
+  | { decision: Exclude<AmuxDmOwnerSettlementDecision, "remake">; reason?: string }
   | { decision: "remake"; ideaText: string };
 
 /** What a settlement is judged on, read with it (dmOwnerSettlementService.ts). */
@@ -283,7 +286,7 @@ export function amuxDmOwnerSettlementCard(input: {
       worker: AMUX_DM_OWNER_SETTLEMENT_DM_WORKER,
       provider: AMUX_DM_OWNER_SETTLEMENT_DM_PROVIDER,
       title: `Owner queue: ${input.taskLabel}`,
-      question: [...head, ...rejected, ...siblings, REMAKE_LINE,
+      question: [...head, ...rejected, ...siblings, REMAKE_LINE, REASON_LINE,
         "Should the Task run again, be marked done because its work is in, or be closed?"].join("\n"),
       context,
       unblocks: "A retry runs the Task again; done lets the Tasks after it start; a close takes the card off the board; a remake files one new idea in place of the cards it closes.",
@@ -306,6 +309,7 @@ export function amuxDmOwnerSettlementCard(input: {
     question: [...head, ...rejected, ...siblings,
       `Pull request #${input.pull!.number}, files (${files.length}):`,
       ...files.map((file) => `- ${file.path} (+${file.added} -${file.removed})`),
+      REASON_LINE,
       "Should the pull request be approved, the Task run again, the Task marked done because its work is already in, or the card closed?"].join("\n"),
     context,
     context_paths: patchContextPaths(patch),
@@ -318,6 +322,11 @@ export function amuxDmOwnerSettlementCard(input: {
     ],
   };
 }
+
+/** Owner decision 2026-12-08: AEOBASE-006 was sent back twice with no reason
+ * its next runs could read, and repeated the same change. */
+const REASON_LINE = "Your rationale is recorded on the card with your choice and is read by the Task's next run and by the Tasks after it. " +
+  "For a retry, name in it exactly what the next run must change, with the values or files involved; a retry without that repeats the same run.";
 
 const ANSWER_WORDS: Readonly<Record<string, Exclude<AmuxDmOwnerSettlementDecision, "remake">>> =
   Object.freeze({
@@ -342,6 +351,8 @@ export function amuxDmOwnerSettlementAnswerOf(input: {
   optionId: string | null;
   dmAnswer?: string;
   operatorAnswer?: string;
+  /** The Decision Maker's rationale for its proposal. */
+  dmRationale?: string;
 }): AmuxDmOwnerSettlementAnswer | null {
   const text = input.judgmentKind === "edit_confirm" ? input.operatorAnswer :
     input.outputKind === "select" ? input.optionId : input.dmAnswer;
@@ -357,5 +368,11 @@ export function amuxDmOwnerSettlementAnswerOf(input: {
   const lead = input.judgmentKind === "edit_confirm" ? LEADING_WORD.exec(text)?.[1]?.toLowerCase() : undefined;
   const decision = Object.hasOwn(ANSWER_WORDS, word) ? ANSWER_WORDS[word]! :
     lead !== undefined && Object.hasOwn(ANSWER_WORDS, lead) ? ANSWER_WORDS[lead]! : null;
-  return decision && allowed.includes(decision) ? { decision } : null;
+  if (!decision || !allowed.includes(decision)) return null;
+  // A person who edited the answer gives their own reason after the word; the
+  // Decision Maker's rationale argued for its proposal, which they changed.
+  const edited = input.judgmentKind === "edit_confirm" && !Object.hasOwn(ANSWER_WORDS, word) ?
+    text.slice(LEADING_WORD.exec(text)![0].length) : "";
+  const reason = (input.judgmentKind === "edit_confirm" ? edited : input.dmRationale ?? "").trim();
+  return reason ? { decision, reason } : { decision };
 }

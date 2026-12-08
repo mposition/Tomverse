@@ -344,13 +344,25 @@ export const AMUX_V52_PRIOR_REVIEW_MAX_BYTES = 24 * 1_024;
 /**
  * The local CLI flow's `.amux/context/review-findings.md` (owner decision
  * 2026-11-15): every earlier rejection's findings, newest first, whole, under
- * the same untrusted-data heading the inline section had. Null when there is
- * none.
+ * the same untrusted-data heading the inline section had. After them, what
+ * the owner or the Decision Maker wrote when settling the Task's earlier runs
+ * (owner decision 2026-12-08: AEOBASE-006 was sent back twice and its next
+ * runs never learned why). Null when there is neither.
  */
-export function buildAmuxV52PriorReviewFile(entries: readonly AmuxV52ReviewEntry[]): string | null {
+export function buildAmuxV52PriorReviewFile(entries: readonly AmuxV52ReviewEntry[],
+  ownerNotes: readonly string[] = []): string | null {
   const text = amuxV52ReviewEntriesText(entries);
-  return text === null ? null : `${PRIOR_REVIEW_HEAD}\n${text}\n`;
+  const notes = ownerNotes.filter((note) => note.trim());
+  const parts = [
+    ...(text === null ? [] : [`${PRIOR_REVIEW_HEAD}\n${text}\n`]),
+    ...(notes.length === 0 ? [] : [`${OWNER_NOTES_HEAD}\n${notes.map((note) => `- ${note}`).join("\n")}\n`]),
+  ];
+  return parts.length === 0 ? null : parts.join("\n");
 }
+
+const OWNER_NOTES_HEAD =
+  "What the owner or the Decision Maker wrote when settling this Task's earlier runs, oldest first. " +
+  "A retry's reason says what this run must change: address each one and say how in your final report.";
 
 const utf8Prefix = (text: string, maxBytes: number) => {
   let bytes = 0;

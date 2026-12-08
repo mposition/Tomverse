@@ -75,7 +75,8 @@ export async function readDecisionMakerDeliveryCandidate(
   const stored = await readDecisionMakerBodies(client, judgment.requestId);
   const bodies: DmDeliveryBodies = {};
   for (const body of stored) {
-    if (body.field === "dm_answer" || body.field === "operator_answer") bodies[body.field] = body.text;
+    if (body.field === "dm_answer" || body.field === "operator_answer" ||
+        body.field === "dm_rationale") bodies[body.field] = body.text;
   }
   const candidate = dmDeliveryCandidate({ judgment, state, detail, bodies });
   if (!candidate) throw new DecisionMakerJudgmentWriteError("state_unreadable");

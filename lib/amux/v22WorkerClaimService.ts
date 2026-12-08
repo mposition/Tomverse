@@ -519,7 +519,12 @@ async function claimCandidate(taskId: string, assignmentId: string,
         systemActor: AMUX_V22_WORKER_CLAIM_AUDIT_ACTOR,
         action: "amux.v22.worker.assigned",
         targetType: "AmuxV22WorkerAssignment", targetId: assignmentId,
-        summary: "Assigned an owner-approved AMUX v4 Task to a verified worker.",
+        // The overrun shows in the summary too, not only in a log line and
+        // the metadata (owner decision 2026-12-08: AEOBASE-006 reserved more
+        // than three times its approved ceiling unseen).
+        summary: ceilingOverrun ?
+          "Assigned an owner-approved AMUX v4 Task to a verified worker; this attempt takes the Task past its approved cost ceiling." :
+          "Assigned an owner-approved AMUX v4 Task to a verified worker.",
         metadata: { taskId, workerName: route.workerName,
           promotionReceiptId: promotion.id, lane: lane.lane,
           laneDecisionSequence: lane.sequence?.toString() ?? null,

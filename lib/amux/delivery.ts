@@ -26,8 +26,8 @@ import { AMUX_V22_CONTEXT_DIR, AMUX_V22_CONTEXT_FILES,
   type AmuxV22ContextFile } from "@/lib/amux/v22LocalCliFlowCore";
 import { splitAmuxV22ContextFiles, type AmuxV22ContextPart } from
   "@/lib/amux/v22ContextPartsCore";
-import { AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS,
-  openAmuxV22PriorConclusions, readAmuxV22PriorConclusionRows } from
+import { AMUX_V22_OWNER_NOTES_PRISMA_CALLS, AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS,
+  openAmuxV22PriorConclusions, readAmuxV22OwnerNotes, readAmuxV22PriorConclusionRows } from
   "@/lib/amux/v22PriorConclusionService";
 import { AMUX_V22_RESUME_ROWS_PRISMA_CALLS, openAmuxV22ResumeContext,
   readAmuxV22ResumeRows } from "@/lib/amux/v22OwnerQuestionService";
@@ -329,11 +329,11 @@ export async function pullAmuxWorkDelivery(input: {
   // still match this candidate; a race refuses delivery rather than opening
   // another Task's sealed brief with stale keys.
   const conclusionMode = amuxV22ConclusionMode(process.env[AMUX_V22_CONCLUSION_ENV]);
-  const { sealedCandidate, candidateCard, resumeRows, priorRows, reviewHistory } =
+  const { sealedCandidate, candidateCard, resumeRows, priorRows, reviewHistory, ownNotes } =
     await withAmuxDbBoundary({ ...AMUX_DB_BOUNDARIES.deliveryKeyRead,
       prismaCallCeiling: AMUX_DB_BOUNDARIES.deliveryKeyRead.prismaCallCeiling +
         AMUX_V22_RESUME_ROWS_PRISMA_CALLS + AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS +
-        AMUX_V52_REVIEW_HISTORY_PRISMA_CALLS },
+        AMUX_V52_REVIEW_HISTORY_PRISMA_CALLS + AMUX_V22_OWNER_NOTES_PRISMA_CALLS },
     async (tx) => {
       const sealedCandidate = await tx.amuxWorkDelivery.findFirst({
         where: { worker: input.worker, prompt: AMUX_V22_SEALED_DELIVERY_MARKER,
@@ -361,7 +361,12 @@ export async function pullAmuxWorkDelivery(input: {
       // the Task's earlier runs, the way a local session reads the review.
       const reviewHistory = sealedCandidate ?
         await readAmuxV52ReviewHistory(tx, sealedCandidate.taskId) : null;
-      return { sealedCandidate, candidateCard, resumeRows, priorRows, reviewHistory };
+      // Owner decision 2026-12-08: what the owner or the Decision Maker wrote
+      // when settling this Task's earlier runs (a retry's reason) reaches the
+      // next run, which otherwise repeats what was sent back.
+      const ownNotes = sealedCandidate ? (await readAmuxV22OwnerNotes(tx,
+        [sealedCandidate.taskId])).get(sealedCandidate.taskId) ?? [] : [];
+      return { sealedCandidate, candidateCard, resumeRows, priorRows, reviewHistory, ownNotes };
     });
   const snapshot = candidateCard?.sourceSnapshot;
   const ideaId = snapshot && typeof snapshot === "object" &&
@@ -615,7 +620,11 @@ export async function pullAmuxWorkDelivery(input: {
         // decision 2026-11-28): a criterion may name their output.
         if (priorRows?.taskId === delivery.taskId)
           reviewScope = amuxV52ReviewScopeWithDependencies(reviewScope, priorEntries.map((entry) =>
-            ({ label: entry.label, text: entry.report?.trim() ? entry.report : entry.findings })));
+            ({ label: entry.label, text: [entry.report?.trim() ? entry.report : entry.findings,
+              // What it shipped, so the review checks this change against the
+              // real values, not the brief's (owner decision 2026-12-08).
+              ...(entry.patch?.trim() ? [`Its shipped change${entry.pullNumber ?
+                ` (pull request #${entry.pullNumber})` : ""}, whole:`, entry.patch] : [])].join("\n") })));
         const newest = reviewHistory?.[0];
         // The findings ride in the prompt below. When the newest rejection's own
         // findings could not be read (an older record, a purged or unopenable
@@ -711,7 +720,7 @@ export async function pullAmuxWorkDelivery(input: {
           text: priorWhole.section });
         // Every rejection's findings, whole, as the review findings file; the
         // receipt audit names its digest as it named the inline section's.
-        const reviewFile = buildAmuxV52PriorReviewFile(rejected);
+        const reviewFile = buildAmuxV52PriorReviewFile(rejected, ownNotes);
         if (reviewFile) contextFiles.push({ name: AMUX_V22_CONTEXT_FILES.reviewFindings, text: reviewFile });
         if (resumeRows?.question.state === "answered") {
           const marked = await tx.amuxV22TaskQuestion.updateMany({ where: {

@@ -434,7 +434,7 @@ pullChangeDigest({ mergeBaseSha, headSha, headTreeSha }) =
 | 파일 | 원본 | 다시 만드는 방법 |
 |---|---|---|
 | `prior.patch` | 질문한 run의 `AmuxV22TaskPatch` | `readAmuxV22ResumeRows`(DB boundary 안) → `openAmuxV22ResumeContext`의 `previousPatch` |
-| `prior-conclusions.md` | 앞선 Task들의 결론 | `readAmuxV22PriorConclusionRows` → `openAmuxV22PriorConclusions` → `buildAmuxV22PriorConclusionSection({budgetBytes:null}).section` |
+| `prior-conclusions.md` | 앞선 Task들의 결론, 보고서, patch를 쓰는 Task의 최신 patch, 정리 때 남긴 resolution | `readAmuxV22PriorConclusionRows` → `openAmuxV22PriorConclusions` → `buildAmuxV22PriorConclusionSection({budgetBytes:null}).section` |
 
 - **기능 협상:** bridge는 `POST /api/internal/amux/delivery/pull`에 header `x-amux-bridge-features: context_chunks`를 붙인다. 옛 앱은 header를 무시한다.
 - **pull 답:** header가 있고 local CLI flow 전달이면(checkout 있음, read-only retry 아님) 위 두 파일을 prompt의 context 묶음에 넣지 않는다. prompt의 안내 목록(`amuxV22ContextPromptSection`)에는 그대로 둔다. delivery에 `context_parts: [{"name","bytes","sha256"}]`를 더한다(비어 있으면 키 없음). bytes는 UTF-8 바이트 수, sha256은 그 바이트의 hex다. header가 없으면 지금처럼 inline이다.

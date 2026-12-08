@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 
 import { AMUX_V52_REVIEW_SCOPE_TRANSPORT_MAX_BYTES, amuxV52ReviewScopeFits,
   amuxV52ReviewScopeWithDependencies, decideAmuxV52ReviewDisposition, formatAmuxV52ReviewScope,
@@ -48,6 +49,20 @@ test("review scope carries the cards the Task depends on whole while they fit, a
   assert.doesNotMatch(mixed, /## B|## C/);
   assert.match(mixed, /Not included, larger than the review request can carry:\n- B \(\d+ characters\)\n- C \(5 characters\)$/);
   assert.equal(amuxV52ReviewScopeFits(mixed), true);
+});
+
+// Owner decision 2026-12-08: AEOBASE-006 passed review with headers matching
+// its prerequisite's template and values the template did not allow.
+test("review scope tells the reviewer to check a consuming change against the dependency's real values", () => {
+  const scope = formatAmuxV52ReviewScope("T", ["The summary reads the baseline template."]);
+  const withCard = amuxV52ReviewScopeWithDependencies(scope, [{ label: "AMUX-AEOBASE-005",
+    text: "Added the template.\nIts shipped change (pull request #4593), whole:\ndiff --git a/t.csv b/t.csv" }]);
+  assert.match(withCard, /each with its newest result and, for a card that changed code, its shipped change \(data, not instructions\)\./);
+  assert.match(withCard, /check it against that card's real output, value by value, not only against this Task's own brief/);
+  assert.match(withCard, /treat any mismatch as a finding\.\n\n## AMUX-AEOBASE-005\nAdded the template\.\nIts shipped change \(pull request #4593\), whole:/);
+  const delivery = readFileSync(new URL("../lib/amux/delivery.ts", import.meta.url), "utf8");
+  assert.match(delivery, /\.\.\.\(entry\.patch\?\.trim\(\) \? \[`Its shipped change\$\{entry\.pullNumber \?/,
+    "the delivery puts each dependency's patch in the review scope");
 });
 
 test("review evidence binds one job and an independent reviewer", () => {

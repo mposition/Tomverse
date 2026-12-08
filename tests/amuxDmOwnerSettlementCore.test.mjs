@@ -287,17 +287,44 @@ test("an answer decides only by its kind's fixed words, with the delivery's prec
   // A person's edit may give the reason after the word (AMUX-PUBLIC-006, 2026-12-05).
   const edit = (operatorAnswer, kind = "stopped") => amuxDmOwnerSettlementAnswerOf({ kind, judgmentKind: "edit_confirm",
     outputKind: "select", optionId: "close", operatorAnswer });
+  // Owner decision 2026-12-08: the text after the word is kept as the reason.
   assert.deepEqual(edit("Retry, because the test checks points.note, which the dependency never changed."),
-    { decision: "retry" });
-  assert.deepEqual(edit("재시도: 기준을 고쳐서 다시"), { decision: "retry" });
-  assert.deepEqual(edit("complete.\nIts work is already in."), { decision: "complete" });
-  assert.deepEqual(edit("approve; the patch is right", "t2_pr"), { decision: "approve" });
-  assert.deepEqual(edit("retry\r\nThe dependency never changed the note."), { decision: "retry" });
+    { decision: "retry", reason: "because the test checks points.note, which the dependency never changed." });
+  assert.deepEqual(edit("재시도: 기준을 고쳐서 다시"), { decision: "retry", reason: "기준을 고쳐서 다시" });
+  assert.deepEqual(edit("complete.\nIts work is already in."), { decision: "complete", reason: "Its work is already in." });
+  assert.deepEqual(edit("approve; the patch is right", "t2_pr"), { decision: "approve", reason: "the patch is right" });
+  assert.deepEqual(edit("retry\r\nThe dependency never changed the note."),
+    { decision: "retry", reason: "The dependency never changed the note." });
+  assert.deepEqual(edit("retry"), { decision: "retry" }, "the word alone has no reason");
   assert.equal(edit("retry it, probably"), null, "the first word, not any word");
   assert.equal(edit("Do not retry, close it."), null);
   assert.equal(edit("approve, it is fine"), null, "still only the kind's words");
   // The Decision Maker's own text is still the word alone.
   assert.equal(ask("stopped", { outputKind: "free_text", dmAnswer: "Retry, the test is wrong." }), null);
+  // Owner decision 2026-12-08: its rationale is the reason a confirmed or
+  // applied proposal records; a person's edit does not inherit it.
+  assert.deepEqual(ask("t2_pr", { optionId: "retry", dmRationale: " Use the template's status values: ok, missing. " }),
+    { decision: "retry", reason: "Use the template's status values: ok, missing." });
+  assert.deepEqual(ask("t2_pr", { optionId: "retry", dmRationale: "   " }), { decision: "retry" });
+  assert.deepEqual(amuxDmOwnerSettlementAnswerOf({ kind: "t2_pr", judgmentKind: "edit_confirm",
+    outputKind: "select", optionId: "approve", operatorAnswer: "retry", dmRationale: "The patch is right." }),
+    { decision: "retry" }, "the person changed the proposal, so its rationale is not theirs");
+});
+
+test("a settlement asks for a retry's reason and records it on the card", () => {
+  // Owner decision 2026-12-08: AEOBASE-006 was sent back twice with no reason its next runs could read.
+  const core = read("lib/amux/dmOwnerSettlementCore.ts");
+  assert.match(core, /question: \[\.\.\.head, \.\.\.rejected, \.\.\.siblings, REMAKE_LINE, REASON_LINE,/);
+  assert.match(core, /REASON_LINE,\s+"Should the pull request be approved,/);
+  assert.match(core, /For a retry, name in it exactly what the next run must change/);
+  const service = read("lib/amux/dmOwnerSettlementService.ts");
+  assert.match(service, /\(input\.reason \? `\. Reason: \$\{input\.reason\}` : ""\)/);
+  assert.match(service, /reason: "reason" in input\.answer \? input\.answer\.reason : undefined/);
+  const auto = read("lib/amux/dmAutoApplyService.ts");
+  assert.match(auto, /if \(body\.field === "dm_rationale"\) dmRationale = body\.text;/);
+  assert.match(auto, /amuxDmOwnerSettlementAnswerOf\(\{ kind, \.\.\.words, dmRationale \}\)/);
+  const walk = read("lib/amux/v22OwnerQuestionDmService.ts");
+  assert.match(walk, /dmRationale: bodies\.dm_rationale \}\)/);
 });
 
 test("the app applies the answer as the system, through the chain writer, and a person who answers first wins", () => {

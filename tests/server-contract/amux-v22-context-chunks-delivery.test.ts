@@ -135,7 +135,9 @@ mock.module(mod("lib/amux/v22OwnerQuestionService.ts"), { namedExports: {
     answer: "Use Postgres.", answerSource: "operator", previousPatch }),
 } });
 mock.module(mod("lib/amux/v22PriorConclusionService.ts"), { namedExports: {
-  AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS: 3,
+  AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS: 5,
+  AMUX_V22_OWNER_NOTES_PRISMA_CALLS: 1,
+  readAmuxV22OwnerNotes: async () => new Map(),
   readAmuxV22PriorConclusionRows: async () => priorEntries.length > 0 ?
     { taskId, self: {}, rows: [] } : null,
   openAmuxV22PriorConclusions: async () => priorEntries,
@@ -184,7 +186,7 @@ test("a pull that asks for chunks names the previous change and the prior conclu
   assert.equal(got.prompt.includes(prior.section), false);
   // The worker is still told about both files, and the answer file still points at the patch.
   assert.ok(got.prompt.includes("- .amux/context/prior.patch: your previous run's change"));
-  assert.ok(got.prompt.includes("- .amux/context/prior-conclusions.md: conclusions of the finished Tasks"));
+  assert.ok(got.prompt.includes("- .amux/context/prior-conclusions.md: what the finished Tasks this one depends on concluded and shipped"));
   assert.ok(files[1]!.text.includes(".amux/context/prior.patch"));
   assert.deepEqual(got.contextParts, [
     { name: "prior.patch", bytes: Buffer.byteLength(patchText, "utf8"), sha256: sha256(Buffer.from(patchText, "utf8")) },

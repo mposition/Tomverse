@@ -48,6 +48,9 @@ let priorRows: unknown = null;
 let priorEntries: Array<Record<string, unknown>> = [];
 let openPriorFails = false;
 mock.module(mod("lib/amux/v22PriorConclusionService.ts"), { namedExports: {
+  AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS: 5,
+  AMUX_V22_OWNER_NOTES_PRISMA_CALLS: 1,
+  readAmuxV22OwnerNotes: async () => new Map(),
   readAmuxV22PriorConclusionRows: async (_tx: unknown, id: string) => {
     guarded("priorRows"); assert.equal(id, taskId); return priorRows; },
   openAmuxV22PriorConclusions: async () => {

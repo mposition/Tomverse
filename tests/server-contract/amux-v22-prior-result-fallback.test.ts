@@ -9,14 +9,24 @@ import { mock, test } from "node:test";
 // worker asked the operator for "the c0:card-1 report". A read-only
 // prerequisite's result text now stands in for a missing conclusion, and each
 // entry names the brief's local reference beside the display key.
+//
+// Owner decision 2026-12-08 (AEOBASE-006): a patch-writing prerequisite is
+// carried too, with its newest run's patch and pull request, and every
+// prerequisite carries what its review was settled with.
 
 const root = resolve(import.meta.dirname, "../..");
 const mod = (path: string) => pathToFileURL(resolve(root, path)).href;
 
 const texts = new Map<string, string | null | Error>();
+const patchTexts = new Map<string, string | null | Error>();
 mock.module(mod("lib/amux/v22TaskResultStore.ts"), { namedExports: {
   openAmuxV22TaskResultRow: async (attemptId: string) => {
     const text = texts.get(attemptId);
+    if (text instanceof Error) throw text;
+    return text ?? null;
+  },
+  openAmuxV22TaskPatchRow: async (attemptId: string) => {
+    const text = patchTexts.get(attemptId);
     if (text instanceof Error) throw text;
     return text ?? null;
   },
@@ -43,7 +53,9 @@ const conclusionSha = async () => {
   return amuxV22ConclusionSha256(parseAmuxV22Conclusion(conclusionText));
 };
 
-function fakeTx(dependencies: unknown[], results: unknown[]) {
+function fakeTx(dependencies: unknown[], results: unknown[],
+  patches: Array<{ attemptId: string; taskId: string }> = [],
+  escalations: Array<Record<string, unknown>> = []) {
   type Args = { select: { dependency: { select: Record<string, unknown> } } };
   const calls: Array<{ op: string; args: Args }> = [];
   const tx = {
@@ -59,6 +71,16 @@ function fakeTx(dependencies: unknown[], results: unknown[]) {
     amuxV22TaskResult: { findMany: async (args: Args) => {
       calls.push({ op: "amuxV22TaskResult.findMany", args });
       return results;
+    } },
+    amuxV22TaskPatch: { findMany: async (args: Args & { where: { attemptId: { in: string[] } } }) => {
+      calls.push({ op: "amuxV22TaskPatch.findMany", args });
+      return patches.filter((patch) => args.where.attemptId.in.includes(patch.attemptId))
+        .map((patch) => ({ ...patch, ideaId: "idea-1", keyId: "k", keyVersion: 1, digest: "d",
+          digestKeyId: "dk", bodyPurgedAt: null, patchSha256: "p" }));
+    } },
+    amuxHumanEscalation: { findMany: async (args: Args & { where: { taskId: { in: string[] } } }) => {
+      calls.push({ op: "amuxHumanEscalation.findMany", args });
+      return escalations.filter((row) => args.where.taskId.in.includes(row.taskId as string));
     } },
   };
   return { tx, calls };
@@ -76,8 +98,8 @@ test("a read-only prerequisite without a conclusion line goes as its result text
     card("t-5", "AMUX-AUTOFILE-005", "investigate", "c0:card-2"),
   ], [sealed("a-report", "t-4", null), sealed("a-conclusion", "t-5", await conclusionSha())]);
   const rows = await readAmuxV22PriorConclusionRows(tx as never, "task-dependent");
-  assert.equal(calls.length, AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS,
-    "the local reference rides in the same reads; the boundary's call count is unchanged");
+  assert.ok(calls.length <= AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS,
+    "the local reference rides in the same reads; the boundary's call count covers them");
   assert.deepEqual(calls[1]!.args.select.dependency.select.amuxV4RegisteredDecisions,
     { take: 1, select: { draftUnit: { select: { localRef: true } } } });
   assert.deepEqual(rows.self, { id: "task-dependent", displayKey: "AMUX-AUTOFILE-006", localRef: "c0:card-3" });
@@ -86,9 +108,10 @@ test("a read-only prerequisite without a conclusion line goes as its result text
 
   const entries = await openAmuxV22PriorConclusions(rows);
   assert.deepEqual(entries, [
-    { label: "AMUX-AUTOFILE-004 (c0:card-1)", findings: report, note: null, source: "result" },
+    { label: "AMUX-AUTOFILE-004 (c0:card-1)", findings: report, note: null, source: "result",
+      patch: null, pullNumber: null, ownerNotes: [] },
     { label: "AMUX-AUTOFILE-005 (c0:card-2)", findings: "The router drops empty input.",
-      note: "Guard empty input first.", report: conclusionText },
+      note: "Guard empty input first.", report: conclusionText, patch: null, pullNumber: null, ownerNotes: [] },
   ], "a handoff note addressed to the dependent's local reference reaches it, with the whole report (2026-11-28)");
 
   const built = buildAmuxV22PriorConclusionSection({ entries, budgetBytes: 100_000 });
@@ -113,7 +136,7 @@ test("a 64 KiB report is cut to its share and the section stays within 8 KiB", a
   assert.match(built.section, /\[truncated\]\n$/);
 });
 
-test("patch-writing prerequisites, purged or unopenable bodies, broken conclusions and empty texts are left out", async () => {
+test("purged or unopenable bodies, broken conclusions and empty texts are left out; patch writers go with their change", async () => {
   const { readAmuxV22PriorConclusionRows, openAmuxV22PriorConclusions } = await service();
   texts.set("a-impl", "Opened PR #1 with the fix.");
   texts.set("a-purged", null);
@@ -136,10 +159,51 @@ test("patch-writing prerequisites, purged or unopenable bodies, broken conclusio
     sealed("a-ok", "t-ok", null), sealed("a-open", "t-open", null)]);
   const rows = await readAmuxV22PriorConclusionRows(tx as never, "task-dependent");
   assert.deepEqual(rows.rows.map((row: { label: string; source: string }) => row.label),
-    ["AMUX-A-3", "AMUX-A-4", "AMUX-A-5", "AMUX-A-6", "t-ok"],
-    "implement and test results are pull requests, not reports; unfinished prerequisites never count");
+    ["AMUX-A-1 (c0:card-1)", "AMUX-A-2 (c0:card-2)", "AMUX-A-3", "AMUX-A-4", "AMUX-A-5", "AMUX-A-6", "t-ok"],
+    "unfinished prerequisites never count");
   const entries = await openAmuxV22PriorConclusions(rows);
-  assert.deepEqual(entries, [{ label: "t-ok", findings: "Design notes.", note: null, source: "result" }]);
+  assert.deepEqual(entries, [
+    { label: "AMUX-A-1 (c0:card-1)", findings: "Opened PR #1 with the fix.", note: null, source: "result",
+      patch: null, pullNumber: null, ownerNotes: [] },
+    { label: "t-ok", findings: "Design notes.", note: null, source: "result",
+      patch: null, pullNumber: null, ownerNotes: [] }],
+    "a test run whose result cannot be read is left out like any other");
+});
+
+test("a patch-writing prerequisite goes with its shipped change, its pull request and its settlement notes", async () => {
+  const { buildAmuxV22PriorConclusionSection } = await core();
+  const { readAmuxV22PriorConclusionRows, openAmuxV22PriorConclusions,
+    AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS } = await service();
+  texts.set("a-tpl", "Added the baseline template.");
+  patchTexts.set("a-tpl", "diff --git a/baseline.csv b/baseline.csv\n+status\n+ok\n+missing\n");
+  texts.set("a-tpl-old", "First run.");
+  texts.set("a-inv", "Investigated.");
+  patchTexts.set("a-inv", new Error("not a writer"));
+  const { tx, calls } = fakeTx([
+    card("t-tpl", "AMUX-AEOBASE-005", "implement", "c0:card-5", { reviewPrNumber: 4593 }),
+    card("t-inv", "AMUX-AEOBASE-004", "investigate", null, { reviewPrNumber: 4000 }),
+  ], [sealed("a-tpl", "t-tpl", null), sealed("a-tpl-old", "t-tpl", null), sealed("a-inv", "t-inv", null)],
+  [{ attemptId: "a-tpl", taskId: "t-tpl" }, { attemptId: "a-tpl-old", taskId: "t-tpl" }],
+  [{ taskId: "t-tpl", resolution: "Decision Maker settlement (dm): retry. Reason: use ok and missing",
+    resolutionOutcome: "retry", resolvedAt: new Date("2026-12-08T04:05:00Z") },
+  { taskId: "t-tpl", resolution: "  ", resolutionOutcome: "approve", resolvedAt: new Date("2026-12-08T05:00:00Z") },
+  { taskId: "t-other", resolution: "not this one", resolutionOutcome: "retry", resolvedAt: null }]);
+  const rows = await readAmuxV22PriorConclusionRows(tx as never, "task-dependent");
+  assert.equal(calls.length, AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS, "the widest read is the boundary's count");
+  const patchCall = calls.find((call) => call.op === "amuxV22TaskPatch.findMany")!;
+  assert.deepEqual((patchCall.args as unknown as { where: unknown }).where, { attemptId: { in: ["a-tpl"] } },
+    "only the newest run of a patch-writing prerequisite");
+  const entries = await openAmuxV22PriorConclusions(rows);
+  assert.deepEqual(entries, [
+    { label: "AMUX-AEOBASE-005 (c0:card-5)", findings: "Added the baseline template.", note: null, source: "result",
+      patch: "diff --git a/baseline.csv b/baseline.csv\n+status\n+ok\n+missing\n", pullNumber: 4593,
+      ownerNotes: ["2026-12-08 04:05Z [retry] Decision Maker settlement (dm): retry. Reason: use ok and missing"] },
+    { label: "AMUX-AEOBASE-004", findings: "Investigated.", note: null, source: "result",
+      patch: null, pullNumber: null, ownerNotes: [] },
+  ], "a read-only prerequisite names no pull request and has no patch row");
+  const whole = buildAmuxV22PriorConclusionSection({ entries, budgetBytes: null })!;
+  assert.match(whole.section, /Its shipped change \(pull request #4593\), the newest run's patch, whole:\ndiff --git a\/baseline\.csv/);
+  assert.match(whole.section, /- 2026-12-08 04:05Z \[retry\] Decision Maker settlement \(dm\): retry\. Reason: use ok and missing/);
 });
 
 test("the newest result decides: an older conclusion is not revived under a newer result without one", async () => {
@@ -151,5 +215,6 @@ test("the newest result decides: an older conclusion is not revived under a newe
   const entries = await openAmuxV22PriorConclusions(
     await readAmuxV22PriorConclusionRows(tx as never, "task-dependent"));
   assert.deepEqual(entries, [{ label: "AMUX-AUTOFILE-004 (c0:card-1)",
-    findings: "Second run report, no conclusion line.", note: null, source: "result" }]);
+    findings: "Second run report, no conclusion line.", note: null, source: "result",
+    patch: null, pullNumber: null, ownerNotes: [] }]);
 });

@@ -119,8 +119,11 @@ export async function readAmuxDmAutoApplyCandidate(tx: Prisma.TransactionClient,
   if (!card || !detail || !amuxDmProposalAutoApplicable({ resultKind: "proposal",
     outputKind: detail.outputKind, irreversible: detail.irreversible })) return null;
   let dmAnswer: string | undefined;
-  for (const body of await readDecisionMakerBodies(tx, requestId))
+  let dmRationale: string | undefined;
+  for (const body of await readDecisionMakerBodies(tx, requestId)) {
     if (body.field === "dm_answer") dmAnswer = body.text;
+    if (body.field === "dm_rationale") dmRationale = body.text;
+  }
   const base = { requestId, cardId: card.cardId,
     questionRevision: state.binding.questionRevision };
   const words = { judgmentKind: "confirm", outputKind: detail.outputKind,
@@ -149,7 +152,7 @@ export async function readAmuxDmAutoApplyCandidate(tx: Prisma.TransactionClient,
   }
   if (card.kind === "settlement_stopped" || card.kind === "settlement_t2_pr") {
     const kind = card.kind.slice("settlement_".length) as AmuxDmOwnerSettlementKind;
-    const answer = amuxDmOwnerSettlementAnswerOf({ kind, ...words });
+    const answer = amuxDmOwnerSettlementAnswerOf({ kind, ...words, dmRationale });
     return answer ? { kind: "owner_settlement", ...base, settlementId: card.id, answer } : null;
   }
   const decision = amuxV22ResultReviewDecisionFromAnswer(words);

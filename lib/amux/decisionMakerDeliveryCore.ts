@@ -159,7 +159,7 @@ export const dmDeliveryJudgmentFromRow = (row: unknown): DmDeliveryJudgment | nu
 };
 
 /** The bodies a delivery may carry, by field, as the body store returned them. */
-export type DmDeliveryBodies = Partial<Record<"dm_answer" | "operator_answer", string>>;
+export type DmDeliveryBodies = Partial<Record<"dm_answer" | "operator_answer" | "dm_rationale", string>>;
 
 export type DmDeliveryCandidate =
   | {

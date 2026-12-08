@@ -372,7 +372,7 @@ export type AmuxDmOwnerSettlementApplied = {
 
 /** The writes every applier shares, over one locked settlement. */
 function settlementWrites(tx: Prisma.TransactionClient, row: LockedSettlement, input: {
-  decision: string; source: string; requestId: string; now: Date }) {
+  decision: string; source: string; requestId: string; now: Date; reason?: string }) {
   const at = input.now.toISOString();
   return {
     cancel: async (reason: string, remakeIdeaId: string | null = null) => {
@@ -401,8 +401,12 @@ function settlementWrites(tx: Prisma.TransactionClient, row: LockedSettlement, i
     audit: (summary: string, metadata: Record<string, unknown> = {}) => ({
       action: AMUX_DM_OWNER_SETTLEMENT_APPLIED_ACTION, summary,
       metadata: { settlementId: row.settlementId, kind: row.kind, decision: input.decision,
-        source: input.source, requestId: input.requestId, escalationId: row.escalationId, ...metadata } }),
-    resolution: `Decision Maker settlement (${input.source}): ${input.decision}`,
+        source: input.source, requestId: input.requestId, escalationId: row.escalationId,
+        ...(input.reason ? { reason: input.reason } : {}), ...metadata } }),
+    // The reason rides in the resolution: the card shows it, and the Task's
+    // next run and the Tasks after it read it (readAmuxV22OwnerNotes).
+    resolution: `Decision Maker settlement (${input.source}): ${input.decision}` +
+      (input.reason ? `. Reason: ${input.reason}` : ""),
   };
 }
 
@@ -451,7 +455,8 @@ export async function applyAmuxDmOwnerSettlementDecision(tx: Prisma.TransactionC
   if (row.handedOff) return { applied: false, outcome: "handed_off" };
   const { decision } = input.answer;
   const { cancel, handOff, audit, resolution } = settlementWrites(tx, row, { decision,
-    source: input.source, requestId: input.requestId, now: input.now });
+    source: input.source, requestId: input.requestId, now: input.now,
+    reason: "reason" in input.answer ? input.answer.reason : undefined });
   const moved = amuxDmOwnerSettlementMoved(row);
   if (moved) return cancel(moved);
   if (!(AMUX_DM_OWNER_SETTLEMENT_DECISIONS[row.kind] as readonly string[]).includes(decision))

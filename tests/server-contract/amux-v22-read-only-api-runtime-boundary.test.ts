@@ -102,6 +102,7 @@ const tx = {
   amuxV22TaskQuestion: { findFirst: async () => null },
   // A retried run reads its Task's earlier review rejections (none here).
   amuxV52ReviewRecord: { findMany: async () => [] },
+  amuxHumanEscalation: { findMany: async () => [] },
   amuxV22WorkerAssignment: { findUnique: async () => ({
     id: assignmentId, authorizationAuditLogId: "assignment-audit",
     workItemId: taskId, taskRevision: 5, workerName: worker,

@@ -597,3 +597,11 @@ test("readiness, claim and execution start judge and offer only the narrowed rou
   assert.match(claim, /amuxV4NewModelRouteOptions\(process\.env, !!recovery\)/);
   assert.match(start, /amuxV4NewModelRouteOptions\(process\.env, !!assignment\.recoveryApprovalId\)/);
 });
+
+test("an assignment past the approved ceiling says so in its audit summary, not only in a log line", async () => {
+  // Owner decision 2026-12-08: AEOBASE-006 reserved over three times its ceiling unseen.
+  const { readFileSync } = await import("node:fs");
+  const claim = readFileSync("lib/amux/v22WorkerClaimService.ts", "utf8");
+  assert.match(claim, /summary: ceilingOverrun \?\s+"Assigned an owner-approved AMUX v4 Task to a verified worker; this attempt takes the Task past its approved cost ceiling\." :/);
+  assert.match(claim, /\.\.\.\(ceilingOverrun \? \{ ceilingOverrun \} : \{\}\)/, "the numbers stay in the metadata");
+});
