@@ -21,6 +21,44 @@ for (const language of ["en", "ko", "zh", "de", "fr", "es", "pt"]) test(`native 
 
 const bridge = { hasSession: async () => ({ signedIn: true }), signIn: async () => {}, signOut: async () => {} };
 
+test("mobile attachment previews enroll only the saved-image GET and reuse the conversation unlock", async () => {
+  const path = "/api/attachments/saved-image/preview";
+  const token = `${Math.ceil(Date.now() / 1000) + 60}.fixture.signature`;
+  assert.equal(nativeChatBearerRoute(path, "GET"), false);
+  assert.equal(nativeChatBearerRoute(path, "GET", true), true);
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) assert.equal(nativeChatBearerRoute(path, method, true), false);
+  for (const other of ["/api/attachments/saved-image", "/api/attachments/%2fprivate/preview", path + "/download"]) assert.equal(nativeChatBearerRoute(other, "GET", true), false);
+
+  const signal = new AbortController().signal;
+  const body = new Uint8Array([137, 80, 78, 71]);
+  let mimeType = "image/png";
+  const transport = createApiTransport(async (requested, init) => {
+    if (requested === "/api/products/mobile/capabilities") return Response.json({ historyActions: true, reviewEasy: true, assistants: false, maxModels: 3, plan: "Free" });
+    if (requested === "/api/conversations/private-chat/verify") return Response.json({ unlockToken: token });
+    assert.equal(requested, path);
+    assert.equal(init.signal, signal);
+    assert.equal(init.cache, "no-store");
+    assert.equal(new Headers(init.headers).get("X-Tomverse-Conversation-Unlocks"), `private-chat=${token}`);
+    return new Response(body, { headers: { "Content-Type": mimeType } });
+  }, bridge);
+  await transport.history.unlock("private-chat", "fixture");
+  const image = await transport.attachmentImage("saved-image", signal);
+  assert.equal(image.type, "image/png");
+  assert.deepEqual(new Uint8Array(await image.arrayBuffer()), body);
+  mimeType = "text/html";
+  await assert.rejects(transport.attachmentImage("saved-image", signal), /ATTACHMENT_IMAGE_UNAVAILABLE/);
+});
+
+test("a server without the image preview enrollment preserves the signed-in mobile session", async () => {
+  let signedOut = false;
+  const transport = createApiTransport(async path => path === "/api/user/account"
+    ? Response.json({ id: "fixture" })
+    : Response.json({ code: "TOKEN_INVALID" }, { status: 401 }), bridge);
+  transport.onSessionLost(() => { signedOut = true; });
+  await assert.rejects(transport.attachmentImage("saved-image", new AbortController().signal), /ATTACHMENT_IMAGE_UNAVAILABLE/);
+  assert.equal(signedOut, false);
+});
+
 test("voice configuration recognizes continuous funding while preserving older server capabilities", async () => {
   let capability = { enabled: true, maxSeconds: 300, continuous: true };
   const transport = createApiTransport(async path => {
