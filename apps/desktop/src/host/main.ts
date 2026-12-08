@@ -154,7 +154,7 @@ import { browserToolsFor, browserWebFor, createBrowserAgentSwitch } from "./code
 import { permissionForLane } from "./task-lanes";
 import { adapt, createParallelHost, IDLE_OPEN_TASK_KEY } from "./parallel-host";
 import { launchScheduledRun } from "./schedule-launch";
-import { createManagedWorktree, discardUnstartedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreePath,
+import { abortWorktreeMerge, createManagedWorktree, discardUnstartedWorktree, readGitProject, startWorktreeMerge, readManagedWorktree, worktreeBranch, worktreePath,
   WorktreeConfigError, worktreeRoot, type GitProject, type ManagedWorktree } from "./git-worktree";
 import { configureUpdates } from "./updates";
 import { mentionsGithub, type DesktopGithubSignIn } from "./provider-cli-github";
@@ -648,13 +648,34 @@ async function openTaskWorktree(lane: { key: string; isolated: boolean; project:
     const worktree = await createManagedWorktree(lane.project, git, home, randomUUID(),
       // An existing pull request kept with its base merged in: its changes are read against that base, as the pull request shows them.
       reply.merged ? { ref: "refs/heads/" + reply.merged.branch, commit: reply.merged.head } : { ref: "refs/heads/" + reply.base, commit: reply.baseHead },
-      { start: reply.sha });
+      { start: reply.sha, ...(reply.merged && reply.conflicts ? { merging: reply.merged.head } : {}) });
     // Stopped while the worktree was made: no task is to start there, so the unchanged worktree goes again.
     if (!running()) {
       await discardUnstartedWorktree(git, home, worktree, reply.sha).catch(() => {});
       return { status: "denied" };
     }
-    worktreeContinuations.set(lane.key, { source: lane.project, worktree, prompt: action.data.prompt });
+    let prompt = action.data.prompt;
+    if (reply.merged && reply.conflicts) {
+      // The base did not merge cleanly: the merge is left in progress there, and the new task resolves it before anything else.
+      let conflicts: string[];
+      try { conflicts = await startWorktreeMerge(git, worktree, reply.merged.head); }
+      catch {
+        await discardUnstartedWorktree(git, home, worktree, reply.sha).catch(() => {});
+        return { status: "error", code: "unavailable" };
+      }
+      // Stopped while the merge ran: it is taken back, and the worktree, unchanged again, goes.
+      if (!running()) {
+        await abortWorktreeMerge(git, worktree).catch(() => {});
+        await discardUnstartedWorktree(git, home, worktree, reply.sha).catch(() => {});
+        return { status: "denied" };
+      }
+      prompt += "\n\n(Desktop) Merging " + reply.merged.branch + " into this pull request's branch is in progress with conflicts in: " +
+        conflicts.join(", ") + ". Resolve every conflict first, keeping both sides' intent, then run the checks and commit with a tomverse-git " +
+        "commit that lists the resolved files and your own changes: that commit completes the merge. Then update the pull request with a tomverse-git " +
+        JSON.stringify({ kind: "publish", ...(action.data.remote ? { remote: action.data.remote } : {}), remoteBranch: reply.base, update: true }) + " (no pullRequest).";
+      reply = { ...reply, conflicts };
+    }
+    worktreeContinuations.set(lane.key, { source: lane.project, worktree, prompt });
     return { ...reply, path: worktree.info.path };
   } catch {
     return { status: "error", code: "unavailable" };

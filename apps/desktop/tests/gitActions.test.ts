@@ -176,6 +176,52 @@ test("A push shows the remote, the branch and the commits first, then pushes exa
   assert.equal(git(work, "rev-parse", "--abbrev-ref", "feature@{upstream}"), "origin/feature");
 });
 
+test("An agent's push without a pull request only updates an open pull request's branch the remote has, after the card, as a fast-forward", async () => {
+  let open = false;
+  const gh: GhRunner = async (args) => args[0] === "auth" ? { code: 0, stdout: "", stderr: "" }
+    : args[0] === "pr" && args[1] === "list" ? { code: 0, stderr: "", stdout: JSON.stringify(open
+      ? [{ url: "https://github.com/example/site/pull/7", isCrossRepository: false, headRefName: "feature" }] : []) }
+    : { code: 1, stdout: "", stderr: "" };
+  const { work, bare, ctx } = await repository({ gh, githubRepo: "example/site" });
+  await featureCommit(work, ctx);
+  // No such branch on the remote: a new branch goes with its draft pull request, and nothing is pushed.
+  assert.deepEqual(await publishBranch(ctx, {}, "agent", approvals(), { update: true }), { status: "error", code: "new-branch-needs-pr" });
+  assert.doesNotMatch(remoteRefs(bare), /refs\/heads\/feature/);
+  assert.deepEqual(await publishBranch(ctx, { pullRequest: { title: "t", body: "", base: "main", draft: true } }, "agent", approvals(), { update: true }),
+    { status: "error", code: "invalid-name" });
+  // A branch the remote has, but no open pull request of this repository is on it: still a new branch's case, and nothing is pushed.
+  await publishBranch(ctx, {}, "user", approvals());
+  const next = await featureCommit(work, ctx, "more.txt");
+  assert.deepEqual(await publishBranch(ctx, {}, "agent", approvals(), { update: true }), { status: "error", code: "new-branch-needs-pr" });
+  assert.doesNotMatch(remoteRefs(bare), new RegExp("refs/heads/feature " + next));
+  // The existing pull request's branch: the agent's update pushes the next commit on it, counted from that branch, even when another
+  // remote-tracking branch already holds the commit.
+  open = true;
+  git(work, "update-ref", "refs/remotes/origin/other", next);
+  const ask = approvals();
+  assert.deepEqual(await publishBranch(ctx, {}, "agent", ask, { update: true }), { status: "ok", remote: "origin", branch: "feature", sha: next });
+  assert.equal(ask.views.length, 1);
+  assert.deepEqual(ask.views[0]?.publish?.commits.map((commit) => commit.sha), [next]);
+  assert.match(remoteRefs(bare), new RegExp("refs/heads/feature " + next));
+  // Deleted after the card was answered and the branch read again: the lease rejects the push, and no branch is made again.
+  await featureCommit(work, ctx, "last.txt");
+  let removed = false;
+  const racing = { ...approvals(), stillAllowed: () => {
+    if (!removed) { removed = true; git(bare, "update-ref", "-d", "refs/heads/feature"); }
+    return true;
+  } };
+  assert.deepEqual(await publishBranch(ctx, {}, "agent", racing, { update: true }), { status: "error", code: "push-rejected" });
+  assert.equal(removed, true);
+  assert.doesNotMatch(remoteRefs(bare), /refs\/heads\/feature/);
+  // A remote branch at a commit this one does not contain is never overwritten: nothing is pushed, before any card.
+  const unrelated = git(work, "commit-tree", "HEAD^{tree}", "-m", "Someone else's history");
+  git(work, "push", "-q", "origin", unrelated + ":refs/heads/feature");
+  const never = approvals();
+  assert.deepEqual(await publishBranch(ctx, {}, "agent", never, { update: true }), { status: "error", code: "push-rejected" });
+  assert.equal(never.views.length, 0);
+  assert.match(remoteRefs(bare), new RegExp("refs/heads/feature " + unrelated));
+});
+
 test("Nothing is pushed without approval: a denied card, a card that throws and a card nobody answered all leave the remote unchanged", async () => {
   const { work, bare, ctx } = await repository();
   await featureCommit(work, ctx);
@@ -558,6 +604,9 @@ test("A task that keeps its existing pull request moves to a worktree on that pu
   const head = git(work, "rev-parse", "HEAD");
   const before = remoteRefs(bare);
   assert.equal(agentGitAction.safeParse({ kind: "worktree", base: "pr", merge: "main", commits: [task], prompt: "Update the pull request." }).success, true);
+  // A brief of any length is a proposal (the first one a CLI wrote was refused at 4000 characters): the prompt goes to the CLI on stdin.
+  const long = { kind: "worktree", base: "pr", merge: "main", commits: [], prompt: "x".repeat(40_000) };
+  assert.deepEqual(readCliGitProposal("Moving on.\n\n\x60\x60\x60tomverse-git\n" + JSON.stringify(long) + "\n\x60\x60\x60"), long);
   const kept = await worktreeHead(ctx, { base: "pr", merge: "main", commits: [task] });
   assert.equal(kept.status, "ok");
   if (kept.status !== "ok") return;
@@ -582,16 +631,74 @@ test("A task that keeps its existing pull request moves to a worktree on that pu
   const merging = await worktreeHead(ctx, { base: "pr", merge: "main", commits: [other] });
   assert.equal(merging.status === "ok" && merging.replayed, 0);
   assert.deepEqual(await worktreeHead(ctx, { base: "pr", merge: "pr", commits: [] }), { status: "error", code: "invalid-name" });
-  // A pull request's branch that conflicts with its base builds nothing.
+  // A pull request's branch that conflicts with its base: no merge commit is built. The start is that branch, and the conflicted files
+  // are named, so Desktop leaves the merge in progress in the new worktree for the new task to resolve.
   const clash = folder("clash");
   git(clash, "clone", "-q", bare, ".");
   git(clash, "switch", "-q", "-c", "clash", "origin/pr");
   writeFileSync(join(clash, "b.txt"), "pull request edit\n");
   git(clash, "commit", "-q", "-am", "Edit b on the pull request");
   git(clash, "push", "-q", "origin", "clash");
-  assert.deepEqual(await worktreeHead(ctx, { base: "clash", merge: "main", commits: [] }), { status: "error", code: "merge-conflicts" });
+  const conflicted = await worktreeHead(ctx, { base: "clash", merge: "main", commits: [] });
+  assert.equal(conflicted.status, "ok");
+  if (conflicted.status !== "ok") return;
+  assert.equal(conflicted.sha, git(clash, "rev-parse", "HEAD"));
+  assert.deepEqual(conflicted.merged, { branch: "main", head: upstreamMain });
+  assert.deepEqual(conflicted.conflicts, ["b.txt"]);
+  assert.match(describeGitResult({ ...agentResult(conflicted), path: "/tasks/clash" } as AgentGitResult),
+    / · merging main left in progress with conflicts in b\.txt \(the new task resolves them\) · a new Code task starts there/);
   assert.match(describeGitResult({ status: "error", code: "merge-conflicts" }), /^Git · merge-conflicts · /);
   assert.equal(git(work, "for-each-ref", "refs/tomverse/"), "");
+});
+
+test("A commit in a worktree with a merge in progress completes the merge once every conflict is resolved, and lists what the merge staged", async () => {
+  const { work, ctx } = await repository({ remote: false });
+  git(work, "switch", "-q", "-c", "pr");
+  writeFileSync(join(work, "b.txt"), "pull request\n");
+  // A marker line the pull request's branch already holds, which this task removes: that is no conflict left behind.
+  writeFileSync(join(work, "e.txt"), "<<<<<<< kept by mistake\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "Edit b on the pull request");
+  git(work, "switch", "-q", "main");
+  writeFileSync(join(work, "b.txt"), "main\n");
+  writeFileSync(join(work, "c.txt"), "c\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "Main moves on");
+  const main = git(work, "rev-parse", "HEAD");
+  git(work, "switch", "-q", "pr");
+  const pr = git(work, "rev-parse", "HEAD");
+  // What Desktop leaves in the new worktree: the merge, not committed, with b.txt in conflict and c.txt staged by the merge.
+  assert.equal(spawnSync("git", ["merge", "--no-ff", "--no-commit", "--no-edit", "main"], { cwd: work, env: { ...env, GIT_CONFIG_NOSYSTEM: "1" } }).status, 1);
+  writeFileSync(join(work, "d.txt"), "the task's own change\n");
+  // A conflicted file left out, or one still holding conflict markers, commits nothing.
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["d.txt"] }, "user"), { status: "error", code: "merge-conflicts" });
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "user"), { status: "error", code: "merge-conflicts" });
+  assert.equal(git(work, "rev-parse", "HEAD"), pr);
+  // Staged with conflict markers still in it (no longer unmerged), or a new file holding them: still nothing is committed.
+  git(work, "add", "b.txt");
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "agent", approvals()), { status: "error", code: "merge-conflicts" });
+  writeFileSync(join(work, "b.txt"), "pull request and main\n");
+  writeFileSync(join(work, "d.txt"), "<<<<<<< HEAD\n");
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "agent", approvals()), { status: "error", code: "merge-conflicts" });
+  // A repository's own marker length (conflict-marker-size) is checked too.
+  writeFileSync(join(work, ".gitattributes"), "d.txt conflict-marker-size=4\n");
+  writeFileSync(join(work, "d.txt"), ">>>> main\n");
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "agent", approvals()), { status: "error", code: "merge-conflicts" });
+  rmSync(join(work, ".gitattributes"));
+  writeFileSync(join(work, "d.txt"), "the task's own change\n");
+  // The person's own commit has no card: what the merge staged and they did not select is refused, as any file staged elsewhere.
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "user"), { status: "error", code: "staged-elsewhere" });
+  assert.equal(git(work, "rev-parse", "HEAD"), pr);
+  const cards = approvals();
+  writeFileSync(join(work, "e.txt"), "clean\n");
+  const done = await commitChanges(ctx, { message: "Merge main into pr", paths: ["b.txt", "d.txt", "e.txt"] }, "agent", cards);
+  assert.equal(done.status, "ok");
+  // The card listed what the merge staged too, and the commit has both parents: the merge is complete.
+  assert.deepEqual(cards.views[0]?.commit?.files.map((file) => file.path).sort(), ["b.txt", "c.txt", "d.txt", "e.txt"]);
+  assert.equal(git(work, "rev-list", "--parents", "-n", "1", "HEAD"), [git(work, "rev-parse", "HEAD"), pr, main].join(" "));
+  assert.equal(git(work, "show", "HEAD:c.txt"), "c");
+  assert.equal(git(work, "show", "HEAD:d.txt"), "the task's own change");
+  assert.equal(spawnSync("git", ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"], { cwd: work }).status, 1);
 });
 
 test("An agent's branch keeps the person's uncommitted changes like git switch, and a change the switch would overwrite builds nothing", async () => {
@@ -684,6 +791,12 @@ test("A CLI's tomverse-git branch block is a proposal; a malformed commit list i
   assert.equal(readCliGitProposal(block({ kind: "branch", name: "fix/x", base: "develop", commits: ["HEAD~1"] })), null);
   assert.equal(readCliGitProposal(block({ kind: "branch", name: "fix/x", base: "develop", commits: [] })), null);
   assert.equal(agentGitAction.safeParse({ kind: "branch", name: "fix/x", base: "develop", commits: ["abcdef1"], force: true }).success, false);
+  // A push without a pull request is a proposal only as an update of an existing pull request's branch, never with one.
+  const update = { kind: "publish", remote: "origin", remoteBranch: "feature/x", update: true };
+  assert.deepEqual(readCliGitProposal(block(update)), update);
+  assert.equal(readCliGitProposal(block({ ...update, pullRequest: { title: "t", body: "", base: "develop", draft: true } })), null);
+  assert.equal(readCliGitProposal(block({ kind: "publish", remote: "origin", remoteBranch: "feature/x" })), null);
+  assert.match(describeGitResult({ status: "error", code: "new-branch-needs-pr" }), /^Git · new-branch-needs-pr · /);
 });
 
 test("The approval ledger issues one-time tickets that only a grant and the same fingerprint redeem", () => {
@@ -722,6 +835,7 @@ test("The renderer can ask for neither a force push, a branch deletion nor its o
 
 test("The push is built from the approved commit and never from a forcing or deleting form", () => {
   const source = readFileSync(new URL("../src/host/git-actions.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /--force|--delete|--mirror|--prune|"-f"|"-d"|"-D"|\+refs|--tags|--all/);
+  // The one lease: an update's push lands only while the remote still holds the commit read before the card, which is in the pushed one.
+  assert.doesNotMatch(source, /--force(?!-with-lease=refs\/heads\/" \+ view\.remoteBranch \+ ":" \+ second\.lease)|--delete|--mirror|--prune|"-f"|"-d"|"-D"|\+refs|--tags|--all/);
   assert.match(source, /view\.head \+ ":refs\/heads\/" \+ view\.remoteBranch/);
 });

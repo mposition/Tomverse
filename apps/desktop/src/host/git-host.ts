@@ -113,7 +113,9 @@ export function createGitHost(deps: GitHostDeps) {
       if (result.status === "ok") deps.afterBranchChange?.();
       return agentResult(result);
     }
-    const result = await publishBranch(ctx, { remote: action.remote, remoteBranch: action.remoteBranch, pullRequest: action.pullRequest }, "agent", agentApprovals);
+    // update: only a branch the remote already has (an existing pull request's), checked in publishPlan.
+    const result = await publishBranch(ctx, { remote: action.remote, remoteBranch: action.remoteBranch, pullRequest: action.pullRequest }, "agent", agentApprovals,
+      action.update ? { update: true } : {});
     if (result.status === "ok" && result.pullRequest && "url" in result.pullRequest) await deps.linkPull(result.pullRequest.url).catch(() => undefined);
     return agentResult(result);
   }
