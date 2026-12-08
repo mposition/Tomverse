@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realp
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { createManagedWorktree, discardUnstartedWorktree, readGitProject, readManagedWorktree, worktreeBranch, worktreeRoot } from "../src/host/git-worktree";
+import { abortWorktreeMerge, createManagedWorktree, discardUnstartedWorktree, readGitProject, readManagedWorktree, startWorktreeMerge, worktreeBranch, worktreeRoot } from "../src/host/git-worktree";
 import { assertProjectRoot, bindProjectRoot } from "../src/host/project-root";
 
 const git = (root: string, ...args: string[]) => execFileSync("git",
@@ -146,6 +146,38 @@ test("a task that moves on from a folder holding other work gets a worktree at t
   const refusedId = randomUUID();
   await assert.rejects(createManagedWorktree(source, repo, home, refusedId, base, { start: unrelated }));
   assert.equal(git(root, "branch", "--list", worktreeBranch(refusedId)), "");
+
+  // A pull request's branch whose base does not merge cleanly: the worktree starts on that branch, its changes are read against the base,
+  // and the merge is left in progress there with the conflicted files named.
+  git(root, "switch", "-q", "-c", "pr", baseCommit);
+  writeFileSync(join(root, "tracked.txt"), "pull request");
+  writeFileSync(join(root, "한글.txt"), "pull request");
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "pull request");
+  const prHead = git(root, "rev-parse", "HEAD");
+  git(root, "switch", "-q", "main");
+  writeFileSync(join(root, "tracked.txt"), "main moved");
+  writeFileSync(join(root, "more.txt"), "more");
+  writeFileSync(join(root, "한글.txt"), "main");
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "main moved");
+  const mainHead = git(root, "rev-parse", "HEAD");
+  const latest = { ref: "refs/heads/main", commit: mainHead };
+  await assert.rejects(createManagedWorktree(source, repo, home, randomUUID(), latest, { start: prHead }));
+  await assert.rejects(createManagedWorktree(source, repo, home, randomUUID(), latest, { start: prHead, merging: baseCommit }));
+  const merging = await createManagedWorktree(source, repo, home, randomUUID(), latest, { start: prHead, merging: mainHead });
+  assert.equal(git(merging.project.path, "rev-parse", "HEAD"), prHead);
+  // Desktop's Git reads no global identity, and the repository has none: the merge starts all the same. Paths are named as Git has them.
+  assert.throws(() => execFileSync("git", ["config", "user.name"], { cwd: merging.project.path, stdio: "ignore", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }));
+  assert.deepEqual(await startWorktreeMerge(repo, merging, mainHead), ["tracked.txt", "한글.txt"]);
+  assert.equal(git(merging.project.path, "rev-parse", "MERGE_HEAD"), mainHead);
+  assert.equal(readFileSync(join(merging.project.path, "more.txt"), "utf8"), "more");
+  assert.deepEqual(readManagedWorktree(home, merging.project.path)?.info.base, latest);
+  // A stop while the merge ran: the merge is taken back, and the unchanged worktree goes.
+  await abortWorktreeMerge(repo, merging);
+  await discardUnstartedWorktree(repo, home, merging, prHead);
+  assert.equal(existsSync(merging.project.path), false);
+  writeFileSync(join(root, "tracked.txt"), "other work");
 
   // The run that asked was stopped while the worktree was made: an unchanged one goes again, one with a change stays.
   const stoppedId = randomUUID();

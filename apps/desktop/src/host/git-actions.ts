@@ -8,7 +8,7 @@ import type {
 } from "../git-actions-contract";
 import { assertNoWorktreeOverrides } from "./git-worktree";
 import { ApprovalLedger, digestOf } from "./git-approval-ledger";
-import { cleanExternalText, createPullRequest, githubRepoOfRemote, readGhStatus, type GhRunner } from "./github-cli";
+import { cleanExternalText, createPullRequest, githubRepoOfRemote, openPullRequestFor, readGhStatus, type GhRunner } from "./github-cli";
 import { acpSecretPath } from "./provider-cli-acp";
 import { resolveProgram, runProgram, type ProcessResult } from "./tool-process";
 
@@ -315,7 +315,32 @@ async function stagedUnseenSafe(ctx: GitContext, index: string, selected: Readon
 
 const label = (file: GitFileStatus) => (file.index !== " " && file.index !== "?" ? file.index : file.worktree);
 
-async function commitPlan(ctx: GitContext, input: { message: string; paths: string[] }) {
+/**
+ * Whether a file that differs from HEAD (in the working tree, or in the index: what the commit records) holds a line that opens or
+ * closes a conflict, anywhere in its content: a marker on a line the merge left unchanged counts, one this change removed does not.
+ */
+async function holdsConflictMarkers(ctx: GitContext, scope: "HEAD" | "--cached", index: { index?: string } = {}): Promise<boolean | null> {
+  const changed = await ctx.run(["diff", scope, "--name-only", "-z"], { timeoutMs: 60_000, ...index });
+  if (changed.code !== 0) return null;
+  const paths = changed.stdout.split("\0").filter(Boolean);
+  if (!paths.length) return false;
+  // A repository may set its own marker length (the conflict-marker-size attribute): the shortest one any changed path has, at most 7.
+  const attrs = await ctx.run(["check-attr", "--stdin", "-z", "conflict-marker-size"], { input: paths.join("\0") + "\0", timeoutMs: 60_000 });
+  const fields = attrs.code === 0 ? attrs.stdout.split("\0") : [];
+  let size = 7;
+  for (let at = 2; at < fields.length; at += 3) if (/^\d+$/.test(fields[at]!)) size = Math.min(size, Math.max(1, Number(fields[at])));
+  const pattern = "^(<{" + size + ",}|>{" + size + ",})( |$)";
+  // In groups, so the command line stays short however many files the merge brought in. Exit 1: no match.
+  for (let at = 0; at < paths.length; at += 100) {
+    const found = await ctx.run(["grep", ...(scope === "--cached" ? ["--cached"] : []), "-I", "-l", "-E", pattern, "--", ...paths.slice(at, at + 100)],
+      { timeoutMs: 60_000, ...index });
+    if (found.code === 0) return true;
+    if (found.code !== 1) return null;
+  }
+  return false;
+}
+
+async function commitPlan(ctx: GitContext, input: { message: string; paths: string[] }, origin: "user" | "agent") {
   const files = await changedFiles(ctx);
   if (!files) return fail("unavailable");
   const wanted = new Set(input.paths);
@@ -323,11 +348,29 @@ async function commitPlan(ctx: GitContext, input: { message: string; paths: stri
   if (wanted.size !== input.paths.length || input.paths.some((path) => !known.has(path))) return fail("unknown-path");
   const staged = await ctx.run(["diff", "--cached", "--name-only", "-z"], { timeoutMs: 30_000 });
   if (staged.code !== 0) return fail("unavailable");
-  // The commit must contain exactly what was selected: files someone already staged elsewhere would ride along unseen.
-  if (staged.stdout.split("\0").filter(Boolean).some((path) => !wanted.has(path))) return fail("staged-elsewhere");
+  const stagedPaths = staged.stdout.split("\0").filter(Boolean);
+  // A merge in progress (a worktree whose pull request's base was merged in with conflicts): this commit completes it. Every conflicted
+  // file must be selected, and no change against HEAD may still hold conflict markers. An agent's commit takes what the merge staged too,
+  // listed on its card; the person's own commit (the Git panel, no card) still commits only what they selected.
+  const mergeHead = await text(ctx, ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]);
+  if (mergeHead) {
+    const unmerged = await ctx.run(["diff", "--name-only", "-z", "--diff-filter=U"], { timeoutMs: 30_000 });
+    if (unmerged.code !== 0) return fail("unavailable");
+    if (unmerged.stdout.split("\0").filter(Boolean).some((path) => !wanted.has(path))) return fail("merge-conflicts");
+    const markers = await holdsConflictMarkers(ctx, "HEAD");
+    if (markers === null) return fail("unavailable");
+    if (markers) return fail("merge-conflicts");
+  }
+  if ((!mergeHead || origin === "user") && stagedPaths.some((path) => !wanted.has(path))) {
+    // The commit must contain exactly what was selected: files someone already staged elsewhere would ride along unseen.
+    return fail("staged-elsewhere");
+  }
+  const paths = [...input.paths, ...new Set(stagedPaths.filter((path) => !wanted.has(path)))];
+  const status = (path: string) => { const file = known.get(path); return file ? label(file) : "M"; };
   const head = await text(ctx, ["rev-parse", "--verify", "HEAD"]);
-  const view: GitApprovalView["commit"] = { message: input.message, files: input.paths.map((path) => ({ path: cleanExternalText(path, 400), status: label(known.get(path)!) })) };
-  return { view, digest: digestOf({ repository: ctx.top, head, message: input.message, files: [...input.paths].sort().map((path) => [path, label(known.get(path)!)]) }) };
+  const view: GitApprovalView["commit"] = { message: input.message, files: paths.map((path) => ({ path: cleanExternalText(path, 400), status: status(path) })) };
+  return { view, merging: Boolean(mergeHead),
+    digest: digestOf({ repository: ctx.top, head, mergeHead, message: input.message, files: [...paths].sort().map((path) => [path, status(path)]) }) };
 }
 
 /**
@@ -337,18 +380,19 @@ async function commitPlan(ctx: GitContext, input: { message: string; paths: stri
 export async function commitChanges(ctx: GitContext, input: { message: string; paths: string[] }, origin: "user" | "agent", approvals?: GitApprovals):
   Promise<{ status: "ok"; sha: string } | GitFailure> {
   if (ctx.blocked) return fail("config-blocked");
-  const plan = await commitPlan(ctx, input);
+  const plan = await commitPlan(ctx, input, origin);
   if ("status" in plan) return plan;
   let unseen: UnseenCheck | undefined;
   if (origin === "agent") {
     if (!approvals) return fail("denied");
     const ticket = approvals.ledger.issue(plan.digest);
     let approved = false;
-    unseen = { safe: async () => commitUnseenSafe(ctx, input), granted: false };
+    // Completing a merge commits files the agent did not select: that always needs the person's card.
+    unseen = { safe: async () => !plan.merging && commitUnseenSafe(ctx, input), granted: false };
     try { approved = await approvals.request({ kind: "commit", origin, repository: ctx.top, commit: plan.view }, ticket, unseen); }
     catch { approved = false; }
     if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
-    const again = await commitPlan(ctx, input);
+    const again = await commitPlan(ctx, input, origin);
     if ("status" in again) { approvals.ledger.revoke(ticket); return again; }
     if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
     if (!approvals.ledger.redeem(ticket, again.digest)) return fail("changed");
@@ -362,6 +406,12 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
     if (added.code !== 0) return fail("commit-failed");
     // What `git add` recorded may differ from what was checked before it: read again, in the copy, before anything is committed.
     if (own && !await stagedUnseenSafe(ctx, own.path, new Set(input.paths)).catch(() => false)) return fail("changed");
+    if (plan.merging) {
+      // What the merge commit records: no staged change against HEAD may hold conflict markers, a new file's included.
+      const markers = await holdsConflictMarkers(ctx, "--cached", index);
+      if (markers === null) return fail("unavailable");
+      if (markers) return fail("merge-conflicts");
+    }
     if (approvals && !stillOn(approvals, unseen)) return fail("denied");
     const committed = await ctx.run(["commit", "-q", "-m", input.message], { timeoutMs: 60_000, ...index });
     if (committed.code !== 0) {
@@ -376,11 +426,13 @@ export async function commitChanges(ctx: GitContext, input: { message: string; p
   return sha ? { status: "ok", sha } : fail("commit-failed");
 }
 
-type PublishPlan = { view: NonNullable<GitApprovalView["publish"]>; digest: string; draft?: PullRequestDraft; repo?: string };
+type PublishPlan = { view: NonNullable<GitApprovalView["publish"]>; digest: string; draft?: PullRequestDraft; repo?: string;
+  /** An update's remote branch as read before the card: the push lands only while the remote still holds exactly this commit. */
+  lease?: string };
 
 const protectedBranches = new Set(["main", "master"]);
 
-async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: string | null = null): Promise<PublishPlan | GitFailure> {
+async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: string | null = null, update?: true): Promise<PublishPlan | GitFailure> {
   if (ctx.blocked) return fail("config-blocked");
   const branch = await text(ctx, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (!branch) return fail("detached");
@@ -395,12 +447,34 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: s
   const defaultBranch = await defaultBranchOf(ctx, chosen.name);
   // Never straight to the default branch: it goes through a branch and a pull request.
   if (protectedBranches.has(remoteBranch) || remoteBranch === defaultBranch) return fail("default-branch");
-  const log = await ctx.run(["log", head, "--not", "--remotes=" + chosen.name, "--format=%H%x1f%an%x1f%s", "-n", String(MAX_COMMITS + 1)], { timeoutMs: 30_000 });
+  let lease: string | undefined;
+  if (update) {
+    // An update reaches only a branch the remote has now, read from the one push address; a new branch goes with its draft pull request.
+    const listed = await ctx.run(["ls-remote", "--heads", chosen.url, "refs/heads/" + remoteBranch], { timeoutMs: 60_000 });
+    if (listed.code !== 0) return fail("unavailable");
+    const found = listed.stdout.split("\n").find((line) => line.endsWith("\trefs/heads/" + remoteBranch));
+    if (!found) return fail("new-branch-needs-pr");
+    // And only the branch of an open pull request in that repository: any other branch goes with a draft pull request of its own.
+    const updated = ctx.githubRepo(chosen.url);
+    if (!updated) return fail("pr-needs-github");
+    const gh = await readGhStatus(ctx.gh);
+    if (gh.state !== "ready" || !ctx.gh) return fail(gh.state === "signed-out" ? "gh-signed-out" : "gh-missing");
+    const open = await openPullRequestFor(ctx.gh, updated, remoteBranch, ctx.top);
+    if (open === undefined) return fail("unavailable");
+    if (!open) return fail("new-branch-needs-pr");
+    lease = found.split("\t")[0]!;
+    if (!objectId.test(lease)) return fail("unavailable");
+    // A fast-forward of what the remote holds now: that commit must be in the branch pushed (it started from the pull request's branch).
+    if ((await ctx.run(["merge-base", "--is-ancestor", lease, head])).code !== 0) return fail("push-rejected");
+  }
+  // What the push sends: for an update, the commits past the pull request's branch as just read; otherwise those no remote-tracking branch has.
+  const sent = lease ? [lease] : ["--remotes=" + chosen.name];
+  const log = await ctx.run(["log", head, "--not", ...sent, "--format=%H%x1f%an%x1f%s", "-n", String(MAX_COMMITS + 1)], { timeoutMs: 30_000 });
   if (log.code !== 0) return fail("unavailable");
   const rows = log.stdout.split("\n").filter(Boolean).map((line) => line.split("\x1f"));
   const commits = rows.slice(0, MAX_COMMITS).map(([sha = "", author = "", subject = ""]) => ({ sha, author: cleanExternalText(author, 100), subject: cleanExternalText(subject, 200) }));
   if (!commits.length && !input.pullRequest) return fail("nothing-to-publish");
-  const total = rows.length > MAX_COMMITS ? await text(ctx, ["rev-list", "--count", head, "--not", "--remotes=" + chosen.name]) : String(rows.length);
+  const total = rows.length > MAX_COMMITS ? await text(ctx, ["rev-list", "--count", head, "--not", ...sent]) : String(rows.length);
   if (!total || !/^\d+$/.test(total)) return fail("unavailable");
   const files = await changedFiles(ctx);
   let pullRequest: NonNullable<GitApprovalView["publish"]>["pullRequest"];
@@ -436,7 +510,7 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: s
     moreCommits: Math.max(0, Number(total) - commits.length), uncommitted: files?.length ?? 0, ...(pullRequest ? { pullRequest } : {}),
   };
   // The raw address binds the digest, so a changed remote is caught even when its masked display is the same.
-  return { view, digest: digestOf({ repository: ctx.top, view, rawRemote: chosen.url }), ...(input.pullRequest ? { draft: input.pullRequest } : {}), ...(repo ? { repo } : {}) };
+  return { view, digest: digestOf({ repository: ctx.top, view, rawRemote: chosen.url, ...(lease ? { lease } : {}) }), ...(lease ? { lease } : {}), ...(input.pullRequest ? { draft: input.pullRequest } : {}), ...(repo ? { repo } : {}) };
 }
 
 /**
@@ -471,16 +545,18 @@ const rejected = /rejected|non-fast-forward|fetch first|stale info|protected bra
  * the branch, the commits that go up and the pull request text. After the approval the plan is read again: if it differs by even one
  * commit the action is refused. The push names the approved commit, never a force, never a deletion, never the default branch.
  */
-export async function publishBranch(ctx: GitContext, input: GitPublishInput, origin: "user" | "agent", approvals: GitApprovals):
-  Promise<GitPublishResult | GitFailure> {
+export async function publishBranch(ctx: GitContext, input: GitPublishInput, origin: "user" | "agent", approvals: GitApprovals,
+  /** update: only a branch the remote already has, with no pull request (an agent updating an existing pull request). */
+  { update }: { update?: true } = {}): Promise<GitPublishResult | GitFailure> {
+  if (update && input.pullRequest) return fail("invalid-name");
   const freshBase = await fetchBase(ctx, input);
-  try { return await publishWithBase(ctx, input, origin, approvals, freshBase); }
+  try { return await publishWithBase(ctx, input, origin, approvals, freshBase, update); }
   finally { if (freshBase) await ctx.run(["update-ref", "--stdin"], { input: "delete " + freshBase + "\n" }); }
 }
 
-async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: "user" | "agent", approvals: GitApprovals, freshBase: string | null):
-  Promise<GitPublishResult | GitFailure> {
-  const first = await publishPlan(ctx, input, freshBase);
+async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: "user" | "agent", approvals: GitApprovals, freshBase: string | null,
+  update?: true): Promise<GitPublishResult | GitFailure> {
+  const first = await publishPlan(ctx, input, freshBase, update);
   if ("status" in first) return first;
   // An agent's pull request that conflicts with the base just fetched goes back to the agent before any card: it rebuilds the
   // branch from the base. Against a base that could not be fetched the conflict is only a warning on the card.
@@ -491,12 +567,15 @@ async function publishWithBase(ctx: GitContext, input: GitPublishInput, origin: 
   try { approved = await approvals.request({ kind: "publish", origin, repository: ctx.top, publish: first.view }, ticket, unseen); }
   catch { approved = false; }
   if (!approved) { approvals.ledger.revoke(ticket); return fail("denied"); }
-  const second = await publishPlan(ctx, input, freshBase);
+  const second = await publishPlan(ctx, input, freshBase, update);
   if ("status" in second) { approvals.ledger.revoke(ticket); return second; }
   if (!await ctx.checkConfig() || !stillOn(approvals, unseen)) { approvals.ledger.revoke(ticket); return fail("denied"); }
   if (!approvals.ledger.redeem(ticket, second.digest)) return fail("changed");
   const { view } = second;
-  const pushed = await ctx.run(["push", "--porcelain", "--no-verify", "--no-recurse-submodules", view.remote.name, view.head + ":refs/heads/" + view.remoteBranch],
+  // An update carries a lease on the commit read before the card: a branch deleted or moved meanwhile rejects the push instead of being
+  // made again, and since that commit is in the one pushed, what lands is a fast-forward, never an overwrite.
+  const lease = second.lease ? ["--force-with-lease=refs/heads/" + view.remoteBranch + ":" + second.lease] : [];
+  const pushed = await ctx.run(["push", "--porcelain", "--no-verify", "--no-recurse-submodules", ...lease, view.remote.name, view.head + ":refs/heads/" + view.remoteBranch],
     { timeoutMs: 180_000 });
   if (pushed.code !== 0) return fail(rejected.test(pushed.stderr + pushed.stdout) ? "push-rejected" : "push-failed");
   // Track the remote branch when Git has it; the push itself already succeeded.
@@ -575,7 +654,7 @@ async function replayOnBase(ctx: GitContext, commits: readonly string[], baseRef
 
 export type GitWorktreeInput = { base: string; merge?: string; remote?: string; commits: string[] };
 export type GitWorktreeHead = { status: "ok"; base: string; baseHead: string; sha: string; replayed: number; skipped: number;
-  merged?: { branch: string; head: string } };
+  merged?: { branch: string; head: string }; conflicts?: string[] };
 
 /**
  * The start of a new worktree for the agent's task (agentGitAction "worktree"), when the folder it works in holds other work. The base is
@@ -584,7 +663,8 @@ export type GitWorktreeHead = { status: "ok"; base: string; baseHead: string; sh
  *
  * With `merge`, `base` is an existing pull request's own branch and `merge` its base: that branch, fetched the same way, is merged into
  * the start as a merge commit (never a rebase), so the start descends from the pull request's branch and the new task updates the same
- * pull request with a plain push. A merge with conflicts builds nothing.
+ * pull request with a plain push. A merge with conflicts builds no merge commit: the start is the pull request's branch, and the caller
+ * leaves the merge in progress in the new worktree (`conflicts`) for the new task to resolve and commit.
  */
 export async function worktreeHead(ctx: GitContext, input: GitWorktreeInput): Promise<GitWorktreeHead | GitFailure> {
   if (ctx.managed) return fail("managed-worktree");
@@ -612,9 +692,13 @@ export async function worktreeHead(ctx: GitContext, input: GitWorktreeInput): Pr
     result.merged = { branch: input.merge, head: mergeHead };
     // Already in the pull request's branch: nothing to merge.
     if ((await ctx.run(["merge-base", "--is-ancestor", mergeHead, replay.head])).code === 0) return result;
-    const merged = await ctx.run(["merge-tree", "--write-tree", "--no-messages", replay.head, mergeHead], { timeoutMs: 60_000 });
-    if (merged.code === 1) return fail("merge-conflicts");
-    const tree = merged.code === 0 ? merged.stdout.split("\n")[0]!.trim() : "";
+    // -z: the tree, then each conflicted path as Git has it (never C-quoted), NUL-terminated.
+    const merged = await ctx.run(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", replay.head, mergeHead], { timeoutMs: 60_000 });
+    if (merged.code === 1) {
+      const conflicts = merged.stdout.split("\0").slice(1).filter(Boolean);
+      return conflicts.length ? { ...result, conflicts } : fail("unavailable");
+    }
+    const tree = merged.code === 0 ? merged.stdout.split("\0")[0]!.trim() : "";
     if (!objectId.test(tree)) return fail("unavailable");
     const made = await ctx.run(["commit-tree", "--no-gpg-sign", tree, "-p", replay.head, "-p", mergeHead, "-F", "-"],
       { input: "Merge branch '" + input.merge + "' into " + input.base + "\n" });
@@ -673,7 +757,7 @@ export async function rebuildBranch(ctx: GitContext, input: GitBranchInput, appr
 export const agentResult = (result: { status: "ok"; sha: string } | GitPublishResult | GitBranchResult | GitWorktreeHead | GitFailure): AgentGitResult => {
   if (result.status === "ok") {
     if ("baseHead" in result) return { status: "worktree", base: result.base, baseHead: result.baseHead, sha: result.sha, replayed: result.replayed, skipped: result.skipped,
-      ...(result.merged ? { merged: result.merged } : {}) };
+      ...(result.merged ? { merged: result.merged } : {}), ...(result.conflicts ? { conflicts: result.conflicts } : {}) };
     if ("replayed" in result) return { status: "branched", branch: result.branch, base: result.base, sha: result.sha, replayed: result.replayed, skipped: result.skipped };
     return "remote" in result ? { status: "published", remote: result.remote, branch: result.branch, sha: result.sha, ...(result.pullRequest ? { pullRequest: result.pullRequest } : {}) }
       : { status: "committed", sha: result.sha };

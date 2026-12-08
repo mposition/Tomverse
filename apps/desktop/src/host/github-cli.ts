@@ -274,4 +274,17 @@ export async function createPullRequest(run: GhRunner, repo: string, head: strin
   return created.code === null || created.code === 0 || rows.data.length >= 100 ? { state: "unknown" } : { state: "failed" };
 }
 
+/** The open pull request whose head is this repository's branch: its address, null when there is none, undefined when GitHub could not say. */
+export async function openPullRequestFor(run: GhRunner, repo: string, head: string, cwd: string): Promise<string | null | undefined> {
+  const listed = await run(["pr", "list", "--repo", repo, "--head", head, "--state", "open", "--json", "url,isCrossRepository,headRefName", "--limit", "100"],
+    { cwd, timeoutMs: 30_000 });
+  const rows = z.array(z.object({ url: z.string(), isCrossRepository: z.boolean(), headRefName: z.string() })).safeParse(parseJson(listed.stdout));
+  if (listed.code !== 0 || !rows.success) return undefined;
+  for (const row of rows.data) {
+    const url = githubPullUrl(row.url);
+    if (!row.isCrossRepository && row.headRefName === head && url?.repo.toLowerCase() === repo.toLowerCase()) return url.url;
+  }
+  return rows.data.length >= 100 ? undefined : null;
+}
+
 export const ghFixtureFile = (profile: string) => join(profile, "gh-fixture.json");
