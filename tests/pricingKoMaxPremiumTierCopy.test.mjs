@@ -17,6 +17,15 @@ test("Korean Max card names Premium as a model tier, not an unexplained plan", (
   );
 });
 
+test("every Max card states the same model comparison limit as the Pro card", () => {
+  const all = { ko: pricingPageContent.ko, en: pricingPageContent.en, ...pricingPageTranslations };
+  for (const [lang, copy] of Object.entries(all)) {
+    const compare = copy.plans.ticks.pro.find((tick) => /3/.test(tick));
+    assert.ok(compare, `${lang} Pro card states the comparison limit`);
+    assert.ok(copy.plans.ticks.max.includes(compare), `${lang} Max card states the comparison limit`);
+  }
+});
+
 test("every Max card links its fair-use policy name to the terms section that states it", () => {
   const all = { ko: pricingPageContent.ko, en: pricingPageContent.en, ...pricingPageTranslations };
   assert.equal(Object.keys(all).length, 8);

@@ -161,17 +161,18 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
 
       <section className="mx-auto max-w-6xl px-4 py-8 sm:px-6" aria-labelledby="help-common-tasks">
         <h2 id="help-common-tasks" className="text-2xl font-black tracking-tight">{ui.commonTasks}</h2>
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-5 grid gap-2 sm:grid-cols-2 sm:gap-3 lg:grid-cols-3">
           {popular.map((meta) => {
             const words = copy.guides[meta.id];
             const category = HELP_CATEGORIES.find((entry) => entry.id === meta.category)!;
             return (
-              <Link key={meta.id} href={helpGuideHref(lang, meta.id)} data-testid="help-common-task" className="group flex gap-4 rounded-2xl border border-zinc-200 bg-zinc-50 p-5 hover:border-blue-400 dark:border-zinc-800 dark:bg-zinc-900/50 dark:hover:border-blue-500">
+              <Link key={meta.id} href={helpGuideHref(lang, meta.id)} data-testid="help-common-task" className="group flex gap-3 rounded-2xl border border-zinc-200 bg-zinc-50 px-4 py-3 sm:gap-4 sm:p-5 hover:border-blue-400 dark:border-zinc-800 dark:bg-zinc-900/50 dark:hover:border-blue-500">
                 <span aria-hidden="true" className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${category.dot}`} />
                 <span className="min-w-0">
                   <span className="block font-bold">{words.title}</span>
-                  <span className="mt-1 block text-sm leading-6 text-zinc-600 dark:text-zinc-400">{words.summary}</span>
-                  <span className="mt-2 block text-xs font-medium text-zinc-700 dark:text-zinc-300">{fill(ui.stepsAndMinutes, { steps: meta.steps.length, minutes: meta.minutes })}</span>
+                  {/* Phones keep title and steps only, so the by-feature guides start sooner. */}
+                  <span className="mt-1 hidden text-sm leading-6 text-zinc-600 dark:text-zinc-400 sm:block">{words.summary}</span>
+                  <span className="mt-1 block text-xs sm:mt-2 font-medium text-zinc-700 dark:text-zinc-300">{fill(ui.stepsAndMinutes, { steps: meta.steps.length, minutes: meta.minutes })}</span>
                 </span>
               </Link>
             );
@@ -198,12 +199,13 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
                   <span className="ml-auto text-xs text-zinc-500">{entries.length}</span>
                 </div>
                 <p className="mt-2 text-sm leading-6 text-zinc-600 dark:text-zinc-400">{copy.categories[category.id].description}</p>
-                <ul className="mt-3 space-y-0.5">
+                <ul className="mt-3 space-y-1.5">
                   {entries.map((entry) => (
                     <li key={entry.id}>
-                      <Link href={helpGuideHref(lang, entry.id)} className="flex min-h-9 items-center text-sm text-zinc-700 hover:text-blue-600 dark:text-zinc-300 dark:hover:text-blue-400">
-                        <span aria-hidden="true" className="mr-1.5 text-zinc-400">›</span>
-                        {copy.guides[entry.id].title}
+                      {/* Wrapped titles hang under their first line, not under the chevron. */}
+                      <Link href={helpGuideHref(lang, entry.id)} data-testid="help-category-link" className="flex min-h-9 items-start py-1.5 text-sm leading-5 text-zinc-700 hover:text-blue-600 dark:text-zinc-300 dark:hover:text-blue-400">
+                        <span aria-hidden="true" className="mr-1.5 shrink-0 text-zinc-400">›</span>
+                        <span className="min-w-0">{copy.guides[entry.id].title}</span>
                       </Link>
                     </li>
                   ))}

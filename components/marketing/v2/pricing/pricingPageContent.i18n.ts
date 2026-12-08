@@ -34,7 +34,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
       ticks: {
         free: ["使用精选模型", "精选高费用模型每月有使用次数限制", "比较最多 3 个模型", "登录后可附加文件、分享和下载 — 附件开启时：每条消息 10 个文件 · 每个 50 MiB · 合计 100 MiB"],
         pro: ["使用所有可用模型", "每月积分按各模型的积分消耗扣除", "并排比较最多 3 个模型", "附加文件和 Google Drive 文件 — 附件开启时：每条消息 10 个文件 · 每个 50 MiB · 合计 100 MiB"],
-        max: ["使用所有可用模型", "Premium 用量受每月积分及公平使用政策约束", "附件开启时：每条消息 10 个文件 · 每个 50 MiB · 合计 100 MiB", "适合经常使用高级模型和处理长文档"],
+        max: ["使用所有可用模型", "并排比较最多 3 个模型", "Premium 用量受每月积分及公平使用政策约束", "附件开启时：每条消息 10 个文件 · 每个 50 MiB · 合计 100 MiB", "适合经常使用高级模型和处理长文档"],
       },
       lockedNote: "不能使用 Pro 及以上专属模型。",
       fairUseLink: "公平使用政策",
@@ -170,7 +170,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
       ticks: {
         free: ["使用精選模型", "精選高費用模型每月有使用次數限制", "比較最多 3 個模型", "登入後可附加檔案、分享和下載 — 附件開啟時：每則訊息 10 個檔案 · 每個 50 MiB · 合計 100 MiB"],
         pro: ["使用所有可用模型", "每月點數依各模型的點數消耗扣除", "並排比較最多 3 個模型", "附加檔案和 Google Drive 檔案 — 附件開啟時：每則訊息 10 個檔案 · 每個 50 MiB · 合計 100 MiB"],
-        max: ["使用所有可用模型", "Premium 用量受每月點數及公平使用政策約束", "附件開啟時：每則訊息 10 個檔案 · 每個 50 MiB · 合計 100 MiB", "適合經常使用進階模型和處理長文件"],
+        max: ["使用所有可用模型", "並排比較最多 3 個模型", "Premium 用量受每月點數及公平使用政策約束", "附件開啟時：每則訊息 10 個檔案 · 每個 50 MiB · 合計 100 MiB", "適合經常使用進階模型和處理長文件"],
       },
       lockedNote: "無法使用 Pro 以上專屬的模型。",
       fairUseLink: "公平使用政策",
@@ -324,6 +324,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         ],
         max: [
           "Accès à tous les modèles disponibles",
+          "Comparez jusqu’à 3 modèles côte à côte",
           "Usage Premium soumis aux crédits mensuels et à la politique d’usage équitable",
           "Si les pièces jointes sont activées : 10 fichiers par message · 50 Mio chacun · 100 Mio au total",
           "Pour l’usage fréquent de modèles avancés et de longs documents",
@@ -528,6 +529,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         ],
         max: [
           "Zugriff auf alle verfügbaren Modelle",
+          "Bis zu 3 Modelle nebeneinander vergleichen",
           "Premium-Nutzung unterliegt Monats-Credits und der Fair-Use-Richtlinie",
           "Wenn Anhänge aktiviert sind: 10 Dateien pro Nachricht · je 50 MiB · insgesamt 100 MiB",
           "Für häufige Arbeit mit fortgeschrittenen Modellen und langen Dokumenten",
@@ -737,6 +739,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         ],
         max: [
           "Acceso a todos los modelos disponibles",
+          "Compara hasta 3 modelos lado a lado",
           "Uso Premium sujeto a créditos mensuales y a la política de uso justo",
           "Con adjuntos habilitados: 10 archivos por mensaje · 50 MiB cada uno · 100 MiB en total",
           "Para el uso frecuente de modelos avanzados y documentos largos",
@@ -941,6 +944,7 @@ export const pricingPageTranslations: Record<Exclude<Language, "ko" | "en">, Pri
         ],
         max: [
           "Acesso a todos os modelos disponíveis",
+          "Compare até 3 modelos lado a lado",
           "Uso Premium sujeito aos créditos mensais e à Política de Uso Justo",
           "Com anexos ativados: 10 arquivos por mensagem · 50 MiB cada · 100 MiB no total",
           "Para uso frequente de modelos avançados e documentos longos",

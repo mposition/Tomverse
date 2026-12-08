@@ -80,6 +80,7 @@ type Copy = {
   errorPrNeedsGithub: string;
   errorPrSameBranch: string;
   errorPrConflicts: string;
+  errorMergeConflicts: string;
   errorDenied: string;
   errorChanged: string;
   errorPushRejected: string;
@@ -228,6 +229,7 @@ export const desktopGitCopy = {
     errorPrNeedsGithub: "Pull requests are only created for GitHub remotes.",
     errorPrSameBranch: "The pull request target must differ from the pushed branch.",
     errorPrConflicts: "The branch conflicts with the latest base. Create a new branch from the base with only this task's commits.",
+    errorMergeConflicts: "A merge is in progress. Select every conflicted file and remove its conflict markers, then commit again.",
     errorDenied: "Not approved. Nothing was sent.",
     errorChanged: "The repository changed while you were reviewing. Nothing was sent; review it again.",
     errorPushRejected: "The remote rejected the push because its branch has other commits. Nothing was overwritten.",
@@ -374,6 +376,7 @@ export const desktopGitCopy = {
     errorPrNeedsGithub: "PR은 GitHub 원격에만 만들 수 있습니다.",
     errorPrSameBranch: "PR 대상 브랜치는 푸시하는 브랜치와 달라야 합니다.",
     errorPrConflicts: "브랜치가 최신 기준 브랜치와 충돌합니다. 기준 브랜치에서 새 브랜치를 만들고 이 작업의 커밋만 옮겨 주세요.",
+    errorMergeConflicts: "병합이 진행 중입니다. 충돌한 파일을 모두 선택하고 충돌 표시를 지운 뒤 다시 커밋해 주세요.",
     errorDenied: "승인되지 않았습니다. 아무것도 전송하지 않았습니다.",
     errorChanged: "검토하는 동안 저장소가 바뀌었습니다. 아무것도 전송하지 않았으니 다시 검토하세요.",
     errorPushRejected: "원격 브랜치에 다른 커밋이 있어 푸시가 거부되었습니다. 아무것도 덮어쓰지 않았습니다.",
@@ -520,6 +523,7 @@ export const desktopGitCopy = {
     errorPrNeedsGithub: "只能为 GitHub 远程仓库创建拉取请求。",
     errorPrSameBranch: "拉取请求的目标分支必须与推送的分支不同。",
     errorPrConflicts: "该分支与最新的目标分支冲突。请从目标分支新建分支，只带上本任务的提交。",
+    errorMergeConflicts: "正在进行合并。请选中所有冲突文件并删除冲突标记，然后再次提交。",
     errorDenied: "未批准，未发送任何内容。",
     errorChanged: "你在审核期间仓库发生了变化。未发送任何内容，请重新审核。",
     errorPushRejected: "远程拒绝了推送，因为其分支上有其他提交。未覆盖任何内容。",
@@ -666,6 +670,7 @@ export const desktopGitCopy = {
     errorPrNeedsGithub: "只能為 GitHub 遠端建立拉取請求。",
     errorPrSameBranch: "拉取請求的目標分支必須與推送的分支不同。",
     errorPrConflicts: "此分支與最新的目標分支衝突。請從目標分支建立新分支，只帶上本工作的提交。",
+    errorMergeConflicts: "正在進行合併。請選取所有衝突檔案並刪除衝突標記，然後再次提交。",
     errorDenied: "未核准。未傳送任何內容。",
     errorChanged: "你審核期間儲存庫已變更。未傳送任何內容，請重新審核。",
     errorPushRejected: "遠端因其分支上有其他提交而拒絕推送。未覆寫任何內容。",
@@ -812,6 +817,7 @@ export const desktopGitCopy = {
     errorPrNeedsGithub: "Les pull requests ne sont créées que pour les dépôts distants GitHub.",
     errorPrSameBranch: "La branche cible de la pull request doit être différente de la branche poussée.",
     errorPrConflicts: "La branche est en conflit avec la base à jour. Créez une branche depuis la base avec uniquement les commits de cette tâche.",
+    errorMergeConflicts: "Une fusion est en cours. Sélectionnez chaque fichier en conflit et retirez ses marqueurs de conflit, puis validez à nouveau.",
     errorDenied: "Non approuvé. Rien n’a été envoyé.",
     errorChanged: "Le dépôt a changé pendant votre vérification. Rien n’a été envoyé ; vérifiez à nouveau.",
     errorPushRejected: "Le dépôt distant a refusé le push, car sa branche contient d’autres commits. Rien n’a été écrasé.",
@@ -958,6 +964,7 @@ export const desktopGitCopy = {
     errorPrNeedsGithub: "Pull Requests werden nur für GitHub-Remotes erstellt.",
     errorPrSameBranch: "Das Ziel des Pull Requests muss sich vom gepushten Branch unterscheiden.",
     errorPrConflicts: "Der Branch steht im Konflikt mit der aktuellen Basis. Erstellen Sie einen neuen Branch von der Basis mit nur den Commits dieser Aufgabe.",
+    errorMergeConflicts: "Ein Merge läuft. Wählen Sie jede Datei mit Konflikt aus und entfernen Sie die Konfliktmarkierungen, dann committen Sie erneut.",
     errorDenied: "Nicht freigegeben. Es wurde nichts gesendet.",
     errorChanged: "Das Repository hat sich während deiner Prüfung geändert. Es wurde nichts gesendet; prüfe es erneut.",
     errorPushRejected: "Der Remote hat den Push abgelehnt, weil sein Branch weitere Commits hat. Nichts wurde überschrieben.",
@@ -1104,6 +1111,7 @@ export const desktopGitCopy = {
     errorPrNeedsGithub: "Los pull requests solo se crean para remotos de GitHub.",
     errorPrSameBranch: "La rama de destino del pull request debe ser distinta de la rama enviada.",
     errorPrConflicts: "La rama entra en conflicto con la base actual. Crea una rama nueva desde la base solo con los commits de esta tarea.",
+    errorMergeConflicts: "Hay una fusión en curso. Selecciona cada archivo en conflicto y quita sus marcas de conflicto; después vuelve a hacer el commit.",
     errorDenied: "No aprobado. No se envió nada.",
     errorChanged: "El repositorio cambió mientras lo revisabas. No se envió nada; revísalo de nuevo.",
     errorPushRejected: "El remoto rechazó el push porque su rama tiene otros commits. No se sobrescribió nada.",
@@ -1250,6 +1258,7 @@ export const desktopGitCopy = {
     errorPrNeedsGithub: "Pull requests só são criados para remotos do GitHub.",
     errorPrSameBranch: "A branch de destino do pull request precisa ser diferente da branch enviada.",
     errorPrConflicts: "A branch conflita com a base atual. Crie uma branch nova a partir da base só com os commits desta tarefa.",
+    errorMergeConflicts: "Há um merge em andamento. Selecione cada arquivo em conflito e remova as marcas de conflito; depois faça o commit de novo.",
     errorDenied: "Não aprovado. Nada foi enviado.",
     errorChanged: "O repositório mudou enquanto você revisava. Nada foi enviado; revise novamente.",
     errorPushRejected: "O remoto recusou o push porque a branch dele tem outros commits. Nada foi sobrescrito.",

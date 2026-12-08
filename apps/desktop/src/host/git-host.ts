@@ -107,13 +107,15 @@ export function createGitHost(deps: GitHostDeps) {
       return agentResult(await commitChanges(ctx, { message: action.message, paths }, "agent", agentApprovals));
     }
     // No card: nothing in the folder changes and nothing is pushed; the task that starts in the new worktree asks for its own actions.
-    if (action.kind === "worktree") return agentResult(await worktreeHead(ctx, { base: action.base, remote: action.remote, commits: action.commits }));
+    if (action.kind === "worktree") return agentResult(await worktreeHead(ctx, { base: action.base, merge: action.merge, remote: action.remote, commits: action.commits }));
     if (action.kind === "branch") {
       const result = await rebuildBranch(ctx, { name: action.name, base: action.base, remote: action.remote, commits: action.commits }, agentApprovals);
       if (result.status === "ok") deps.afterBranchChange?.();
       return agentResult(result);
     }
-    const result = await publishBranch(ctx, { remote: action.remote, remoteBranch: action.remoteBranch, pullRequest: action.pullRequest }, "agent", agentApprovals);
+    // update: only a branch the remote already has (an existing pull request's), checked in publishPlan.
+    const result = await publishBranch(ctx, { remote: action.remote, remoteBranch: action.remoteBranch, pullRequest: action.pullRequest }, "agent", agentApprovals,
+      action.update ? { update: true } : {});
     if (result.status === "ok" && result.pullRequest && "url" in result.pullRequest) await deps.linkPull(result.pullRequest.url).catch(() => undefined);
     return agentResult(result);
   }
