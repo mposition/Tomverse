@@ -149,6 +149,22 @@ const finiteCount = (value: unknown): number =>
     ? Math.floor(value)
     : 0;
 
+const googleImageOutputParts = (payload: unknown): Record<string, unknown>[] => {
+  if (!payload || typeof payload !== "object") return [];
+  const steps = (payload as { steps?: unknown }).steps;
+  if (!Array.isArray(steps)) return [];
+  return steps
+    .filter((step) => step?.type === "model_output")
+    .flatMap((step) => Array.isArray(step.content) ? step.content : [])
+    .filter((part) => part?.type === "image");
+};
+
+export const readGoogleImageOutputMimeTypes = (payload: unknown) =>
+  [...new Set(googleImageOutputParts(payload).map((part) => {
+    const mime = part.mime_type;
+    return typeof mime === "string" && MIME_ALLOWLIST.has(mime.trim()) ? mime.trim() : null;
+  }))];
+
 /**
  * Reads the one delivered image out of an Interactions response.
  *
@@ -162,27 +178,11 @@ const finiteCount = (value: unknown): number =>
  * means the contract is not the one that was priced, and choosing among them
  * would hide that.
  */
-const googleImageOutputParts = (payload: unknown): Record<string, unknown>[] | null => {
-  if (!payload || typeof payload !== "object") return null;
-  const steps = (payload as { steps?: unknown }).steps;
-  if (!Array.isArray(steps)) return null;
-  return steps
-    .filter((step) => step?.type === "model_output")
-    .flatMap((step) => Array.isArray(step.content) ? step.content : [])
-    .filter((part) => part?.type === "image");
-};
-
-export const readGoogleImageOutputMimeTypes = (payload: unknown) =>
-  [...new Set((googleImageOutputParts(payload) ?? []).map((part) => {
-    const mime = part.mime_type;
-    return typeof mime === "string" && MIME_ALLOWLIST.has(mime.trim()) ? mime.trim() : null;
-  }))];
-
 export const parseGoogleImageResponse = (
   payload: unknown
 ): GoogleImagePayload | null => {
   const images = googleImageOutputParts(payload);
-  if (images?.length !== 1) return null;
+  if (images.length !== 1) return null;
 
   const image = images[0];
   const imageBase64 = image.data;
@@ -247,7 +247,7 @@ export const readGoogleImageInteraction = (
   const record = payload as Record<string, unknown>;
   const steps = Array.isArray(record.steps) ? record.steps : [];
 
-  const modelOutputImageCount = googleImageOutputParts(payload)?.length ?? 0;
+  const modelOutputImageCount = googleImageOutputParts(payload).length;
 
   const usageRaw = record.usage;
   const usage =
