@@ -434,7 +434,7 @@ pullChangeDigest({ mergeBaseSha, headSha, headTreeSha }) =
 | 파일 | 원본 | 다시 만드는 방법 |
 |---|---|---|
 | `prior.patch` | 질문한 run의 `AmuxV22TaskPatch` | `readAmuxV22ResumeRows`(DB boundary 안) → `openAmuxV22ResumeContext`의 `previousPatch` |
-| `prior-conclusions.md` | 앞선 Task들의 결론, 보고서, patch를 쓰는 Task의 최신 patch, 정리 때 남긴 resolution과 DM 사유(본문 저장소에서 전달 시점에 읽음; 보고서를 못 열어도 patch와 메모는 감) | `readAmuxV22PriorConclusionRows` → `openAmuxV22PriorConclusions` → `buildAmuxV22PriorConclusionSection({budgetBytes:null}).section` |
+| `prior-conclusions.md` | 앞선 Task들의 결론, 보고서, patch를 쓰는 Task의 최신 patch, 정리 때 남긴 resolution과 DM 사유(본문 저장소에서 전달 시점에 읽음; 보고서를 못 열어도 patch와 메모는 감; 메모는 최신순이라 prompt 한도에 잘리면 오래된 것부터 빠짐. inline 경로에도 patch를 싣고 자리가 모자랄 때만 끝부터 자름) | `readAmuxV22PriorConclusionRows` → `openAmuxV22PriorConclusions` → `buildAmuxV22PriorConclusionSection({budgetBytes:null}).section` |
 
 - **감사 digest:** receipt 감사의 `prior_conclusion_digest`와 `review_feedback_digest`는 같은 글에서 DM 본문 저장소에서 읽은 사유를 뺀 SHA-256이다(`amux-decision-maker.md` §10: 본문의 평문 해시를 남기지 않는다). 작업자는 사유를 포함한 글을 그대로 읽는다.
 - **기능 협상:** bridge는 `POST /api/internal/amux/delivery/pull`에 header `x-amux-bridge-features: context_chunks`를 붙인다. 옛 앱은 header를 무시한다.

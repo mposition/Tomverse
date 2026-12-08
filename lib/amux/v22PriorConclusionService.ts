@@ -48,9 +48,10 @@ const localRefOf = (item: { amuxV4RegisteredDecisions?:
   item.amuxV4RegisteredDecisions?.[0]?.draftUnit?.localRef ?? null;
 
 /**
- * What the owner or the Decision Maker wrote when settling each Task, oldest
- * first, by Task id: each resolved escalation's resolution after the decision
- * it recorded, and each applied Decision Maker settlement's reason. A retry's
+ * What the owner or the Decision Maker wrote when settling each Task, newest
+ * first so a prompt bound drops the oldest, by Task id: each resolved
+ * escalation's resolution after the decision it recorded, and each applied
+ * Decision Maker settlement's reason. A retry's
  * reason reaches the next run this way, and a prerequisite's notes reach the
  * Tasks after it. The reason is read from the request's stored bodies now
  * (amuxDmOwnerSettlementReasonOf), never copied anywhere, so a body the store
@@ -89,8 +90,9 @@ export async function readAmuxV22OwnerNotes(tx: Prisma.TransactionClient,
       note: { text: `${when(row.decidedAt)}[${row.decision ?? "decided"}] The Decision Maker's reason: ${reason}`,
         fromBodyStore: true } });
   }
-  // Oldest first; a settlement's reason after its escalation's resolution.
-  for (const entry of dated.sort((a, b) => a.at - b.at))
+  // Newest first; at the same moment a settlement's reason stays after its
+  // escalation's resolution (the sort is stable).
+  for (const entry of dated.sort((a, b) => b.at - a.at))
     notes.set(entry.taskId, [...(notes.get(entry.taskId) ?? []), entry.note]);
   return notes;
 }
@@ -139,8 +141,8 @@ export async function readAmuxV22PriorConclusionRows(tx: Prisma.TransactionClien
   return rows.length > 0 ? { taskId, self, rows } : null;
 }
 
-const UNREADABLE_REPORT = "(Its final report could not be read: it was purged, could not be opened, " +
-  "or no longer matches its recorded conclusion. Its shipped change and settlement notes follow.)";
+const UNREADABLE_REPORT = "Its final report could not be read (purged, could not be opened, " +
+  "or no longer matching its recorded conclusion); its shipped change and settlement notes follow.";
 
 /** Opens the rows outside the DB transaction. A purged body, one that cannot
  * be opened, or a text whose conclusion no longer matches its recorded digest
@@ -166,7 +168,7 @@ export async function openAmuxV22PriorConclusions(
     // shipped and what it was settled with still go.
     const withoutReport = () => {
       if (patch?.trim() || ownerNotes.length > 0) entries.push({ label, note: null,
-        source: "result", findings: UNREADABLE_REPORT, ...shipped });
+        source: "unreadable", findings: UNREADABLE_REPORT, ...shipped });
     };
     if (!text?.trim()) { withoutReport(); continue; }
     if (source === "result") {

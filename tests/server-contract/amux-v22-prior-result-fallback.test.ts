@@ -194,17 +194,21 @@ test("a prerequisite whose report cannot be read still goes with its shipped cha
     card("t-stale", "AMUX-B-2", "investigate", null),
   ], [sealed("a-gone", "t-gone", null), sealed("a-stale", "t-stale", "0".repeat(64))],
   [{ attemptId: "a-gone", taskId: "t-gone" }],
-  [{ taskId: "t-stale", resolution: "Owner: the investigation stands", resolutionOutcome: "approve",
+  [{ taskId: "t-stale", resolution: "Owner: look again at the router", resolutionOutcome: "retry",
+    resolvedAt: new Date("2026-12-08T03:00:00Z") },
+  { taskId: "t-stale", resolution: "Owner: the investigation stands", resolutionOutcome: "approve",
     resolvedAt: new Date("2026-12-08T04:00:00Z") }]);
   const entries = await openAmuxV22PriorConclusions((await readAmuxV22PriorConclusionRows(tx as never, "task-dependent"))!);
   assert.equal(entries.length, 2);
   assert.equal(entries[0].patch, "diff --git a/t.csv b/t.csv\n+ok\n");
   assert.equal(entries[0].pullNumber, 4593);
-  assert.match(entries[0].findings, /^\(Its final report could not be read/);
+  assert.equal(entries[0].source, "unreadable");
+  assert.match(entries[0].findings, /^Its final report could not be read/);
   assert.deepEqual(entries[1].ownerNotes,
-    [{ text: "2026-12-08 04:00Z [approve] Owner: the investigation stands", fromBodyStore: false }],
-    "a report that no longer matches its conclusion is left out, its notes are not");
-  assert.equal(entries[1].source, "result");
+    [{ text: "2026-12-08 04:00Z [approve] Owner: the investigation stands", fromBodyStore: false },
+      { text: "2026-12-08 03:00Z [retry] Owner: look again at the router", fromBodyStore: false }],
+    "a report that no longer matches its conclusion is left out, its notes are not; newest first");
+  assert.equal(entries[1].source, "unreadable");
 });
 
 test("a patch-writing prerequisite goes with its shipped change, its pull request and its settlement notes", async () => {

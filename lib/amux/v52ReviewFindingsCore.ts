@@ -373,8 +373,8 @@ function ownerNotesBlock(ownerNotes: readonly AmuxV22OwnerNote[]): string | null
  * The same notes inline, for a delivery with no checkout or a risk-accepted
  * read-only retry. They take the room the sidecar's prompt bound leaves
  * before the inline findings do: a retry's reason is what the run must act
- * on. Only a block larger than that room is cut. Null when there are none or
- * no room.
+ * on. Only a block larger than that room is cut, and since the notes run
+ * newest first the cut drops the oldest. Null when there are none or no room.
  */
 export function buildAmuxV52OwnerNotesSection(ownerNotes: readonly AmuxV22OwnerNote[],
   budgetBytes: number): string | null {
@@ -403,7 +403,7 @@ export function amuxV52PriorReviewFileDigest(entries: readonly AmuxV52ReviewEntr
 }
 
 const OWNER_NOTES_HEAD =
-  "What the owner or the Decision Maker wrote when settling this Task's earlier runs, oldest first. " +
+  "What the owner or the Decision Maker wrote when settling this Task's earlier runs, newest first. " +
   "A retry's reason says what this run must change: address each one and say how in your final report.";
 
 const utf8Prefix = (text: string, maxBytes: number) => {

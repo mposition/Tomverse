@@ -178,11 +178,23 @@ test("the local CLI flow's prior file carries a patch-writing prerequisite's shi
     ownerNotes: [{ text: "2026-12-08 04:00Z [retry] The Decision Maker's reason: use ok, missing", fromBodyStore: true }] }];
   const whole = buildAmuxV22PriorConclusionSection({ entries, budgetBytes: null });
   assert.match(whole.section, /From AMUX-AEOBASE-005:\nResult \(this Task recorded no conclusion line; its final report follows\):\n## Report\nAdded the template\./);
-  assert.match(whole.section, /What the owner or the Decision Maker said when settling its review:\n- 2026-12-08 04:00Z \[retry\] The Decision Maker's reason: use ok, missing\n/);
+  assert.match(whole.section, /What the owner or the Decision Maker said when settling its review, newest first:\n- 2026-12-08 04:00Z \[retry\] The Decision Maker's reason: use ok, missing\n/);
   assert.match(whole.section, /Its shipped change \(pull request #4593\), the newest run's patch, whole:\ndiff --git a\/t\.csv b\/t\.csv\n\+status\n\+ok\n/);
   const budgeted = buildAmuxV22PriorConclusionSection({ entries, budgetBytes: 100_000 });
-  assert.doesNotMatch(budgeted.section, /diff --git/, "the budgeted inline section carries no patch");
-  assert.match(budgeted.section, /reason: use ok, missing/, "but it keeps the notes");
+  assert.match(budgeted.section, /Its shipped change \(pull request #4593\), the newest run's patch:\ndiff --git a\/t\.csv/,
+    "the inline section carries the patch when there is room");
+  assert.match(budgeted.section, /reason: use ok, missing/, "and the notes");
+  // Short of room, the entry is cut from its end: the patch goes before the notes.
+  const bigPatch = [{ ...entries[0], patch: `diff --git a/t.csv b/t.csv\n${"+row\n".repeat(5_000)}` }];
+  const cut = buildAmuxV22PriorConclusionSection({ entries: bigPatch, budgetBytes: 4_000 });
+  assert.match(cut.section, /reason: use ok, missing/);
+  assert.match(cut.section, /diff --git a\/t\.csv/);
+  assert.match(cut.section, / \[truncated\]\n$/);
+  // An entry whose report could not be read says so once, then its change.
+  const unreadable = buildAmuxV22PriorConclusionSection({ entries: [{ ...entries[0], source: "unreadable",
+    findings: "Its final report could not be read." }], budgetBytes: null });
+  assert.match(unreadable.section, /From AMUX-AEOBASE-005:\nIts final report could not be read\.\nWhat the owner/);
+  assert.doesNotMatch(unreadable.section, /its final report follows/);
   // The digest an audit row keeps leaves out what was read from the Decision
   // Maker's body store (docs/policy/amux-decision-maker.md section 10).
   const withoutBody = buildAmuxV22PriorConclusionSection({ entries: [{ ...entries[0], ownerNotes: [] }], budgetBytes: null });

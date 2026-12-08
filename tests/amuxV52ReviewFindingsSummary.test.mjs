@@ -392,6 +392,12 @@ test("settlement notes reach the inline prompt too, and no audit digest covers a
   const long = buildAmuxV52OwnerNotesSection([{ text: "x".repeat(10_000), fromBodyStore: false }], 1_000);
   assert.ok(Buffer.byteLength(long, "utf8") <= 1_000);
   assert.ok(long.endsWith(" [truncated]\n"), "only a block larger than the room is cut");
+  // The notes run newest first, so a cut drops the oldest, never the latest retry's reason.
+  const tight = buildAmuxV52OwnerNotesSection([
+    { text: "2026-12-08 05:00Z [retry] Owner: use the template's status values", fromBodyStore: false },
+    { text: `2026-12-08 01:00Z [retry] Owner: ${"older detail ".repeat(200)}`, fromBodyStore: false }], 600);
+  assert.match(tight, /use the template's status values/);
+  assert.ok(tight.endsWith(" [truncated]\n"));
   // Digests: the same text without the body-store note.
   assert.equal(amuxV52InlineReviewDigest("findings\n", [owner, dm], 4_000),
     sha("findings\n" + buildAmuxV52OwnerNotesSection([owner], 4_000)));

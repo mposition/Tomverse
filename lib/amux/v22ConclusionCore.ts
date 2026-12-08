@@ -215,38 +215,44 @@ export type AmuxV22PriorConclusionEntry = {
   findings: string;
   note: string | null;
   /** `result`: the prerequisite's newest result has no conclusion line, so its
-   * text stands in, cut to the entry's share like any other. Default conclusion. */
-  source?: "conclusion" | "result";
+   * text stands in, cut to the entry's share like any other. `unreadable`: its
+   * report could not be read, and `findings` says so; its shipped change and
+   * notes still go. Default conclusion. */
+  source?: "conclusion" | "result" | "unreadable";
   /** A `conclusion` entry's whole result text, carried after the findings in
    * the local CLI flow's file (owner decision 2026-11-28): AMUX-PUBLIC-002's
    * conclusion summed up its audit, and the table of what to fix was only in
    * the report, so AMUX-PUBLIC-004 ran without it. The budgeted inline
    * section does not carry it. */
   report?: string | null;
-  /** A patch-writing prerequisite's newest run's patch, whole: what it shipped
-   * (owner decision 2026-12-08). The local CLI flow's file carries it; the
-   * budgeted inline section does not. */
+  /** A patch-writing prerequisite's newest run's patch: what it shipped
+   * (owner decision 2026-12-08). The local CLI flow's file carries it whole;
+   * the budgeted inline section carries it last in the entry, so only the
+   * entry's share of the prompt's room cuts it. */
   patch?: string | null;
   /** The pull request that change went out in, when the card still names it. */
   pullNumber?: number | null;
   /** What the owner or the Decision Maker wrote when they settled the
-   * prerequisite's reviews, oldest first (owner decision 2026-12-08). */
+   * prerequisite's reviews, newest first, so a cut drops the oldest (owner
+   * decision 2026-12-08). */
   ownerNotes?: readonly AmuxV22OwnerNote[];
 };
 
-/** One prerequisite's block; `whole` adds its report and its patch. */
+/** One prerequisite's block; `whole` adds its report and keeps it all. */
 function priorEntryText(entry: AmuxV22PriorConclusionEntry, whole: boolean): string {
   const notes = (entry.ownerNotes ?? []).map((note) => note.text).filter((note) => note.trim());
   return [`From ${entry.label}:`,
-    ...(entry.source === "result" ?
-      ["Result (this Task recorded no conclusion line; its final report follows):", entry.findings] :
-      [`Findings: ${entry.findings}`,
-        ...(entry.note ? [`Note for this Task: ${entry.note}`] : []),
-        ...(whole && entry.report?.trim() ? ["Its final report, whole:", entry.report] : [])]),
-    ...(notes.length > 0 ? ["What the owner or the Decision Maker said when settling its review:",
+    ...(entry.source === "unreadable" ? [entry.findings] :
+      entry.source === "result" ?
+        ["Result (this Task recorded no conclusion line; its final report follows):", entry.findings] :
+        [`Findings: ${entry.findings}`,
+          ...(entry.note ? [`Note for this Task: ${entry.note}`] : []),
+          ...(whole && entry.report?.trim() ? ["Its final report, whole:", entry.report] : [])]),
+    ...(notes.length > 0 ? ["What the owner or the Decision Maker said when settling its review, newest first:",
       ...notes.map((note) => `- ${note}`)] : []),
-    ...(whole && entry.patch?.trim() ? [
-      `Its shipped change${entry.pullNumber ? ` (pull request #${entry.pullNumber})` : ""}, the newest run's patch, whole:`,
+    ...(entry.patch?.trim() ? [
+      `Its shipped change${entry.pullNumber ? ` (pull request #${entry.pullNumber})` : ""}, ` +
+        `the newest run's patch${whole ? ", whole" : ""}:`,
       entry.patch] : [])].join("\n");
 }
 

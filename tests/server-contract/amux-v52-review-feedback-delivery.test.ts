@@ -246,7 +246,7 @@ test("a retried run reads why the owner or the Decision Maker sent it back, afte
   reset();
   escalations = [{ taskId, resolution: "Owner: use the shipped template", resolutionOutcome: "retry", resolvedAt: null }];
   const alone = await reviewFile((await pull()).prompt);
-  assert.equal(alone, "What the owner or the Decision Maker wrote when settling this Task's earlier runs, oldest first. " +
+  assert.equal(alone, "What the owner or the Decision Maker wrote when settling this Task's earlier runs, newest first. " +
     "A retry's reason says what this run must change: address each one and say how in your final report.\n" +
     "- [retry] Owner: use the shipped template\n", "a Task with no rejection still gets the reason");
 });
