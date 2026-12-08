@@ -199,12 +199,13 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
                   <span className="ml-auto text-xs text-zinc-500">{entries.length}</span>
                 </div>
                 <p className="mt-2 text-sm leading-6 text-zinc-600 dark:text-zinc-400">{copy.categories[category.id].description}</p>
-                <ul className="mt-3 space-y-0.5">
+                <ul className="mt-3 space-y-1.5">
                   {entries.map((entry) => (
                     <li key={entry.id}>
-                      <Link href={helpGuideHref(lang, entry.id)} className="flex min-h-9 items-center text-sm text-zinc-700 hover:text-blue-600 dark:text-zinc-300 dark:hover:text-blue-400">
-                        <span aria-hidden="true" className="mr-1.5 text-zinc-400">›</span>
-                        {copy.guides[entry.id].title}
+                      {/* Wrapped titles hang under their first line, not under the chevron. */}
+                      <Link href={helpGuideHref(lang, entry.id)} data-testid="help-category-link" className="flex min-h-9 items-start py-1.5 text-sm leading-5 text-zinc-700 hover:text-blue-600 dark:text-zinc-300 dark:hover:text-blue-400">
+                        <span aria-hidden="true" className="mr-1.5 shrink-0 text-zinc-400">›</span>
+                        <span className="min-w-0">{copy.guides[entry.id].title}</span>
                       </Link>
                     </li>
                   ))}

@@ -47,6 +47,20 @@ test("common task step and time line keeps readable contrast", () => {
   assert.match(line, /text-zinc-700 dark:text-zinc-300/);
 });
 
+test("by-feature guide links keep space between items and hang wrapped titles", () => {
+  // Wrapped titles ran into the next link, so item boundaries were hard to see.
+  const hub = readFileSync(new URL("../components/help/HelpCentreHub.tsx", import.meta.url), "utf8");
+  const lines = hub.split("\n");
+  const index = lines.findIndex((entry) => entry.includes('data-testid="help-category-link"'));
+  assert.ok(index > 0, "category card renders guide links");
+  assert.match(lines[index], /\bitems-start\b/);
+  assert.match(lines[index], /\bpy-1\.5\b/);
+  assert.match(lines[index + 1], /\bshrink-0\b/);
+  assert.match(lines[index + 2], /<span className="min-w-0">\{copy\.guides\[entry\.id\]\.title\}<\/span>/);
+  const list = lines.slice(0, index).reverse().find((entry) => entry.includes("<ul "));
+  assert.match(list, /\bspace-y-1\.5\b/);
+});
+
 test("common task cards hide their summary and shrink padding on phones", () => {
   // At 320px six full cards pushed the by-feature guides far down the page.
   const hub = readFileSync(new URL("../components/help/HelpCentreHub.tsx", import.meta.url), "utf8");
