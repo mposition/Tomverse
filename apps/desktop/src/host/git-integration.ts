@@ -99,7 +99,9 @@ export function createGitIntegration(environment: GitIntegrationEnvironment) {
     };
     if (canUseCliGit) {
       const parsed = agentGitAction.safeParse(value);
-      if (!canUseCliGit() || !parsed.success || (parsed.data.kind === "publish" && !parsed.data.pullRequest?.draft)) return { status: "denied" };
+      // A CLI push goes with its draft pull request, or is an update of an existing pull request's branch (the host checks that one is open).
+      const push = parsed.success && parsed.data.kind === "publish" ? parsed.data : null;
+      if (!canUseCliGit() || !parsed.success || (push && !(push.update ? !push.pullRequest : push.pullRequest?.draft))) return { status: "denied" };
       if (!readAgentGitSwitch(switchFile)) {
         const answer = await ask({ id: randomUUID(), root: selected.folder, tool: "Git", gitEnable: true,
           canRemember: false, atPcOnly: true, inlineCodeApproval: true });
