@@ -33,11 +33,11 @@ const KEYS = [
 ];
 
 /**
- * The facts the operator still has to confirm, each mapped to the one key that
- * carries its placeholder in every locale. Resolve one by writing the confirmed
- * fact into every locale and removing it here; when the list is empty, set
- * SEMANTIC_SEARCH_PRIVACY_NOTICE_CONFIRMED to true (that flip is the operator's
- * approval of the new /privacy version).
+ * The facts the operator had to confirm, each mapped to the one key that
+ * carried its placeholder in every locale. While
+ * SEMANTIC_SEARCH_PRIVACY_NOTICE_CONFIRMED is false each must still carry its
+ * placeholder; once it is true none may. The owner confirmed all three on
+ * 2026-12-09 (lib/privacyNoticeStatus.ts), so the placeholders are gone.
  */
 const PENDING_CONFIRMATIONS = {
     // The country where Cohere processes and stores API requests.
@@ -90,6 +90,16 @@ test("placeholders are exactly the pending confirmations, once each, the same in
             assert.equal(occurrences(value, other), 0, `${name}.${key}: wrong placeholder form`);
         }
     }
+});
+
+test("the confirmed facts are stated: processing in the United States, no training, 30-day logs", () => {
+    assert.equal(SEMANTIC_SEARCH_PRIVACY_NOTICE_CONFIRMED, true);
+    assert.match(ko.privacyPolicy.semanticSearchTransfer2, /^이전되는 국가: 미국/);
+    assert.match(en.privacyPolicy.semanticSearchTransfer2, /^Country: the United States/);
+    assert.match(ko.privacyPolicy.semanticSearchTransfer5, /모델 학습에 쓰지 않도록 설정했습니다/);
+    assert.match(en.privacyPolicy.semanticSearchTransfer5, /has set Cohere not to use it to train models/);
+    assert.match(ko.privacyPolicy.semanticSearchTransfer6, /30일이 지나면 삭제합니다/);
+    assert.match(en.privacyPolicy.semanticSearchTransfer6, /deletes logged requests 30 days/);
 });
 
 test("the placeholder keys are the ones the notice assigns to the three open facts", () => {

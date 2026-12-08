@@ -149,9 +149,14 @@ export const AMENDED_DOCUMENT_EVIDENCE: Readonly<
   // It describes behaviour that already ships and keeps less than the previous
   // wording left open. Observation only; the effective date did not move,
   // nothing is added to APPROVED_AMENDED_DIGESTS and no email is authorized.
+  // 2026-12-09: the owner signed Cohere's DPA and confirmed the three
+  // semantic-search facts (US processing, training opt-out, 30-day logs), so
+  // the semantic-search section renders and Cohere's provider row is
+  // reviewed. The owner approved publishing this page in chat; it is not added
+  // to APPROVED_AMENDED_DIGESTS and authorizes no email.
   "/privacy": {
     date: "2026-11-16",
-    contentSha256: "d939952e63bb0ecc7871ad1427a45cb86180fce313ac0fed64a0e9569c324dc1",
+    contentSha256: "9454780d55d0a4f2a964edf002ca396bb9498c50ac632b4106c8fff383c13875",
   },
   // 2026-11-19: terms gain the API-key clause, the app-store billing and
   // non-expiring store credit sentences, and the missing zh clauses.

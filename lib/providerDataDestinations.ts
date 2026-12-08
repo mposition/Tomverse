@@ -20,8 +20,7 @@
  * does not pin stays `NOT_SPECIFIED`. The Privacy page lists every row,
  * with reviewed facts only for disclosable rows. An unproven provider remains
  * named with an explicit notice; its missing facts cannot hide other providers
- * or be presented as reviewed guarantees. Cohere remains unproven until its
- * account-specific destination, training and retention facts are verified.
+ * or be presented as reviewed guarantees.
  *
  * - **Unproven facts do not render.** The provider's known identity and source
  *   remain visible alongside the notice that its account terms are unverified.
@@ -387,6 +386,10 @@ const MINIMAX_PRIVACY = "https://platform.minimax.io/protocol/privacy-policy";
 const MINIMAX_PAID = "https://platform.minimax.io/protocol/paid-agreement";
 const SAIL_DPA = "https://docs.sailresearch.com/dpa";
 const SAIL_TERMS = "https://www.sailresearch.com/terms";
+const COHERE_DPA = "https://cohere.com/dpa";
+const COHERE_SAAS = "https://cohere.com/saas-agreement";
+const COHERE_TRUST_CENTER = "https://trustcenter.cohere.com/subprocessors";
+const COHERE_DATA_COMMITMENTS = "https://cohere.com/enterprise-data-commitments";
 
 /**
  * MiniMax is ready. The account page has no training switch. On 2026-09-28
@@ -453,13 +456,31 @@ const deepseekDestination = (): ProviderDataDestination =>
  * when one is missing.
  */
 export const PROVIDER_DATA_DESTINATIONS: readonly ProviderDataDestination[] = [
-    {
-        ...unproven("cohere"),
+    // Owner confirmation, 2026-12-09: Cohere's data processing addendum is
+    // signed. The Trust Center says Cohere hosts on Google Cloud US-Central
+    // with no servers outside the US; the account is opted out of training in
+    // the dashboard's Data Controls (SaaS Agreement 2(a) excludes opted-out
+    // accounts); logged prompts and generations are deleted after 30 days,
+    // longer where the law requires or a request is flagged for abuse.
+    ready({
+        provider: "cohere",
         recipientEntity: "Cohere Inc.",
-        // Public entity identity only. This is not evidence of this account's
-        // training opt-out, processing locations or retention arrangement.
-        evidenceRef: "https://cohere.com/privacy",
-    },
+        recipientCountryCodes: ["CA"],
+        evidenceRef: COHERE_DPA,
+        storage: located("COMMITTED_LOCATIONS", ["US"], COHERE_TRUST_CENTER),
+        processing: located("COMMITTED_LOCATIONS", ["US"], COHERE_TRUST_CENTER),
+        trains: false,
+        trainsEvidenceRef: COHERE_SAAS,
+        retention: {
+            content: kept("BOUNDED", COHERE_DATA_COMMITMENTS, 30),
+            safetyLogs: unspecified(COHERE_DATA_COMMITMENTS),
+            inMemoryCache: unspecified(COHERE_DATA_COMMITMENTS),
+            persistentFeatureState: unspecified(COHERE_DATA_COMMITMENTS),
+            systemMetadata: unspecified(COHERE_DATA_COMMITMENTS),
+        },
+        commercialUseProhibited: true,
+        commercialEvidenceRef: COHERE_DPA,
+    }),
     {
         // Image generation only (Nano Banana 2). Public entity identity from the
         // privacy page, which says only that fal "is based in the United

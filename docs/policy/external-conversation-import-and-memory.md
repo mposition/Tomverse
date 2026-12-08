@@ -683,7 +683,7 @@ append는 snapshot을 바꾸지 않습니다. 재준비는 이전 bundle을 검�
 현재 접근을 확인한 current-only로 복구하며, 잠금·타 계정·서명 오류를 fallback으로 우회하지
 않습니다. Web Chat/Review와 Native 다중모델 Review의 bundle 경로에 적용하고 Native 단일
 Chat/단일모델 Review의 no-bundle 경로는 확장하지 않습니다. 이 구현은 외부 전송 활성화나
-유료 평가 승인이 아니며, 공개 고지의 미확인 처리 국가·학습·보관 사실은 계속 미확인입니다.
+유료 평가 승인이 아닙니다. 공개 고지의 처리 국가·학습·보관 사실은 2026-12-09 운영자가 확인했습니다(아래 2항).
 
 **켜기 전 조건** (스위치를 켜는 승인이 확인하는 것):
 
@@ -716,6 +716,11 @@ Chat/단일모델 Review의 no-bundle 경로는 확장하지 않습니다. 이 �
    (`lib/emailPolicyPublication.ts`의 증거 값은 승인이 아닙니다). 기존 knowledge·memory
    안내 문구(`assistantProfiles`, `memory`)는 그대로 두며
    `tests/assistantProfilePrivacyCopy.test.mjs`가 고정합니다.
+   **2026-12-09 확인:** 운영자가 Cohere DPA에 서명하고 민감정보 조항(9.2)의 위험을 운영자 위험으로
+   받아들였습니다. 처리 국가는 미국(Google Cloud US-Central, Trust Center), 학습은 대시보드
+   Data Controls에서 거부, 보관은 기록된 요청 30일 뒤 삭제(Enterprise Data Commitments)입니다.
+   세 곳을 채우고 플래그를 true로 바꿨으며, `lib/providerDataDestinations.ts`의 Cohere 행도
+   검토된 행이 됐습니다.
 3. 품질: 켠 뒤 `tools/memory-quality`의 retrieval 표본으로 전후를 비교합니다.
    임계값(`KNOWLEDGE_SEMANTIC_DEFAULTS`, `MEMORY_SEMANTIC_DEFAULTS`,
    `MEMORY_DUPLICATE_SIMILARITY`)은 측정 전의 초기값입니다.
