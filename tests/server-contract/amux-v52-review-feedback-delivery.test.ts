@@ -251,6 +251,17 @@ test("a retried run reads why the owner or the Decision Maker sent it back, afte
     "- [retry] Owner: use the shipped template\n", "a Task with no rejection still gets the reason");
 });
 
+// The same notes reach a run with no checkout or a risk-accepted read-only
+// retry inline, taking the prompt's room before the findings do.
+test("a run without a checkout gets the same notes inline, ahead of the findings' room", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(resolve(root, "lib/amux/delivery.ts"), "utf8");
+  assert.match(source, /const notes = buildAmuxV52OwnerNotesSection\(ownNotes, notesBudget\);/);
+  assert.match(source, /entries: rejected, budgetBytes: notesBudget - Buffer\.byteLength\(notesSection, "utf8"\) \}\)/);
+  assert.match(source, /prompt: head \+ resumeSection \+ priorSection \+ reviewSection \+ notesSection \+ tail,/);
+  assert.match(source, /amuxV52InlineReviewDigest\(review\?\.section \?\? null, ownNotes, notesBudget\)/);
+});
+
 test("a first review has no earlier findings in its scope", async () => {
   reset();
   history = [];

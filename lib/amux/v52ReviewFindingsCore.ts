@@ -355,12 +355,42 @@ export const AMUX_V52_PRIOR_REVIEW_MAX_BYTES = 24 * 1_024;
 export function buildAmuxV52PriorReviewFile(entries: readonly AmuxV52ReviewEntry[],
   ownerNotes: readonly AmuxV22OwnerNote[] = []): string | null {
   const text = amuxV52ReviewEntriesText(entries);
-  const notes = ownerNotes.map((note) => note.text).filter((note) => note.trim());
+  const notes = ownerNotesBlock(ownerNotes);
   const parts = [
     ...(text === null ? [] : [`${PRIOR_REVIEW_HEAD}\n${text}\n`]),
-    ...(notes.length === 0 ? [] : [`${OWNER_NOTES_HEAD}\n${notes.map((note) => `- ${note}`).join("\n")}\n`]),
+    ...(notes === null ? [] : [notes]),
   ];
   return parts.length === 0 ? null : parts.join("\n");
+}
+
+function ownerNotesBlock(ownerNotes: readonly AmuxV22OwnerNote[]): string | null {
+  const notes = ownerNotes.map((note) => note.text).filter((note) => note.trim());
+  return notes.length === 0 ? null :
+    `${OWNER_NOTES_HEAD}\n${notes.map((note) => `- ${note}`).join("\n")}\n`;
+}
+
+/**
+ * The same notes inline, for a delivery with no checkout or a risk-accepted
+ * read-only retry. They take the room the sidecar's prompt bound leaves
+ * before the inline findings do: a retry's reason is what the run must act
+ * on. Only a block larger than that room is cut. Null when there are none or
+ * no room.
+ */
+export function buildAmuxV52OwnerNotesSection(ownerNotes: readonly AmuxV22OwnerNote[],
+  budgetBytes: number): string | null {
+  const block = ownerNotesBlock(ownerNotes);
+  const budget = Math.floor(budgetBytes);
+  if (block === null || !Number.isFinite(budget) || budget < 200) return null;
+  return Buffer.byteLength(block, "utf8") <= budget ? block :
+    `${utf8Prefix(block, budget - 13)} [truncated]\n`;
+}
+
+/** The receipt audit's digest of the inline findings and notes: the same text
+ * with the notes read from the Decision Maker's body store left out. */
+export function amuxV52InlineReviewDigest(reviewSection: string | null,
+  ownerNotes: readonly AmuxV22OwnerNote[], notesBudgetBytes: number): string {
+  const notes = buildAmuxV52OwnerNotesSection(amuxV22NotesForDigest(ownerNotes), notesBudgetBytes);
+  return createHash("sha256").update((reviewSection ?? "") + (notes ?? ""), "utf8").digest("hex");
 }
 
 /** The receipt audit's digest of that file: the same file built without the

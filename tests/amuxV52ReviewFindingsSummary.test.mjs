@@ -21,7 +21,12 @@ import {
   normalizeAmuxV52FindingsDoc,
   normalizeAmuxV52FindingsSummary,
   parseAmuxV52FindingsTransport,
+  amuxV52InlineReviewDigest,
+  amuxV52PriorReviewFileDigest,
+  buildAmuxV52OwnerNotesSection,
+  buildAmuxV52PriorReviewFile,
 } from "../lib/amux/v52ReviewFindingsCore.ts";
+import { createHash } from "node:crypto";
 
 // Owner decision 2026-11-15: a rejected v52 review keeps what its reviewers
 // said (vendor, reason, per finding severity, summary, file, line) so the
@@ -369,4 +374,27 @@ test("the owner view is findings, a legacy summary, a purged or unreadable notic
     reviewerVendors: [], findingsSummary: null })?.kind, "none");
   assert.equal(amuxV52RejectionView({ verdict: "accept", jobId: null }), null);
   assert.equal(amuxV52RejectionView(null), null);
+});
+
+// Owner decision 2026-12-08 (AEOBASE-006): a retried run learns why it was
+// sent back on every path. The receipt's audit digest leaves out the text
+// read from the Decision Maker's body store (docs/policy/amux-decision-maker.md
+// section 10).
+test("settlement notes reach the inline prompt too, and no audit digest covers a body-store note", () => {
+  const sha = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+  const owner = { text: "[retry] Owner: use the shipped template", fromBodyStore: false };
+  const dm = { text: "[retry] The Decision Maker's reason: use ok and missing", fromBodyStore: true };
+  const inline = buildAmuxV52OwnerNotesSection([owner, dm], 4_000);
+  assert.match(inline, /^What the owner or the Decision Maker wrote when settling this Task's earlier runs/);
+  assert.ok(inline.endsWith("- [retry] Owner: use the shipped template\n- [retry] The Decision Maker's reason: use ok and missing\n"));
+  assert.equal(buildAmuxV52OwnerNotesSection([], 4_000), null);
+  assert.equal(buildAmuxV52OwnerNotesSection([owner], 100), null, "no room, no section");
+  const long = buildAmuxV52OwnerNotesSection([{ text: "x".repeat(10_000), fromBodyStore: false }], 1_000);
+  assert.ok(Buffer.byteLength(long, "utf8") <= 1_000);
+  assert.ok(long.endsWith(" [truncated]\n"), "only a block larger than the room is cut");
+  // Digests: the same text without the body-store note.
+  assert.equal(amuxV52InlineReviewDigest("findings\n", [owner, dm], 4_000),
+    sha("findings\n" + buildAmuxV52OwnerNotesSection([owner], 4_000)));
+  assert.equal(amuxV52PriorReviewFileDigest([], [owner, dm]), sha(buildAmuxV52PriorReviewFile([], [owner])));
+  assert.notEqual(amuxV52PriorReviewFileDigest([], [owner, dm]), sha(buildAmuxV52PriorReviewFile([], [owner, dm])));
 });

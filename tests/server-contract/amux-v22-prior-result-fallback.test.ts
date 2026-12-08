@@ -184,6 +184,29 @@ test("purged or unopenable bodies, broken conclusions and empty texts are left o
     "a test run whose result cannot be read is left out like any other");
 });
 
+test("a prerequisite whose report cannot be read still goes with its shipped change and its notes", async () => {
+  const { readAmuxV22PriorConclusionRows, openAmuxV22PriorConclusions } = await service();
+  texts.set("a-gone", new Error("key unavailable"));
+  texts.set("a-stale", conclusionText);
+  patchTexts.set("a-gone", "diff --git a/t.csv b/t.csv\n+ok\n");
+  const { tx } = fakeTx([
+    card("t-gone", "AMUX-B-1", "implement", null, { reviewPrNumber: 4593 }),
+    card("t-stale", "AMUX-B-2", "investigate", null),
+  ], [sealed("a-gone", "t-gone", null), sealed("a-stale", "t-stale", "0".repeat(64))],
+  [{ attemptId: "a-gone", taskId: "t-gone" }],
+  [{ taskId: "t-stale", resolution: "Owner: the investigation stands", resolutionOutcome: "approve",
+    resolvedAt: new Date("2026-12-08T04:00:00Z") }]);
+  const entries = await openAmuxV22PriorConclusions((await readAmuxV22PriorConclusionRows(tx as never, "task-dependent"))!);
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].patch, "diff --git a/t.csv b/t.csv\n+ok\n");
+  assert.equal(entries[0].pullNumber, 4593);
+  assert.match(entries[0].findings, /^\(Its final report could not be read/);
+  assert.deepEqual(entries[1].ownerNotes,
+    [{ text: "2026-12-08 04:00Z [approve] Owner: the investigation stands", fromBodyStore: false }],
+    "a report that no longer matches its conclusion is left out, its notes are not");
+  assert.equal(entries[1].source, "result");
+});
+
 test("a patch-writing prerequisite goes with its shipped change, its pull request and its settlement notes", async () => {
   const { buildAmuxV22PriorConclusionSection } = await core();
   const { readAmuxV22PriorConclusionRows, openAmuxV22PriorConclusions,

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 
 import { takeAuditChainLock, writeSystemAuditLog } from "@/lib/adminAudit";
@@ -56,8 +56,8 @@ import { amuxV52ReviewScopeWithDependencies, formatAmuxV52ReviewScope } from
   "@/lib/amux/v52ReviewCore";
 import { AMUX_V52_REVIEW_HISTORY_PRISMA_CALLS, openAmuxV52ReviewHistory,
   readAmuxV52ReviewHistory } from "@/lib/amux/v52ReviewFindingsStore";
-import { amuxV52PriorReviewFileDigest, amuxV52VendorsToAvoid, buildAmuxV52PriorReviewFile,
-  buildAmuxV52PriorReviewSection,
+import { amuxV52InlineReviewDigest, amuxV52PriorReviewFileDigest, amuxV52VendorsToAvoid,
+  buildAmuxV52OwnerNotesSection, buildAmuxV52PriorReviewFile, buildAmuxV52PriorReviewSection,
   formatAmuxV52ReviewEntries } from
   "@/lib/amux/v52ReviewFindingsCore";
 import { AMUX_V22_PROVIDERS, amuxV22ExecutionRole, amuxV22Provider,
@@ -679,7 +679,6 @@ export async function pullAmuxWorkDelivery(input: {
       const rejected = reviewScope ? reviewOpened.flatMap((row) =>
         row.verdict === "reject" && row.opened?.doc ?
           [{ attemptNumber: row.attemptNumber, doc: row.opened.doc }] : []) : [];
-      const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
       // The local CLI flow (v22LocalCliFlowCore.ts): a CLI run with a checkout
       // gets its brief (then its card), resume answer, previous change and prior conclusions
       // as whole files in that checkout, and a prompt that points at them. No
@@ -775,11 +774,15 @@ export async function pullAmuxWorkDelivery(input: {
           budgetBytes: AMUX_V22_RESUME_PROMPT_MAX_BYTES - 2 -
             Buffer.byteLength(head + resumeSection + tail, "utf8") }) : null;
       const priorSection = prior ? `${prior.section}\n` : "";
-      // A risk-accepted read-only retry or a run with no checkout: the
-      // rejections inline, newest first, in the room the 30 KiB prompt has left.
+      // A risk-accepted read-only retry or a run with no checkout: why the
+      // owner or the Decision Maker sent the Task back, then the rejections
+      // inline, newest first, in the room the 30 KiB prompt has left.
+      const notesBudget = AMUX_V22_RESUME_PROMPT_MAX_BYTES - 2 -
+        Buffer.byteLength(head + resumeSection + priorSection + tail, "utf8");
+      const notes = buildAmuxV52OwnerNotesSection(ownNotes, notesBudget);
+      const notesSection = notes ? `${notes}\n` : "";
       const review = rejected.length > 0 ? buildAmuxV52PriorReviewSection({
-        entries: rejected, budgetBytes: AMUX_V22_RESUME_PROMPT_MAX_BYTES - 2 -
-          Buffer.byteLength(head + resumeSection + priorSection + tail, "utf8") }) : null;
+        entries: rejected, budgetBytes: notesBudget - Buffer.byteLength(notesSection, "utf8") }) : null;
       const reviewSection = review ? `${review.section}\n` : "";
       // The question this delivery resumes is marked once, by the pull that
       // first carries it; a pull of the same attempt again finds it resumed.
@@ -791,9 +794,10 @@ export async function pullAmuxWorkDelivery(input: {
         if (marked.count !== 1) throw new Error("v22 resume question changed");
       }
       return {
-        prompt: head + resumeSection + priorSection + reviewSection + tail,
+        prompt: head + resumeSection + priorSection + reviewSection + notesSection + tail,
         priorConclusionDigest: prior?.digest ?? null,
-        reviewFeedbackDigest: review ? sha256(review.section) : null,
+        reviewFeedbackDigest: review || notes ?
+          amuxV52InlineReviewDigest(review?.section ?? null, ownNotes, notesBudget) : null,
         v22Execution: v22ExecutionProfile(),
         recoveryApprovalId,
       };

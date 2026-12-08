@@ -139,9 +139,13 @@ export async function readAmuxV22PriorConclusionRows(tx: Prisma.TransactionClien
   return rows.length > 0 ? { taskId, self, rows } : null;
 }
 
+const UNREADABLE_REPORT = "(Its final report could not be read: it was purged, could not be opened, " +
+  "or no longer matches its recorded conclusion. Its shipped change and settlement notes follow.)";
+
 /** Opens the rows outside the DB transaction. A purged body, one that cannot
  * be opened, or a text whose conclusion no longer matches its recorded digest
- * is left out; the others still go. */
+ * is left out; that prerequisite's patch and notes still go when it has any,
+ * and the others still go. */
 export async function openAmuxV22PriorConclusions(
   rows: NonNullable<Awaited<ReturnType<typeof readAmuxV22PriorConclusionRows>>>):
   Promise<AmuxV22PriorConclusionEntry[]> {
@@ -149,8 +153,7 @@ export async function openAmuxV22PriorConclusions(
   for (const { label, row, source, patch: patchRow, pullNumber, ownerNotes } of rows.rows) {
     let text: string | null = null;
     try { text = await openAmuxV22TaskResultRow(row.attemptId, row); }
-    catch { continue; }
-    if (!text) continue;
+    catch { text = null; }
     // A patch that cannot be opened leaves the change out; the report still goes.
     let patch: string | null = null;
     if (patchRow) {
@@ -158,14 +161,23 @@ export async function openAmuxV22PriorConclusions(
       catch { patch = null; }
     }
     const shipped = { patch, pullNumber, ownerNotes };
+    // A report that is purged, cannot be opened, is empty or no longer
+    // matches its recorded conclusion is left out; what the prerequisite
+    // shipped and what it was settled with still go.
+    const withoutReport = () => {
+      if (patch?.trim() || ownerNotes.length > 0) entries.push({ label, note: null,
+        source: "result", findings: UNREADABLE_REPORT, ...shipped });
+    };
+    if (!text?.trim()) { withoutReport(); continue; }
     if (source === "result") {
-      const body = text.trim();
-      if (body.length > 0) entries.push({ label, findings: body, note: null, source, ...shipped });
+      entries.push({ label, findings: text.trim(), note: null, source, ...shipped });
       continue;
     }
     const conclusion = parseAmuxV22Conclusion(text);
-    if (!conclusion || amuxV22ConclusionSha256(conclusion) !== row.conclusionSha256)
+    if (!conclusion || amuxV22ConclusionSha256(conclusion) !== row.conclusionSha256) {
+      withoutReport();
       continue;
+    }
     // The report goes too: a conclusion sums the work up, and what the
     // dependent must act on (a list, a table) may be only in the report.
     entries.push({ label, findings: conclusion.findings,
