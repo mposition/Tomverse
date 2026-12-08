@@ -1354,3 +1354,60 @@ test("a server refusal a stale composer could not predict names the limit", { ta
   await expect(error).toContainText("2");
   await expect(error).not.toContainText("3");
 });
+
+
+test("a failed image offers a different model while the selected original remains editable", { tag: "@ui-risk" }, async ({ page }) => {
+  const imageIds = ["grok-imagine-image-quality-20260403", "gemini-3.1-flash-image"];
+  const message = {
+    id: "qa-image-answer", role: "assistant" as const, content: "[Image generated] A poster",
+    modelId: "gpt-5-6-luna", imageTurn: { groupId: "qa-image-group", modelIds: imageIds },
+  };
+  await enableImageGenerationFlag(page);
+  await mockAuthenticatedApi(page, {
+    productKey: "chat", language: "en",
+    messages: [{ id: "qa-image-question", role: "user", content: "Make a poster." }, message],
+  });
+  await mockUserUsage(page, { plan: "Pro" });
+  await page.route("**/e2e-assets/**", route => route.fulfill({ status: 200, contentType: "image/png", body: PNG_1X1 }));
+  const good = { generationId: "original-image-id", modelId: imageIds[0], prompt: "A poster", status: "succeeded", assets: succeededAssets() };
+  const bad = {
+    generationId: "failed-image-id", modelId: imageIds[1], prompt: "A poster",
+    status: "failed", failurePhase: "provider_billing_unavailable", refunded: true, attemptNumber: 1, assets: [],
+  };
+  const group = (generations: typeof good[]) => ({
+    status: "succeeded",
+    generations,
+    targets: generations.map(generation => ({
+      targetId: generation.generationId, modelId: generation.modelId, currentGenerationId: generation.generationId,
+    })),
+  });
+  await page.route("**/api/images/groups/qa-image-group", route => route.fulfill(json(group([good, bad]))));
+  await page.route("**/api/images/groups/qa-edited-group", route => route.fulfill(json(group([
+    { ...good, generationId: "edited-image-id", prompt: "A poster with a new date" },
+  ]))));
+  const quote = { modelId: "recraftv4_pro", name: "Recraft V4 Pro", size: "2048x2048", quality: "medium", credits: 350, pricingVersion: "qa-price" };
+  const edits: Array<Record<string, unknown>> = [];
+  await page.route("**/api/images/generations/original-image-id/actions", route => {
+    if (route.request().method() === "POST") {
+      edits.push(route.request().postDataJSON());
+      return route.fulfill(json({ groupId: "qa-edited-group" }, 202));
+    }
+    return route.fulfill(json({ preferredSize: "1536x1024", quotes: [quote] }));
+  });
+  await page.route("**/api/conversations?archived=only", route => route.fulfill(json([])));
+  await page.context().addCookies([{ name: "__tomverse_e2e_chat_workspace", value: "1", url: BASE_URL }]);
+  await page.goto("/chat?lang=en&conversation=qa-conversation");
+  await expect(page.getByTestId("chat-image-turn-failed")).toContainText("provider billing issue", { timeout: 25_000 });
+  await expect(page.getByTestId("chat-image-turn-failed")).toContainText("Credits returned");
+  await expect(page.getByTestId("chat-image-turn-retry")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Try another model" })).toBeVisible();
+  await expect(page.getByTestId("image-report-error")).toBeVisible();
+  await page.getByRole("button", { name: "Edit this image" }).click();
+  await expect(page.getByRole("option", { name: /Recraft V4 Pro.*2048x2048.*Standard.*350/ })).toBeAttached();
+  await page.getByLabel("What should change?").fill("Change the date only");
+  await page.getByRole("button", { name: "Generate", exact: true }).click();
+  await expect(page.getByRole("img", { name: "A poster with a new date", exact: true })).toBeVisible();
+  await expect(page.getByRole("img", { name: "A poster", exact: true })).toBeVisible();
+  expect(edits).toHaveLength(1);
+  expect(edits[0]).toMatchObject({ modelId: quote.modelId, size: quote.size, credits: quote.credits, prompt: "Change the date only" });
+});

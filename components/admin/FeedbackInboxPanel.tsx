@@ -164,7 +164,7 @@ const traceVerificationLabel = (
     case "untrusted_trace_source":
       return labels.untrustedTraceSource;
     default:
-      return feedback.traceId ? labels.manualTrace : null;
+      return feedback.traceId && feedback.traceEvidence?.routeClass !== "image_generation" ? labels.manualTrace : null;
   }
 };
 

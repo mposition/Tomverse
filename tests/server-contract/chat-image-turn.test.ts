@@ -317,6 +317,7 @@ test("an edit keeps the photo's shape only where every model sells that size", a
     ...input,
     assistantMessageId: "6f1c1d3e-1111-4a2b-9c3d-000000000009",
     imageModelIds: ["grok-imagine-image-quality-20260403"],
+    preset: "standard",
     edit: true,
   });
   assert.equal(requests[0].size, "1024x1024");

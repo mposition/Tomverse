@@ -58,7 +58,8 @@ type World = {
   /** True while the route's $transaction callback is running. */
   txActive: boolean;
   /** TraceErrorEvidence rows the route may link a verified report to. */
-  evidenceRows: Array<{ id: string; occurrenceId: string }>;
+  evidenceRows: Array<{ id: string; occurrenceId: string; [key: string]: unknown }>;
+  reportableImageOwner?: string;
   /** Phase 2 shadow cases created inside the submission transaction. */
   autoFixCases: Array<Record<string, unknown> & { inTx: boolean }>;
 };
@@ -103,6 +104,16 @@ async function loadRoute(): Promise<{
       },
     });
 
+    mock.module(mod("lib/imageActionSource.ts"), {
+      namedExports: {
+        readImageActionSource: async (_request: Request, userId: string, id: string) =>
+          userId === world.reportableImageOwner ? {
+            id, status: "failed", modelId: "gemini-3.1-flash-image", provider: "google",
+            failurePhase: "provider_billing_unavailable", publicErrorCode: "IMAGE_GENERATION_FAILED",
+            attemptNumber: 1, failedAt: new Date(),
+          } : null,
+      },
+    });
     const realApiSecurity = original("lib/apiSecurity.ts");
     mock.module(mod("lib/apiSecurity.ts"), {
       namedExports: {
@@ -316,6 +327,14 @@ async function loadRoute(): Promise<{
         },
       },
       traceErrorEvidence: {
+        upsert: async ({ create }: { create: { occurrenceId: string; [key: string]: unknown } }) => {
+          assert.ok(world.txActive);
+          const prior = world.evidenceRows.find(row => row.occurrenceId === create.occurrenceId);
+          if (prior) return { id: prior.id };
+          const row = { ...create, id: "image-evidence-1" };
+          world.evidenceRows.push(row);
+          return { id: row.id };
+        },
         findUnique: async ({
           where,
         }: {
@@ -1340,4 +1359,34 @@ test("an unverified trace report stays open with an ordinary operator mail", asy
     assert.ok(operatorMail);
     assert.doesNotMatch(operatorMail!.subject, /moved to review/);
   });
+});
+
+
+test("the failure report binds the owned image and ignores caller-provided trace claims", async () => {
+  world.session = { user: { id: "image-owner", email: "owner@example.com" } };
+  world.reportableImageOwner = "image-owner";
+  const { POST } = await loadRoute();
+  const response = await withCapturedLogs(() => POST(post({
+    type: "bug", message: "The image model failed.", imageGenerationId: "image-attempt-1",
+    traceId: "unrelated-trace", modelId: "spoofed-model",
+  })));
+  assert.equal(response.status, 200);
+  assert.equal(world.stored[0].traceEvidenceId, "image-evidence-1");
+  assert.equal(world.stored[0].traceId, "image:image-attempt-1");
+  assert.equal(world.stored[0].modelId, "gemini-3.1-flash-image");
+  assert.equal(world.evidenceRows[0].phase, "provider_billing_unavailable");
+  assert.equal(world.evidenceRows[0].retryable, false);
+  assert.deepEqual(world.autoFixCases, []);
+});
+
+test("an image failure that is unavailable to the reporter cannot be attributed", async () => {
+  world.session = { user: { id: "someone-else" } };
+  world.reportableImageOwner = "image-owner";
+  const { POST } = await loadRoute();
+  const response = await POST(post({
+    type: "bug", message: "The image model failed.", imageGenerationId: "image-attempt-1",
+  }));
+  assert.equal(response.status, 404);
+  assert.deepEqual(world.stored, []);
+  assert.deepEqual(world.evidenceRows, []);
 });

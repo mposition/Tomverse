@@ -36,7 +36,7 @@ export function reviewRoutingCandidates(input: {
     (!input.hasImages || modelSupportsImageInput(model)));
   const text = autoLlmRouterCandidates(models.map(m => m.id), models,
     Object.fromEntries(models.map(m => [m.id, getModelUsageProfile(m).credits])));
-  const images = chatImageModelCandidates(input.imageModels, input.imageSeconds).flatMap(candidate => {
+  const images = chatImageModelCandidates(input.imageModels, input.imageSeconds, false, true).flatMap(candidate => {
     const model = input.imageModels.find(m => m.id === candidate.id)!;
     const provider = imageModelOwner(model);
     return input.providers.includes(provider) ? [{ ...candidate, provider }] : [];

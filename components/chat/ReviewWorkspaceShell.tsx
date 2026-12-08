@@ -17,6 +17,7 @@
  * route segment config export has to be in the route's own file.
  */
 
+import { chooseDefaultImageQuote } from "@/lib/imageModelRegistry";
 import { refreshImageModelCatalog } from "@/lib/modelCatalog";
 import { chatRouterLocationFusionEnabled, existingChatRouterLocationFusionEnabled } from "@/lib/chatRouterLocationFusionEnabled";
 import { cookies } from "next/headers";
@@ -225,6 +226,10 @@ export async function ReviewWorkspaceShell({
   // once here so the composer quotes the prices admission will charge
   // (lib/modelCatalog.ts). Code seed when the database cannot be read.
   const imageModels = imageGenerationEnabled ? await refreshImageModelCatalog() : undefined;
+  const editQuotes = mountedSurface === "chat" && chatImageEditEnabled && imageModels ? Object.fromEntries(imageModels.flatMap(model => {
+    const quote = chooseDefaultImageQuote(model, true, "1024x1024");
+    return quote ? [[model.id, { credits: quote.credits, size: quote.size }] as const] : [];
+  })) : undefined;
 
   // Which application-managed search backends this process can reach, resolved
   // here for the same reason the image limit is: the client cannot answer it.
@@ -395,7 +400,7 @@ export async function ReviewWorkspaceShell({
         <PromptRefinerFixtureRefreshLoader mode={promptRefinerMode} />
       ) : null}
       {/* The catalogue crosses as context, not as a module global (see the provider). */}
-      <ImageModelCatalogProvider models={imageModels}>
+      <ImageModelCatalogProvider models={imageModels} editQuotes={editQuotes}>
       <ChatAudioAttachmentProvider enabled={chatAudioAttachmentEnabled()}>
       {/* Server "Read aloud" (docs/policy/voice-input.md §6.4); guests are excluded where the answer is drawn. */}
       <ChatServerReadoutProvider enabled={chatServerReadoutOffered()}>

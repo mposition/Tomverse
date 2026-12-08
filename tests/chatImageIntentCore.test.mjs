@@ -66,15 +66,17 @@ const models = [
 
 const candidates = chatImageModelCandidates(models);
 
-test("candidates are enabled models with square prices, by preset", () => {
+test("candidates use a priced native size per preset and exclude held models", () => {
   assert.deepEqual(candidates, [
     {
       id: "strong",
       name: "Strong Image",
       latency: "slow",
       credits: { draft: 15, standard: 70, final: 250 },
+      sizes: { draft: "1024x1024", standard: "1024x1024", final: "1024x1024" },
     },
-    { id: "quick", name: "Quick Image", latency: "fast", credits: { standard: 30 } },
+    { id: "quick", name: "Quick Image", latency: "fast", credits: { standard: 30 }, sizes: { standard: "1024x1024" } },
+    { id: "landscape-only", name: "Landscape Only", latency: "balanced", credits: { standard: 40 }, sizes: { standard: "1536x1024" } },
   ]);
 });
 
@@ -87,7 +89,7 @@ test("the model sees the price list, then the capped message", () => {
     `  ${"a".repeat(CHAT_IMAGE_INTENT_MAX_PROMPT_CHARS + 50)}  `,
     candidates
   );
-  assert.match(message, /- strong \(Strong Image; slow\): draft 15, standard 70, final 250/);
+  assert.match(message, /- strong \(Strong Image; slow\): draft 15 \(1024x1024\), standard 70 \(1024x1024\), final 250 \(1024x1024\)/);
   assert.match(message, /- quick \(Quick Image; fast\): standard 30/);
   assert.ok(message.endsWith(`Message:\n${"a".repeat(CHAT_IMAGE_INTENT_MAX_PROMPT_CHARS)}`));
   assert.equal(chatImageIntentPrompt("   "), "");
@@ -98,7 +100,7 @@ test("the schema requires the decision, a listed model and a preset", () => {
     type: "object",
     properties: {
       image: { type: "boolean" },
-      modelId: { type: "string", enum: ["strong", "quick"] },
+      modelId: { type: "string", enum: ["strong", "quick", "landscape-only"] },
       preset: { type: "string", enum: ["draft", "standard", "final"] },
       prompt: { type: "string" },
       edit: { type: "boolean" },
@@ -134,9 +136,9 @@ test("a model's routing note reaches the call on its line; a model without one i
   const message = chatImageIntentUserMessage("draw a poster", noted);
   assert.match(
     message,
-    /- strong \(Strong Image; slow\): draft 15, standard 70, final 250 -- Best for: posters with text; weaker at: speed\.\n/
+    /- strong \(Strong Image; slow\): draft 15 \(1024x1024\), standard 70 \(1024x1024\), final 250 \(1024x1024\) -- Best for: posters with text; weaker at: speed\.\n/
   );
-  assert.match(message, /- quick \(Quick Image; fast\): standard 30\n/);
+  assert.match(message, /- quick \(Quick Image; fast\): standard 30 \(1024x1024\)\n/);
 });
 
 test("a model with enough finished generations shows how long they took; others show their band alone", () => {
@@ -400,4 +402,24 @@ test("the client says when the message carries a photo", async () => {
     return jsonResponse({ image: false });
   });
   assert.deepEqual(body, { text: "뒤 소나무를 줄여줘", conversationId: "c", attachedPhoto: true });
+});
+
+test("2K-only Recraft can be routed for generation and for a verified edit at its native size", () => {
+  const recraft = IMAGE_MODEL_REGISTRY.find(model => model.id === "recraftv4_pro");
+  assert.ok(recraft);
+  const model = { ...recraft, disabledReason: null };
+  const old = process.env.IMAGE_RECRAFT_EDIT_ENABLED;
+  try {
+    delete process.env.IMAGE_RECRAFT_EDIT_ENABLED;
+    assert.equal(chatImageModelCandidates([model])[0].sizes.standard, "2048x2048");
+    assert.deepEqual(chatImageModelCandidates([model], {}, true), []);
+    assert.deepEqual(chatImageModelCandidates([model], {}, false, true), []);
+    process.env.IMAGE_RECRAFT_EDIT_ENABLED = "true";
+    const [candidate] = chatImageModelCandidates([model], {}, true);
+    assert.equal(candidate.sizes.standard, "2048x2048");
+    assert.equal(candidate.credits.standard, 350);
+  } finally {
+    if (old === undefined) delete process.env.IMAGE_RECRAFT_EDIT_ENABLED;
+    else process.env.IMAGE_RECRAFT_EDIT_ENABLED = old;
+  }
 });

@@ -185,6 +185,11 @@ user agent, cookie/header 원문, provider 원시 payload, 원시 token, secret,
   provider 오류 진단과 같은 주기로 삭제하고 삭제 건수만 기록한다. 연결된
   Feedback row는 FK `SetNull`로 검증 결과를 유지한다.
 
+이미지 실패 카드는 신고자가 소유하고 열 수 있는 실패 시도를 서버에서 조회해 신고에
+연결한다. 신고 트랜잭션에서 시도별 evidence를 연결하며 모델·오류 단계의 출처는 서버다.
+서명된 채팅 오류 토큰으로 판정하거나 자동 수정 대상으로 분류하지 않는다.
+공급자의 원본 응답, 이미지 및 프롬프트는 evidence에 저장하지 않는다.
+
 ## 6. Verification / classification / availability 분리
 
 세 가지는 독립 관찰이며 별도 컬럼에 저장된다
