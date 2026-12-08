@@ -41,14 +41,23 @@ test("review scope carries the cards the Task depends on whole while they fit, a
   const withList = amuxV52ReviewScopeWithDependencies(scope, [{ label: "AMUX-PUBLIC-002", text: list }]);
   assert.ok(withList.startsWith(`${scope}\n\nThe cards this Task depends on`));
   assert.ok(withList.endsWith(`## AMUX-PUBLIC-002\n${list}`), "whole");
-  // One that does not fit is named, never cut; the ones after it are named too.
+  // One that does not fit is named, never cut; the ones after it are still
+  // tried (owner decision 2026-12-08: a large report must not keep a small
+  // shipped change from the review).
   const huge = "x".repeat(AMUX_V52_REVIEW_SCOPE_TRANSPORT_MAX_BYTES);
   const mixed = amuxV52ReviewScopeWithDependencies(scope, [
     { label: "A", text: list }, { label: "B", text: huge }, { label: "C", text: "small" }]);
   assert.ok(mixed.includes(`## A\n${list}`));
-  assert.doesNotMatch(mixed, /## B|## C/);
-  assert.match(mixed, /Not included, larger than the review request can carry:\n- B \(\d+ characters\)\n- C \(5 characters\)$/);
+  assert.ok(mixed.includes("## C\nsmall"));
+  assert.doesNotMatch(mixed, /## B/);
+  assert.match(mixed, /Not included, larger than the review request can carry:\n- B \(\d+ characters\)$/);
   assert.equal(amuxV52ReviewScopeFits(mixed), true);
+  // Room for naming every entry is kept, so a left-out entry is always named.
+  const nearlyFull = "y".repeat(AMUX_V52_REVIEW_SCOPE_TRANSPORT_MAX_BYTES - Buffer.byteLength(scope) - 2_000);
+  const packed = amuxV52ReviewScopeWithDependencies(scope, [{ label: "R", text: nearlyFull },
+    { label: "P", text: "z".repeat(5_000) }]);
+  assert.match(packed, /- P \(5000 characters\)$/);
+  assert.equal(amuxV52ReviewScopeFits(packed), true);
 });
 
 // Owner decision 2026-12-08: AEOBASE-006 passed review with headers matching

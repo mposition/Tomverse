@@ -30,9 +30,12 @@ export function formatAmuxV52ReviewScope(title: string,
  * each one's newest result, whole, after the criteria that may name it.
  * AMUX-PUBLIC-004's review was rejected twice for "missing review access and
  * context": its criteria named AMUX-PUBLIC-002's list and the reviewer never
- * saw it. Cards are added whole, in order, while the scope fits the transport;
- * a card that does not fit is named with its size, so the reviewer knows what
- * it did not get. Never cut mid-text.
+ * saw it. Each entry is added whole, in order, when it still fits the
+ * transport beside the names of every entry; one that does not fit is named
+ * with its size, so the reviewer knows what it did not get, and the entries
+ * after it are still tried (owner decision 2026-12-08: one large report must
+ * not keep a prerequisite's small shipped change from the review). Never cut
+ * mid-text.
  */
 export function amuxV52ReviewScopeWithDependencies(scope: string,
   dependencies: ReadonlyArray<{ label: string; text: string }>): string {
@@ -44,14 +47,19 @@ export function amuxV52ReviewScopeWithDependencies(scope: string,
     "Where this change consumes what such a card produced (a file and its columns, a field's allowed values, a format, a signature), " +
     "check it against that card's real output, value by value, not only against this Task's own brief: " +
     "feed the card's actual file or data through this change where you can, and treat any mismatch as a finding.";
+  const LEFT_HEAD = "\n\nNot included, larger than the review request can carry:\n";
+  const name = (card: { label: string; text: string }) => `- ${card.label} (${card.text.length} characters)`;
+  // Room kept for naming every entry, so a name is never what does not fit.
+  const everyName = `${LEFT_HEAD}${cards.map(name).join("\n")}`;
+  const reserve = amuxV52ReviewScopeFits(out + everyName) ? everyName : "";
   const left: string[] = [];
   for (const card of cards) {
     const next = `${out}\n\n## ${card.label}\n${card.text}`;
-    if (left.length === 0 && amuxV52ReviewScopeFits(next)) out = next;
-    else left.push(`- ${card.label} (${card.text.length} characters)`);
+    if (amuxV52ReviewScopeFits(next + reserve)) out = next;
+    else left.push(name(card));
   }
   if (left.length === 0) return out;
-  const named = `${out}\n\nNot included, larger than the review request can carry:\n${left.join("\n")}`;
+  const named = `${out}${LEFT_HEAD}${left.join("\n")}`;
   return amuxV52ReviewScopeFits(named) ? named : out;
 }
 

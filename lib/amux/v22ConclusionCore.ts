@@ -238,28 +238,54 @@ export type AmuxV22PriorConclusionEntry = {
   ownerNotes?: readonly AmuxV22OwnerNote[];
 };
 
-/** One prerequisite's block; `whole` adds its report and keeps it all. */
-function priorEntryText(entry: AmuxV22PriorConclusionEntry, whole: boolean): string {
+/** One prerequisite's block in three parts: what it found, what it was
+ * settled with, what it shipped. `whole` adds its report. Empty parts are "". */
+function priorEntryParts(entry: AmuxV22PriorConclusionEntry, whole: boolean): [string, string, string] {
   const notes = (entry.ownerNotes ?? []).map((note) => note.text).filter((note) => note.trim());
-  return [`From ${entry.label}:`,
+  return [[`From ${entry.label}:`,
     ...(entry.source === "unreadable" ? [entry.findings] :
       entry.source === "result" ?
         ["Result (this Task recorded no conclusion line; its final report follows):", entry.findings] :
         [`Findings: ${entry.findings}`,
           ...(entry.note ? [`Note for this Task: ${entry.note}`] : []),
-          ...(whole && entry.report?.trim() ? ["Its final report, whole:", entry.report] : [])]),
-    ...(notes.length > 0 ? ["What the owner or the Decision Maker said when settling its review, newest first:",
-      ...notes.map((note) => `- ${note}`)] : []),
-    ...(entry.patch?.trim() ? [
+          ...(whole && entry.report?.trim() ? ["Its final report, whole:", entry.report] : [])])].join("\n"),
+    notes.length === 0 ? "" : ["What the owner or the Decision Maker said when settling its review, newest first:",
+      ...notes.map((note) => `- ${note}`)].join("\n"),
+    !entry.patch?.trim() ? "" : [
       `Its shipped change${entry.pullNumber ? ` (pull request #${entry.pullNumber})` : ""}, ` +
         `the newest run's patch${whole ? ", whole" : ""}:`,
-      entry.patch] : [])].join("\n");
+      entry.patch].join("\n")];
+}
+
+/**
+ * The parts of one entry within its share, by fair share: a part smaller than
+ * an equal split keeps all of it, and what it leaves goes to the larger ones,
+ * so a long report cannot push out the shipped change or the latest notes.
+ * A part cut to its share ends " [truncated]" (the patch keeps its header line,
+ * with the pull request, whenever its share holds that line).
+ */
+function fitPriorEntryParts(parts: readonly string[], share: number): string {
+  const present = parts.filter((part) => part);
+  const sizes = present.map((part) => Buffer.byteLength(part, "utf8"));
+  const allowed = sizes.map(() => 0);
+  let room = share - Math.max(0, present.length - 1);
+  let open = present.map((_, index) => index);
+  while (open.length > 0) {
+    const each = Math.floor(room / open.length);
+    const small = open.filter((index) => sizes[index] <= each);
+    if (small.length === 0) { for (const index of open) allowed[index] = each; break; }
+    for (const index of small) { allowed[index] = sizes[index]; room -= sizes[index]; }
+    open = open.filter((index) => sizes[index] > each);
+  }
+  return present.map((part, index) => sizes[index] <= allowed[index] ? part :
+    utf8Prefix(part, Math.max(0, allowed[index] - 13)) + " [truncated]").join("\n");
 }
 
 /**
  * The section a dependent's delivery carries after its head, or null when
  * there is nothing to carry or nothing fits. Each prerequisite's entry is cut
- * to an equal share of the budget, never below the minimum: entries that do
+ * to an equal share of the budget, and within it its findings, notes and
+ * shipped change share it fairly (fitPriorEntryParts), never below the minimum: entries that do
  * not fit at the minimum are left out, last first. The digest is of the same
  * section built without the notes read from the Decision Maker's body store
  * (AmuxV22OwnerNote), so the delivery record names what the worker read and
@@ -282,7 +308,8 @@ function priorSection(entries: readonly AmuxV22PriorConclusionEntry[], budgetByt
   { section: string; included: number } | null {
   if (budgetBytes === null) {
     if (entries.length === 0) return null;
-    const section = [PRIOR_HEAD, ...entries.map((entry) => priorEntryText(entry, true)), ""].join("\n");
+    const section = [PRIOR_HEAD, ...entries.map((entry) =>
+      priorEntryParts(entry, true).filter((part) => part).join("\n")), ""].join("\n");
     return { section, included: entries.length };
   }
   const budget = Math.min(AMUX_V22_PRIOR_CONCLUSION_MAX_BYTES, Math.floor(budgetBytes));
@@ -293,11 +320,8 @@ function priorSection(entries: readonly AmuxV22PriorConclusionEntry[], budgetByt
     Math.floor((budget - headBytes) / count) < AMUX_V22_PRIOR_CONCLUSION_MIN_ENTRY_BYTES) count -= 1;
   if (count === 0) return null;
   const share = Math.floor((budget - headBytes) / count) - 1;
-  const blocks = entries.slice(0, count).map((entry) => {
-    const text = priorEntryText(entry, false);
-    const cut = utf8Prefix(text, share);
-    return cut === text ? cut : utf8Prefix(cut, share - 13) + " [truncated]";
-  });
+  const blocks = entries.slice(0, count).map((entry) =>
+    fitPriorEntryParts(priorEntryParts(entry, false), share));
   const section = [PRIOR_HEAD, ...blocks, ""].join("\n");
   if (Buffer.byteLength(section, "utf8") > budget) return null;
   return { section, included: count };

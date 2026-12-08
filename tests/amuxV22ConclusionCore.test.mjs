@@ -190,6 +190,14 @@ test("the local CLI flow's prior file carries a patch-writing prerequisite's shi
   assert.match(cut.section, /reason: use ok, missing/);
   assert.match(cut.section, /diff --git a\/t\.csv/);
   assert.match(cut.section, / \[truncated\]\n$/);
+  // The parts share the entry's room fairly: a long report cannot push out a
+  // small shipped change or the notes.
+  const longReport = [{ ...entries[0], findings: `## Report\n${"line of the report\n".repeat(2_000)}` }];
+  const fair = buildAmuxV22PriorConclusionSection({ entries: longReport, budgetBytes: 4_000 });
+  assert.match(fair.section, /Its shipped change \(pull request #4593\), the newest run's patch:\ndiff --git a\/t\.csv b\/t\.csv\n\+status\n\+ok\n/);
+  assert.match(fair.section, /reason: use ok, missing/);
+  assert.match(fair.section, /line of the report [^\n]* \[truncated\]|line of the report\n[^\n]* \[truncated\]| \[truncated\]\nWhat the owner/);
+  assert.ok(Buffer.byteLength(fair.section, "utf8") <= 4_000);
   // An entry whose report could not be read says so once, then its change.
   const unreadable = buildAmuxV22PriorConclusionSection({ entries: [{ ...entries[0], source: "unreadable",
     findings: "Its final report could not be read." }], budgetBytes: null });
