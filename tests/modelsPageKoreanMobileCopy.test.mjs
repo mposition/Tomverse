@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import { modelsPageContent } from "../components/marketing/v2/models/modelsPageContent.ts";
+import { localizedModelName } from "../components/marketing/v2/models/modelName.ts";
 
 // Phone and Korean behaviour of the V2 models page (/models).
 const source = readFileSync(
@@ -20,6 +21,14 @@ test("Korean models page intro uses the same product names as the Korean menu", 
   }
   assert.match(ko.hero.body, /채팅과 답변 비교/);
   assert.match(ko.cta.review, /^답변 비교/);
+});
+
+test("Korean model cards translate a known capability note and keep the model name", () => {
+  assert.equal(localizedModelName("Grok 4.20 (Non-Reasoning)", "ko"), "Grok 4.20 (비추론)");
+  assert.equal(localizedModelName("Grok 4.20 (Reasoning)", "ko"), "Grok 4.20 (추론)");
+  assert.equal(localizedModelName("Grok 4.20 (Non-Reasoning)", "en"), "Grok 4.20 (Non-Reasoning)");
+  assert.equal(localizedModelName("Model (Preview)", "ko"), "Model (Preview)");
+  assert.match(source, /<h3>\{localizedModelName\(row\.model\.name, lang\)\}<\/h3>/);
 });
 
 test("collapsed phone filters still show the shown/total model count", () => {
@@ -51,7 +60,7 @@ test("model cards show the user-facing name without the internal model id", () =
   const start = source.indexOf("<article");
   assert.ok(start > 0, "model card is rendered");
   const card = source.slice(start, source.indexOf("</article>", start));
-  assert.match(card, /\{row\.model\.name\}<\/h3>/);
+  assert.match(card, /\{localizedModelName\(row\.model\.name, lang\)\}<\/h3>/);
   const visible = card.replace(/(key|data-model-id)=\{row\.model\.id\}/g, "");
   assert.doesNotMatch(visible, /\{row\.model\.id\}/);
 });
