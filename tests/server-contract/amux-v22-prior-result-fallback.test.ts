@@ -269,7 +269,7 @@ test("a patch-writing prerequisite goes with its shipped change, its pull reques
   const whole = buildAmuxV22PriorConclusionSection({ entries, budgetBytes: null })!;
   assert.match(whole.section, /Its shipped change \(pull request #4593\), the newest run's patch, whole:\ndiff --git a\/baseline\.csv/);
   assert.match(whole.section, /- 2026-12-08 04:05Z \[retry\] The Decision Maker's reason: use ok and missing/);
-  // A purged body (§10) takes its reason with it; nothing was copied.
+  // A purged body (docs/policy/amux-decision-maker.md §10) takes its reason with it; nothing was copied.
 });
 
 test("the newest result decides: an older conclusion is not revived under a newer result without one", async () => {
