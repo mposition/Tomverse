@@ -239,8 +239,8 @@ export async function acpCredentialPathsIn(root: string): Promise<string[]> {
  *
  * A best-effort filter, not the credential boundary (owner decision 2026-11-29, "the card is the boundary"): a shell command cannot
  * be judged completely without running it (`sh -c`, `eval`, `find -exec`). A command this does not catch still goes to the person's
- * card with its exact text, in every mode (Allow all never approves a command); that approval is the boundary. A command it does
- * catch goes to the same card, marked as naming a credential, and is never approved without the person (owner decision 2026-12-07).
+ * card with its exact text in Ask and Auto review; that approval is the boundary. A command it does catch goes to the same card,
+ * marked as naming a credential (owner decision 2026-12-07). Allow all approves both without the card (runner-process.ts).
  */
 export function commandNamesCredential(command: string, cwd: string): boolean {
   if (/\$'[^']*\\/.test(command) || /\$\(|[<>]\(/.test(command)) return true;
@@ -353,10 +353,30 @@ const workFolderKeys = new Set(["cwd", "workdir", "work_dir", "working_directory
 /** A request to read or search is allowed in Read only when it names where, and every place is inside the project. */
 const readKinds = new Set(["read", "search"]);
 
-// The CLIs name the same argument differently (Vibe `filePath`, Antigravity `CommandLine` and `Path`, Kimi `path`): keys are matched without case.
+// The CLIs name the same argument differently (Vibe `filePath`, Antigravity `CommandLine`, `Path`, `Target` and `Replacement`, Kimi `path`):
+// keys are matched without case.
 const commandNames = ["command", "commandline", "command_line", "cmd"];
 const afterNames = ["newtext", "new_text", "new_string", "newstring", "content", "contents"];
 const beforeNames = ["oldtext", "old_text", "old_string", "oldstring"];
+/**
+ * Antigravity's `edit_file` names the text it replaces `Target` and the new text `Replacement` (read from its saved calls
+ * 2026-12-07). Read as a path and an extra argument, the old text made every Antigravity edit a card in Allow all, and a long one
+ * a refusal. Elsewhere `target` is a path (where a move goes), so the two are read as texts only from Antigravity and only in
+ * that exact shape (`Path`, `Target`, `Replacement`, all strings); `Target` is then no path.
+ */
+const antigravityEdit = (raw: Json | undefined, provider: LiveAcpProvider | undefined): raw is Json =>
+  provider === "google" && raw !== undefined && Object.keys(raw).sort().join() === "Path,Replacement,Target" &&
+  typeof raw.Path === "string" && typeof raw.Target === "string" && typeof raw.Replacement === "string";
+type TextNames = { after: readonly string[]; before: readonly string[] };
+const textNamesOf = (raw: Json | undefined, provider: LiveAcpProvider | undefined): TextNames =>
+  antigravityEdit(raw, provider) ? { after: [...afterNames, "replacement"], before: [...beforeNames, "target"] } : { after: afterNames, before: beforeNames };
+/**
+ * A path the agent reports from a file URI: on Windows Antigravity writes `file:///H:/a` as `/H:/a` next to `H:/a`. Resolved as
+ * written it is `H:\H:\a`, a place that cannot exist, so the same file counted twice in the changes and read as another file.
+ */
+export function acpPath(path: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" && /^\/[A-Za-z]:[\\/]/.test(path) ? path.slice(1) : path;
+}
 const pathNames = ["path", "filepath", "file_path", "absolute_path", "absolutepath", "file", "filename", "notebook_path"];
 
 function parsedInput(value: unknown): Json | undefined {
@@ -474,7 +494,7 @@ function streamedInput(tracked: TrackedCall | undefined): Json | undefined {
 type Facts = { kind?: string; title?: string; raw?: Json; paths: string[]; locations: string[]; diffs: Diff[]; command?: string; commandValues: string[]; named: boolean; limited: boolean };
 
 /** What one description of a tool call (the request's own, or the tracked one) says. `limited`: it holds more than is looked at in part. */
-function factsOf(call: Json, tracked?: TrackedCall): Facts {
+function factsOf(call: Json, tracked?: TrackedCall, provider?: LiveAcpProvider): Facts {
   const paths: string[] = [];
   const places: string[] = [];
   const diffs: Diff[] = [];
@@ -495,16 +515,18 @@ function factsOf(call: Json, tracked?: TrackedCall): Facts {
   const content = Array.isArray(call.content) ? call.content : [];
   if (locations.length > MAX_PLACES || content.length > MAX_PLACES) limited = true;
   for (const location of locations.slice(0, MAX_PLACES)) {
-    const path = isRecord(location) ? location.path : undefined;
-    if (typeof path === "string") { if (path.length > 4_096) limited = true; paths.push(path); places.push(path); }
+    const path = isRecord(location) && typeof location.path === "string" ? acpPath(location.path) : undefined;
+    if (path !== undefined) { if (path.length > 4_096) limited = true; paths.push(path); places.push(path); }
   }
   for (const entry of content.slice(0, MAX_PLACES)) {
     if (!isRecord(entry) || entry.type !== "diff" || typeof entry.path !== "string") continue;
     if (entry.path.length > 4_096) limited = true;
-    paths.push(entry.path);
-    diffs.push({ path: entry.path, oldText: typeof entry.oldText === "string" ? entry.oldText : null, newText: typeof entry.newText === "string" ? entry.newText : "" });
+    const path = acpPath(entry.path);
+    paths.push(path);
+    diffs.push({ path, oldText: typeof entry.oldText === "string" ? entry.oldText : null, newText: typeof entry.newText === "string" ? entry.newText : "" });
   }
-  if (!collectPaths(raw, paths) || paths.length > MAX_PLACES) limited = true;
+  const pathSource = antigravityEdit(raw, provider) ? { Path: raw.Path } : raw;
+  if (!collectPaths(pathSource, paths) || paths.length > MAX_PLACES) limited = true;
   const kind = text(call.kind, 40);
   const title = text(call.title, 300);
   const command = commandOf(raw);
@@ -528,7 +550,7 @@ function primaryPaths(raw: Json): string[] | null {
  * text. A diff with nothing to correspond to in the arguments, or arguments that name another file or other text, are not the
  * same edit, and the request is refused rather than shown as only the diff.
  */
-function diffMatchesRaw(diffs: readonly Diff[], raw: Json | undefined, cwd: string): boolean {
+function diffMatchesRaw(diffs: readonly Diff[], raw: Json | undefined, cwd: string, names: TextNames): boolean {
   if (!raw || diffs.length === 0) return true;
   const where = (path: string) => realPathOf(path, cwd) ?? resolve(cwd, path);
   const fromDiffs = new Set(diffs.map(({ path }) => fold(where(path))));
@@ -539,11 +561,18 @@ function diffMatchesRaw(diffs: readonly Diff[], raw: Json | undefined, cwd: stri
     if (fromRaw.size !== fromDiffs.size || [...fromRaw].some((path) => !fromDiffs.has(path))) return false;
   }
   // Every text field, under each of its names, must be the diff's own text.
-  const after = allFields(raw, afterNames);
-  const before = allFields(raw, beforeNames);
-  if (after.length > 0 && (diffs.length !== 1 || after.some((value) => value !== diffs[0]!.newText))) return false;
-  if (before.length > 0 && (diffs.length !== 1 || before.some((value) => value !== diffs[0]!.oldText))) return false;
-  return true;
+  const after = allFields(raw, names.after);
+  const before = allFields(raw, names.before);
+  if (after.length === 0 && before.length === 0) return true;
+  if (diffs.length !== 1) return false;
+  const [diff] = diffs as [Diff];
+  if (after.every((value) => value === diff.newText) && before.every((value) => value === diff.oldText)) return true;
+  // A diff of the whole file is the same edit as a replacement when the replaced text is in the old file once and replacing it
+  // there gives the new file.
+  const [old, replacement] = [new Set(before), new Set(after)].map((values) => values.size === 1 ? [...values][0] : undefined);
+  if (typeof old !== "string" || old === "" || typeof replacement !== "string" || typeof diff.oldText !== "string") return false;
+  const pieces = diff.oldText.split(old);
+  return pieces.length === 2 && pieces.join(replacement) === diff.newText;
 }
 
 /** Whether two lists of diffs are the same edits: the same files (where they really are) with the same old and new text. */
@@ -579,7 +608,7 @@ type Group = "command" | "path" | "after" | "before";
  * card does not show among them, stays on the card as it is. A list of files (`paths`) next to a file must hold just that file (and
  * is then folded into it); on its own it stays on the card.
  */
-function aliasGroups(raw: Json | undefined, groups: ReadonlySet<Group>): { ok: boolean; path?: string; after?: string; before?: string; consumed: Set<string> } {
+function aliasGroups(raw: Json | undefined, groups: ReadonlySet<Group>, names: TextNames): { ok: boolean; path?: string; after?: string; before?: string; consumed: Set<string> } {
   const consumed = new Set<string>();
   if (!raw) return { ok: true, consumed };
   let ok = true;
@@ -595,8 +624,8 @@ function aliasGroups(raw: Json | undefined, groups: ReadonlySet<Group>): { ok: b
   };
   if (groups.has("command")) for (const key of keysOf(commandNames)) consumed.add(key);
   const path = group("path", pathNames);
-  const after = group("after", afterNames);
-  const before = group("before", beforeNames);
+  const after = group("after", names.after);
+  const before = group("before", names.before);
   const lists = groups.has("path") ? keysOf(listNames) : [];
   if (lists.length > 0) {
     const entries = lists.flatMap((key) => (Array.isArray(raw[key]) ? raw[key] as unknown[] : [raw[key]]));
@@ -633,23 +662,23 @@ function optionFor(options: Json[], kind: "allow_once" | "reject_once") {
  *   or other request is denied, and so is a read or search that names no place.
  * - Ask and Auto review: everything goes to the person's card, except a command request that carries no command text, a request
  *   with no content, or one the card cannot show as it would run, which is refused and never shown.
- * - Allow all: a file edit whose every path is inside the project is allowed; commands, network and anything outside the
- *   project still go to the card, as with Claude Code.
+ * - Allow all: a file edit whose every path is inside the project is allowed here; every other "ask" goes to the runner, which
+ *   approves it without the card on a project without restrictive rules (owner decision 2026-12-06).
  * - In every mode but Read only, a request naming a credential file or a provider CLI's settings folder (also through a link), or a
- *   command whose words read as one, goes to the card marked `credentialNamed` (owner decision 2026-12-07): it is never allowed
- *   without the person, Allow all included.
+ *   command whose words read as one, goes to the card marked `credentialNamed` (owner decision 2026-12-07); Allow all approves
+ *   it without the card in the runner (owner decision, later on 2026-12-07).
  * "Allow always" is never chosen: only `allow_once` is ever selected.
  */
-export function classifyAcpPermission(params: unknown, context: { cwd: string; plan: CliPermissionPlan; tracked?: TrackedCall }): AcpPermission {
+export function classifyAcpPermission(params: unknown, context: { cwd: string; plan: CliPermissionPlan; tracked?: TrackedCall; provider?: LiveAcpProvider }): AcpPermission {
   const body = isRecord(params) ? params : {};
   const call = isRecord(body.toolCall) ? body.toolCall : {};
   const options = Array.isArray(body.options) ? body.options.filter(isRecord) : [];
   const allowOption = optionFor(options, "allow_once");
   const rejectOption = optionFor(options, "reject_once");
   const id = text(call.toolCallId, 200) ?? "unknown";
-  const own = factsOf(call);
+  const own = factsOf(call, undefined, context.provider);
   const earlier = context.tracked ? factsOf({ kind: context.tracked.kind, title: context.tracked.title, rawInput: context.tracked.rawInput, locations: context.tracked.locations,
-    content: context.tracked.diffs }, context.tracked) : undefined;
+    content: context.tracked.diffs }, context.tracked, context.provider) : undefined;
   const kind = own.kind ?? earlier?.kind ?? "other";
   const title = own.title ?? earlier?.title;
   const raw = own.raw ?? earlier?.raw;
@@ -673,13 +702,14 @@ export function classifyAcpPermission(params: unknown, context: { cwd: string; p
   // The card reads the groups it shows: a command card the command, a Write or Edit card the file and the texts. Any other field of the
   // arguments, a group the card does not show among them, stays on it under its own name (and a group not shown is not checked: it is seen as it is).
   const groups = new Set<Group>(kind === "execute" ? ["command"] : kind === "edit" ? ["path", "after", "before"] : []);
-  const aliases = aliasGroups(raw, groups);
+  const names = textNamesOf(raw, context.provider);
+  const aliases = aliasGroups(raw, groups, names);
   // The places an edit card shows are its diffs' files, or the file of its arguments. A location of the request that is anywhere else
   // (a file outside the project) is a place the card does not show, so the request is refused rather than shown without it.
   const showsEdit = kind === "edit" && (diffs.length > 0 || (aliases.path !== undefined && aliases.after !== undefined));
   const shown = new Set((diffs.length > 0 ? diffs.map((diff) => diff.path) : aliases.path !== undefined ? [aliases.path] : []).map((path) => fold(realPathOf(path, context.cwd) ?? "")));
   const strayLocation = showsEdit && locations.some((path) => { const real = realPathOf(path, context.cwd); return real === null || !shown.has(fold(real)); });
-  const limited = own.limited || earlier?.limited === true || !sameAction || !aliases.ok || strayLocation || !diffMatchesRaw(diffs, raw, context.cwd);
+  const limited = own.limited || earlier?.limited === true || !sameAction || !aliases.ok || strayLocation || !diffMatchesRaw(diffs, raw, context.cwd, names);
 
   // The card, from the arguments the CLI will run with; the title is a description and is never taken for them.
   // The arguments the card does not show in its own fields go under one key of their own, so none can stand in for a card field
@@ -718,7 +748,8 @@ export function classifyAcpPermission(params: unknown, context: { cwd: string; p
   }
   if (commandMissing || blank || limited) return result("refuse", { ...approval, refused: true });
   // A credential name is a reason to ask, not to refuse: the name filter is best effort and reads search words too (a `credential`
-  // in an `rg` pattern, a `s*` read as a wildcard), so the person decides on the card, in every mode (owner decision 2026-12-07).
+  // in an `rg` pattern, a `s*` read as a wildcard), so the person decides on the card (owner decision 2026-12-07); under Allow all the
+  // runner approves it without the card.
   if (secret) return result("ask", { ...approval, credentialNamed: true });
   // Allow all is the person's choice to let edits inside the project run without a card, whatever they write: what it checks is
   // where an edit goes, not what it writes, so the size of a diff and an edit known only by its file (Mistral Vibe's requests carry
@@ -933,11 +964,12 @@ export function createAcpClient(options: AcpClientOptions) {
     const output: string[] = [];
     for (const entry of Array.isArray(update.content) ? update.content.slice(0, 64) : []) {
       if (!isRecord(entry)) continue;
-      if (entry.type === "diff" && typeof entry.path === "string") addFile(entry.path, entry.oldText === null || entry.oldText === undefined);
+      if (entry.type === "diff" && typeof entry.path === "string") addFile(acpPath(entry.path), entry.oldText === null || entry.oldText === undefined);
       else if (entry.type === "content" && isRecord(entry.content) && typeof entry.content.text === "string") output.push(entry.content.text);
     }
     if (fileKinds[kind] || kind === "delete") for (const location of Array.isArray(update.locations) ? update.locations.slice(0, 64) : []) {
-      addFile(isRecord(location) ? text(location.path, 2_048) : undefined, false);
+      const path = isRecord(location) ? text(location.path, 2_048) : undefined;
+      addFile(path === undefined ? undefined : acpPath(path), false);
     }
     const command = known?.command ?? commandOf(raw) ?? (kind === "execute" ? title : undefined);
     const readPath = kind === "read" ? text(raw?.path, 2048) ?? text(raw?.file_path, 2048) ?? known?.readPath : undefined;
@@ -989,7 +1021,7 @@ export function createAcpClient(options: AcpClientOptions) {
     const signal = AbortSignal.any([options.signal, controller.signal]);
     approvals = approvals.then(async () => {
       const asked = isRecord(params) && isRecord(params.toolCall) ? text(params.toolCall.toolCallId, 200) : undefined;
-      const decision = classifyAcpPermission(params, { cwd: options.cwd, plan: options.plan, ...(asked && calls.has(asked) ? { tracked: calls.get(asked) } : {}) });
+      const decision = classifyAcpPermission(params, { cwd: options.cwd, plan: options.plan, provider: options.provider, ...(asked && calls.has(asked) ? { tracked: calls.get(asked) } : {}) });
       let allowed = decision.verdict === "allow";
       if (!finished && !signal.aborted && (decision.verdict === "ask" || decision.verdict === "refuse") && options.approve && options.plan.approvals === "card") {
         try { allowed = (await options.approve(decision.approval, signal)) && decision.verdict === "ask" && !!decision.allowOption; } catch { allowed = false; }

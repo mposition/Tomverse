@@ -175,6 +175,19 @@ test("a CLI opened on a repository subfolder commits only the selected project's
   assert.deepEqual(outside, { status: "error", code: "unknown-path" });
 });
 
+test("a CLI push reaches the host only with its draft pull request or as an update of an existing pull request's branch", async () => {
+  const one = setup("cli-update");
+  await one.integration.handle({ type: "agent-actions", enabled: true });
+  const target = () => ({ folder: one.work, managed: false });
+  const never = async () => assert.fail("the gate refuses before any card");
+  assert.deepEqual(await one.integration.agentFor(target, never, { kind: "publish" }, () => true), { status: "denied" });
+  const withPull = { kind: "publish", update: true, pullRequest: { repo: "o/r", base: "main", title: "t", body: "", draft: true } };
+  assert.deepEqual(await one.integration.agentFor(target, never, withPull, () => true), { status: "denied" });
+  // The update passes the gate; the host then refuses it, because the remote has no such branch.
+  assert.deepEqual(await one.integration.agentFor(target, never, { kind: "publish", update: true }, () => true), { status: "error", code: "new-branch-needs-pr" });
+  assert.equal(remote(one.bare).includes("feature"), false);
+});
+
 test("An interactive provider's opt-in never authorizes the commit and revocation during approval stops it", async () => {
   const one = setup("cli-opt-in");
   writeFileSync(join(one.work, "pending.txt"), "fixture");

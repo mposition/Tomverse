@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { BrowserState, ElementPick } from "../browser-contract";
+import type { ContextMenuEvent } from "../context-menu-contract";
 import type { ComputerState } from "../computer-contract";
 import type { WebViewState } from "../web-view-contract";
 import type { TerminalEvent } from "../terminal-contract";
@@ -98,6 +99,12 @@ if (trustedWindow) {
       ipcRenderer.on("desktop:code-browser-state", onState);
       return () => ipcRenderer.removeListener("desktop:code-browser-state", onState);
     },
+    subscribeContextMenu(listener: (menu: ContextMenuEvent) => void) {
+      const onMenu = (_event: Electron.IpcRendererEvent, menu: ContextMenuEvent) => listener(menu);
+      ipcRenderer.on("desktop:context-menu", onMenu);
+      return () => ipcRenderer.removeListener("desktop:context-menu", onMenu);
+    },
+    openContextLink: (token: string) => ipcRenderer.invoke("desktop:open-context-link", token),
     subscribeCodeBrowserPick(listener: (pick: ElementPick) => void) {
       const onPick = (_event: Electron.IpcRendererEvent, pick: ElementPick) => listener(pick);
       ipcRenderer.on("desktop:code-browser-pick", onPick);

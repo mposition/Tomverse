@@ -1,0 +1,1 @@
+record_id,question_id,intent_brand,intent_question,question_language,question_region,observation_method,service,engine,question_set_version,observation_type,result,denominator_eligible,failed,blocked,not_measured,observation_date_utc,evidence_reference,review_status

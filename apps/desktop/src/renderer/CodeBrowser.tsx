@@ -6,6 +6,7 @@ import { mobileCopy } from "../../../../locales/mobile";
 import { classifyBrowserAddress, MAX_CODE_BROWSER_TABS, type BrowserCommand, type BrowserState } from "../browser-contract";
 import { MAX_ELEMENT_COMMENTS } from "../element-comment";
 import { ElementComments, type Pin } from "./ElementComments";
+import { subscribeBrowserOpen } from "./browser-open";
 
 const copy: Record<Language, readonly [string, string, string, string, string, string, string, string]> = {
   en: ["Browser", "Address", "Back", "Forward", "Reload", "Stop loading", "Enter a public https address, or an address on this computer or your network.", "The page could not load."],
@@ -61,7 +62,27 @@ export function CodeBrowser({ language, hidden, occluded, canShare, agentLive = 
   const [tabsLabel, addTab, closeTab, focusPage] = tabControls[language];
   function changeAddress(value: string) { setDrafts((previous) => ({ ...previous, [tab]: value })); }
   function send(command: BrowserCommand) { void window.desktop.codeBrowser(command).catch(() => setInvalidTab(tab)); }
+  const tabsRef = useRef({ list: tabList, tab });
   useEffect(() => { statesRef.current = states; }, [states]);
+  useEffect(() => { tabsRef.current = { list: tabList, tab }; }, [tabList, tab]);
+  // A link the person chose to open here (a web link’s right-click menu): an empty tab takes it, else a new tab, else the tab in front.
+  useEffect(() => subscribeBrowserOpen((link) => {
+    const address = classifyBrowserAddress(link);
+    if (!address) return;
+    const { list, tab: front } = tabsRef.current;
+    const id = list.find((candidate) => !statesRef.current[candidate]) ?? (list.length < MAX_CODE_BROWSER_TABS ? crypto.randomUUID() : front);
+    const url = address.url.href;
+    setShared(undefined);
+    setInvalidTab(undefined);
+    setTabList((previous) => previous.includes(id) ? previous : [...previous, id]);
+    setSelected(id);
+    setDrafts((previous) => ({ ...previous, [id]: url }));
+    setStates((previous) => ({ ...previous, [id]: { tab: id, kind: address.kind, url, loading: true, failed: false, back: false, forward: false } }));
+    void window.desktop.codeBrowser({ type: "open", url, tab: id }).catch(() => {
+      setInvalidTab(id);
+      setStates((previous) => previous[id] ? { ...previous, [id]: { ...previous[id], loading: false, failed: false } } : previous);
+    });
+  }), []);
   useEffect(() => {
     const addresses = new Map<string, string>();
     const adopted = new Set<string>();

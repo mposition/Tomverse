@@ -26,6 +26,7 @@ export type FeedbackSubmitPayload = {
   type: string;
   message: string;
   messageId?: string;
+  imageGenerationId?: string;
   answerSignal?: FeedbackAnswerSignal;
   email?: string;
   traceId?: string;

@@ -10,6 +10,7 @@ import {
 } from "@/lib/imageComposerRestore";
 import {
   currentImageAttempt,
+  imageFailurePhase,
   deriveImageGroupStatus,
   type ImageGenerationStatus,
 } from "@/lib/imageGenerationStateCore";
@@ -52,6 +53,8 @@ export const IMAGE_GENERATION_READ_SELECT = {
   conversationId: true,
   status: true,
   publicErrorCode: true,
+  failurePhase: true,
+  internalErrorDetail: true,
   prompt: true,
   preset: true,
   size: true,
@@ -81,6 +84,8 @@ export type ImageGenerationReadRow = {
   conversationId: string;
   status: string;
   publicErrorCode: string | null;
+  failurePhase?: string | null;
+  internalErrorDetail?: string | null;
   prompt: string;
   preset: string;
   size: string;
@@ -141,6 +146,7 @@ export async function serializeImageGeneration(
     reservedCredits: reservation?.reservedCredits ?? null,
     refunded: Boolean(reservation?.refundedAt),
     publicErrorCode: generation.publicErrorCode,
+    failurePhase: imageFailurePhase(generation.failurePhase, generation.internalErrorDetail),
     createdAt: generation.createdAt.toISOString(),
     completedAt: generation.completedAt?.toISOString() ?? null,
     failedAt: generation.failedAt?.toISOString() ?? null,

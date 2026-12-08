@@ -15,6 +15,7 @@ import {
   type ImageEditSourceRefusalCode,
 } from "@/lib/chatImageTurnCore";
 import type { ImageEditInput } from "@/lib/imageProviderAdapter";
+import { IMAGE_ORIGINAL_MAX_READ_BYTES } from "@/lib/imageGenerationStateCore";
 import { prisma } from "@/lib/prisma";
 import { readOwnR2ObjectBytes } from "@/lib/r2";
 
@@ -106,21 +107,32 @@ export class ImageEditSourceError extends Error {
  * bound is what keeps the image-input cost inside the budget the reservation
  * priced. The read never deletes or rewrites the user's file.
  */
-export const loadImageEditInput = async (input: {
-  userId: string;
-  attachmentId: string;
-}): Promise<ImageEditInput> => {
-  const attachment = await prisma.messageAttachment.findFirst({
-    where: { id: input.attachmentId, userId: input.userId, unavailableAt: null },
-    select: { objectKey: true, mediaType: true },
-  });
-  if (!attachment || !IMAGE_EDIT_SOURCE_MEDIA_TYPES.includes(attachment.mediaType)) {
+export type StoredImageEditSource = { attachmentId: string } | { sourceGenerationId: string };
+
+export const loadImageEditInput = async (
+  input: { userId: string; conversationId: string } & StoredImageEditSource,
+): Promise<ImageEditInput> => {
+  const generated = "sourceGenerationId" in input;
+  const source = generated
+    ? await prisma.imageAsset.findFirst({
+        where: {
+          generationId: input.sourceGenerationId,
+          role: "original", status: "ready", deletedAt: null,
+          generation: { userId: input.userId, conversationId: input.conversationId, status: "succeeded" },
+        },
+        select: { r2Key: true, mimeType: true },
+      }).then(asset => asset && { objectKey: asset.r2Key, mediaType: asset.mimeType })
+    : await prisma.messageAttachment.findFirst({
+        where: { id: input.attachmentId, userId: input.userId, conversationId: input.conversationId, unavailableAt: null },
+        select: { objectKey: true, mediaType: true },
+      });
+  if (!source || !IMAGE_EDIT_SOURCE_MEDIA_TYPES.includes(source.mediaType)) {
     throw new ImageEditSourceError("The photo to edit is no longer available.");
   }
   let original: Buffer;
   try {
-    original = await readOwnR2ObjectBytes(attachment.objectKey, {
-      maxBytes: IMAGE_EDIT_SOURCE_MAX_BYTES,
+    original = await readOwnR2ObjectBytes(source.objectKey, {
+      maxBytes: generated ? IMAGE_ORIGINAL_MAX_READ_BYTES : IMAGE_EDIT_SOURCE_MAX_BYTES,
     });
   } catch {
     throw new ImageEditSourceError("The photo to edit could not be read.");

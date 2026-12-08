@@ -410,6 +410,12 @@ const GENERATE_PROMPT_LINES = [
   "  read as evidence from that period. State each source's date when you cite",
   "  it, and if you cannot tell when a source was published, say so rather than",
   "  presenting it as in-period.",
+  "- **A table keeps what its heading says it holds.** What a title, heading",
+  "  or paragraph says a table contains, the table contains: a heading about",
+  "  profit and loss needs the costs and the profit rows beside the revenue,",
+  "  not revenue alone. Either add the missing rows (labelled as examples when",
+  "  they are assumptions) or name the table for what it actually holds, such",
+  "  as \"revenue example\".",
   "- Use the spreadsheet tool's column totals for sums. Formula-like strings",
   "  are stored as text.",
   `- Limits: ${ARTIFACT_LIMITS.maxWorksheets} worksheets, ` +

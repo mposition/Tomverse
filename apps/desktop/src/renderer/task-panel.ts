@@ -11,7 +11,7 @@ export const TASK_PANEL_PREFERENCE = "tomverse.codeTaskPanel";
 export const TASK_PANEL_DRAWER_QUERY = "(max-width: 959px)";
 
 export type TaskPanelMode = "column" | "drawer";
-export type TaskPanelSection = "tasks" | "changes" | "pulls" | "review";
+export type TaskPanelSection = "tasks" | "chapters" | "changes" | "pulls" | "review";
 
 /** Open unless the person closed it. */
 export function readTaskPanelOpen(storage: Pick<Storage, "getItem">) {

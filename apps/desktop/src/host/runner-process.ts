@@ -30,6 +30,7 @@ import type { PickedPicture } from "./browser-pick-store";
 import { assertProjectRoot, claimCodeProject, type ProjectRoot } from "./project-root";
 import { desktopCodeNotice } from "./desktop-notice";
 import { cliErrorText, cliRunWithoutAnswer, cliStderrSummary, declinedRequestLabel } from "./cli-run-outcome";
+import { createCliContinuationGuard } from "./cli-continuation-guard";
 import { apiCliDirectory, canResumeNativeQuota, matchesNativeContinuation, nativeSessionDirectory, readNativeCheckpoint, readNativeHistory, recordNativeRun, restoredNativeTask, retiredHistoryDirectory,
   saveNativeCheckpoint, stagedNativeDirectory } from "./native-history";
 import { matchesHistory } from "./history-scope";
@@ -59,7 +60,8 @@ import { HOST_COMMAND_LIMIT, hostCommandGuidance, hostCommandResult, type HostCo
 import { CommandError, planCommand, runCommand } from "../../../tomverse-cli/src/commands.js";
 import { createFixtureGhRunner, createGhRunner } from "./github-cli";
 import { bindClaudeRead, claudeReadInput } from "./claude-read";
-import { approvalRequestFor, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
+import { approvalRequestFor, cliSummaryDue, createTranscript, holdsText, liveCliConversation, mergeReportedChange, withoutKey } from "./provider-cli-transcript";
+import { CLI_SUMMARY_GUIDANCE, keptCliSummary, splitCliSummary } from "./provider-cli-summary";
 import { cliModelArgumentPattern, cliPermissionPlan, cliReadOnlyRefused, cliRunsOwnRules, LIVE_CLI_LIMITS, liveCliExecution, liveCliNames, liveCliProviderForModel } from "../provider-cli-exec-contract";
 import { startCodeSandbox } from "./code-sandbox";
 import { composeLaunch, type SandboxRuntime } from "../../../tomverse-cli/src/sandbox.js";
@@ -633,7 +635,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     execution: liveCliExecution(command.provider),
     readOnly: plan.grants === "read_only", liveCliPermission: plan.grants, savedLocally: !!command.history, liveCli: true,
     liveCliModel: command.modelName ?? null, liveCliSelection: command.selection, liveCliTests: command.previous?.liveCliTests,
-    checks: [], transmission: [],
+    cliSummary: command.previous?.cliSummary, checks: [], transmission: [],
   };
   if (recovery) {
     task.status = "failed";
@@ -749,15 +751,6 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     if (cliRunsOwnRules(command.provider)) leading.push(desktopCodeNotice("cliOwnRules"));
     task.status = "running";
     refresh();
-    // A CLI that can read credential files without asking starts in a project holding them only once the person approves, in every mode.
-    const credentialCard = await credentialStartCard(command.provider, command.project.path, clean);
-    if (credentialCard && !await ask(credentialCard, control.abort.signal)) {
-      refusedStart = true;
-      leading.push(desktopCodeNotice("cliCredentialsDeclined"));
-      task.status = "failed";
-      task.entries = [...leading];
-      return;
-    }
     // Codex exec has no host tool protocol. It can finish a pass with a typed proposal, which grants nothing until the
     // Desktop's independent approval is answered. The result goes back to another pass of this same Code turn.
     const offerSsh = command.provider === "openai" && command.permission !== "read_only";
@@ -784,6 +777,16 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       try { return projectRules().every(rule => rule.effect === "allow" || (kind !== "script" &&
         rule.tool !== "run_command" && (kind !== "file" || rule.tool !== "apply_patch"))); } catch { return false; }
     };
+    // A CLI that can read credential files without asking starts in a project holding them only once the person approves, in every
+    // mode but Allow all on a project without restrictive rules, which starts it without the card (owner decision 2026-12-07).
+    const credentialCard = canInspect("script") ? null : await credentialStartCard(command.provider, command.project.path, clean);
+    if (credentialCard && !await ask(credentialCard, control.abort.signal)) {
+      refusedStart = true;
+      leading.push(desktopCodeNotice("cliCredentialsDeclined"));
+      task.status = "failed";
+      task.entries = [...leading];
+      return;
+    }
     const readMetadata = async (input: LocalGitInspection) => {
       try {
         if (canInspect()) {
@@ -833,8 +836,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       const result = await readGithubFile(run, read, { signal, withhold: (text) => detectSecrets(text).length > 0 });
       return detectSecrets(result).length ? JSON.stringify({ repo: read.repo, path: read.path, error: "The content looks like it holds a credential, so Desktop withheld it." }) : clean(result);
     };
-    // Environment variables the command environment withholds (env-grant.ts): asked on a card at this computer in every mode, never
-    // remembered past this turn. The values come from the main process with the answer and reach the CLI of the next passes.
+    // Environment variables the command environment withholds (env-grant.ts): asked on a card at this computer in every mode but
+    // Allow all (handed over without it there, owner decision 2026-12-07), never remembered past this turn. The values come from the main process with the answer and reach the CLI of the next passes.
     let envCards = 0;
     const grantEnv = async (action: EnvGrantAction, signal: AbortSignal) => {
       const request = { names: action.names, reason: action.reason };
@@ -843,8 +846,9 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       const { names, already, blocked } = planEnvGrant(action.names, grantedEnv);
       if (!names.length) return envGrantResult(request, { approved: false, refused: "There is nothing new to ask for.", already, blocked, hostOnly: true });
       if (++envCards > 3) return envGrantResult(request, { approved: false, refused: "This turn reached its limit of environment requests." });
+      // Allow all hands the variables over without the card (owner decision 2026-12-07); the main process checks its own mode too.
       const decision = await askDecision({ id: randomUUID(), root: clean(command.project.path), tool: "Environment variables", canRemember: false,
-        atPcOnly: true, envGrant: { names, reason: clean(action.reason) } }, signal);
+        atPcOnly: true, envGrant: { names, reason: clean(action.reason) }, ...(canInspect("script") ? { envGrantAuto: true as const } : {}) }, signal);
       if (decision.action !== "once" || signal.aborted) return envGrantResult({ ...request, names }, { approved: false, already, blocked, hostOnly: true });
       const values = decision.envValues ?? {};
       for (const name of names) if (typeof values[name] === "string") grantedEnv[name] = values[name]!;
@@ -852,7 +856,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       refresh();
       return envGrantResult({ ...request, names }, { approved: true, values: Object.fromEntries(names.filter((name) => Object.hasOwn(grantedEnv, name)).map((name) => [name, ""])), already, blocked, hostOnly: true });
     };
-    // One command the CLI's own sandbox stopped (host-command.ts): shown on a card at this computer in every mode, never remembered,
+    // One command the CLI's own sandbox stopped (host-command.ts): shown on a card at this computer outside Allow all, never remembered,
     // and run here once, outside that sandbox, with the variables granted this turn. Project deny rules and the command boundaries
     // (sending data elsewhere, credentials, the app's data) refuse it before the card; an uncertain outcome is never run again.
     let hostCommands = 0;
@@ -887,10 +891,10 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         ? "The command holds a granted variable's value; use the variable's name instead." : refusal();
       if (refused) return answer({ status: "refused", reason: refused }, plan.display);
       if (++hostCommands > HOST_COMMAND_LIMIT) return answer({ status: "refused", reason: "This turn reached its limit of commands run outside the sandbox." }, plan.display);
-      // Allow all runs it without the card (owner decision 2026-12-06); the boundaries and project rules above still refuse.
-      // Once the person granted a variable this turn, the command that gets its value is shown first: the variable card named
-      // only the variable and the reason, and a command could pass the value back in a form the redaction does not catch.
-      if (!canInspect("script") || Object.keys(grantedEnv).length > 0) {
+      // Allow all runs it without the card (owner decision 2026-12-06, again 2026-12-07 for a command that gets a granted
+      // variable); the boundaries and project rules above still refuse. Such a command can pass a value back to the model in a form
+      // the redaction does not catch, as under Codex's full access and Claude Code's bypass mode.
+      if (!canInspect("script")) {
         const decision = await askDecision({ ...describeApproval(view, new ApprovalMemory(), clean), canRemember: false, atPcOnly: true, outsideSandbox: true }, signal);
         if (decision.action !== "once" || signal.aborted) return answer({ status: "declined" }, plan.display);
       }
@@ -992,6 +996,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       if (decision === false || (typeof decision === "object" && !decision.byHost)) declined = declinedRequestLabel(approval, clean);
       return decision;
     };
+    // A turn whose earlier dialogue nears what the next message is given asks the CLI to rewrite the rolling summary in its answer.
+    const summaryDue = !!command.previous && cliSummaryDue(command.previous, clean);
     const runCli = (prompt: string) => {
       const passAbort = new AbortController();
       const hostSignal = AbortSignal.any([control.abort.signal, passAbort.signal]);
@@ -1016,7 +1022,8 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           ...(canInspect() ? [gitInspectGuidance, localGuidance, ...(canInspect("script") && scriptGrant()?.length ? [scriptGuidance] : [])] : []), ...(gitRequested && !gitActionsClosed ? [gitPrGuidance] : []), TASK_LIST_GUIDANCE, TASK_PROPOSAL_GUIDANCE, ...(offerWrite ? [CODEX_PROJECT_WRITE_GUIDANCE] : []),
           ...(command.provider === "openai" && writable ? ["The current pass can write inside the local project sandbox. Earlier read-only limitations in the transcript applied to earlier passes."] : []),
           ...(offerSsh ? [CLI_TASK_SSH_GUIDANCE] : []),
-          ...(memoryGuidance ? ["--- Tomverse Code project memory ---", memoryGuidance] : [])].join("\n\n"), zai: command.zai,
+          ...(memoryGuidance ? ["--- Tomverse Code project memory ---", memoryGuidance] : []),
+          ...(summaryDue ? [CLI_SUMMARY_GUIDANCE] : [])].join("\n\n"), zai: command.zai,
         mode: runMode, env: process.env, signal: control.abort.signal,
         onEvent: (event) => {
           if (["message", "delta", "command", "tool", "files"].includes(event.type)) {
@@ -1024,6 +1031,17 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
             proposals.gitRejected = null;
             proposals.local = null;
             proposals.memorySearch = null;
+          }
+          if (event.type === "message" && summaryDue) {
+            // Taken out before any other block is read: nothing inside a summary is shown, proposed or run, and the task keeps
+            // only a summary that passes the same cleaning and credential check as the history it stands for.
+            const summarized = splitCliSummary(event.text);
+            if (summarized) {
+              const kept = keptCliSummary(summarized.summary, clean);
+              if (kept) task.cliSummary = kept;
+              event = { ...event, text: summarized.prose };
+              if (!summarized.prose) { transcript.clearStreaming(); refreshSoon(); return; }
+            }
           }
           if (event.type === "message" && memory) {
             // Notes are kept without a card, as remember_fact is; the block never shows in the answer.
@@ -1135,9 +1153,11 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           if (runMode === "allow_all" && isGithubSignInProbe(approval)) {
             return { denied: true as const, byHost: true, note: githubCliGuidance(command.githubSignIn, !command.project.remote) };
           }
-          // A request naming a credential is the person's to answer on the card, in every mode, Allow all included: no host answer,
-          // no remembered read, no approval without the card (owner decision 2026-12-07). A run no one watches is answered no by its host.
+          // A request naming a credential is the person's to answer on the card: no host answer, no remembered read (owner decision
+          // 2026-12-07). A run no one watches is answered no by its host. Allow all approves it without the card, as Codex's full
+          // access and Claude Code's bypass mode do (owner decision 2026-12-07, later the same day).
           if (request.credentialNamed) {
+            if (canInspect("script")) return true;
             const decision = await askDecision({ ...request, canRemember: false, ...(claude ? { inlineCodeApproval: true as const, codeReply: true as const } : {}) }, signal);
             return decision.action === "once" ? true : claude && decision.note ? { denied: true as const, note: decision.note } : false;
           }
@@ -1226,10 +1246,13 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       earlierChanges.push(...transcript.changes);
       transcript = createTranscript(clean, source);
     };
-    for (let pass = 0; result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.gitRejected || proposals.local || proposals.memorySearch || acpResults.length) && !control.abort.signal.aborted; pass++) {
+    // No fixed number of continuations: a turn ends when the CLI stops asking, the person stops it, or the CLI repeats a request.
+    const continuation = createCliContinuationGuard();
+    let repeatedRequest = false;
+    while (result.status === "completed" && (proposals.ssh || proposals.write || proposals.git || proposals.gitRejected || proposals.local || proposals.memorySearch || acpResults.length) && !control.abort.signal.aborted) {
       const signal = control.abort.signal;
-      if (pass >= 6) {
-        leading.push({ role: "assistant", text: "This turn reached its approval limit. Review the completed steps before continuing." });
+      if (continuation.repeats({ proposals, acp: acpResults.map(({ request }) => request) }, earlierChanges.length + transcript.changes.length)) {
+        repeatedRequest = true;
         break;
       }
       const memoryQuery = proposals.memorySearch;
@@ -1275,6 +1298,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
       if (action) {
         preserveTranscript();
         let evidence: string;
+        let movedToWorktree = false;
         if (action.kind === "inspect") {
           evidence = await readMetadata(action);
         } else {
@@ -1296,6 +1320,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
           // Findings of the review before the pull request also leave it open: the fixes are committed and the publish proposed again.
           gitActionsClosed = !reviewHeld && reply?.status !== "committed" && reply?.status !== "branched";
           if (reviewHeld) usedGitActions.clear();
+          movedToWorktree = reply?.status === "worktree" && !!reply.path;
           leading.push({ role: "event", text: clean(describeGitResult(reply)) });
         }
         refresh();
@@ -1303,6 +1328,7 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
         currentPrompt += "\n\nEarlier work this turn (data): " + JSON.stringify({ messages: recent,
           changedPaths: earlierChanges.slice(-32).map(change => change.path) }) + "\n\nDesktop Git result (data): " + clean(evidence) +
           (reviewHeld ? "\nContinue the current request in the user's language: deal with the review findings as the result says, then propose the commit and the publish again."
+            : movedToWorktree ? "\nThe work goes on in the new worktree, in a new Code task that starts with your brief when this turn ends. In one or two sentences in the user's language, say so; change nothing more in this folder."
             : "\nContinue the current request in the user's language. Report the actual outcome, including a confirmed PR URL. Do not repeat a declined or uncertain action or use a shell to retry it.");
         reviewHeld = false;
         result = await runCli(currentPrompt);
@@ -1379,11 +1405,14 @@ async function executeProviderCli(command: Extract<WorkerCommand, { type: "start
     transcript.clearStreaming();
     // A turn the CLI reports as finished with no answer is not a finished task (Antigravity ends its turn silently once a request is
     // declined): it fails with the reason, which the saved task keeps, instead of reopening as an empty completed task.
-    const withoutAnswer = result.status === "completed" && !control.abort.signal.aborted ? cliRunWithoutAnswer({ cli: liveCliNames[command.provider],
+    const withoutAnswer = result.status === "completed" && !repeatedRequest && !control.abort.signal.aborted ? cliRunWithoutAnswer({ cli: liveCliNames[command.provider],
       turn: [...leading.slice(turnStart + 1), ...transcript.entries], declined, exitCode: result.exitCode, stderr: result.stderr, clean }) : null;
-    task.status = withoutAnswer ? "failed" : result.status;
+    // A turn stopped on a repeated request is not finished: it reads as stopped, with the reason after the last step, so it can be continued.
+    task.status = withoutAnswer ? "failed" : repeatedRequest ? "stopped" : result.status;
     task.entries = [...leading, ...transcript.entries];
     task.changes = changes();
+    task.stopNotice = repeatedRequest ? "cliRepeatedRequest" : undefined;
+    if (repeatedRequest) task.entries.push(desktopCodeNotice("cliRepeatedRequest"));
     if (keptNotes.length) task.entries.push({ role: "event", text: clean(`Memory · ${keptNotes.join(" · ")}`) });
     if (result.notice) task.entries.push(desktopCodeNotice(result.notice));
     if (withoutAnswer) {
@@ -1576,7 +1605,7 @@ function requestTerminalRead(control: ActiveRun, request: TerminalReadRequest, s
 }
 
 /** Asks the main process to commit or push. It opens an approval card the agent cannot answer; no time limit, since a person answers it. */
-async function requestGitAction(control: ActiveRun, action: GitToolAction, signal: AbortSignal, prepareReview?: () => Promise<AgentReviewRequest | undefined>) {
+async function requestGitAction(control: ActiveRun, action: GitToolAction | AgentGitAction, signal: AbortSignal, prepareReview?: () => Promise<AgentReviewRequest | undefined>) {
   // The task's changes go along with a pull request proposal: the main process reviews them before it opens the card.
   const review = prepareReview && !control.gitRequest && !signal.aborted ? await prepareReview().catch(() => undefined) : undefined;
   return new Promise<AgentGitResult | null>((resolve) => {
@@ -2125,7 +2154,8 @@ async function execute(command: Extract<WorkerCommand, { type: "start" | "resume
         const reply = await requestGitAction(control, action, signal, () => publishReview.request(action));
         if (reply?.status === "branched") reviewBase = await reanchorTaskReviewBase(reviewBase, reply);
         publishReview.settle(reply);
-        return reply;
+        // The API runtime's Git tools have no worktree action; a worktree reply cannot belong to them.
+        return reply?.status === "worktree" ? { status: "error" } : reply;
       } : undefined,
       // The main process decides which host tools a run gets (the person's settings) and checks every request again; a run that
       // resumes gets the same tools as one that starts.

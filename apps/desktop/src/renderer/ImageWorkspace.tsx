@@ -286,9 +286,11 @@ export function ImageWorkspace({ workspace, capability }: { workspace: Workspace
       const choice = await window.desktop.suggestImageModel(prompt);
       if (routingRequest.current !== ticket) return;
       const model = capability?.models.find(({ id }) => id === choice?.modelId);
-      const price = model?.prices.find((price) => price.size === size && price.quality === quality)
-        ?? model?.prices.find((price) => price.size === size && price.quality === choice?.quality);
+      const price = model?.prices.find((price) => price.size === size && price.quality === choice?.quality)
+        ?? model?.prices.find((price) => price.size === size && price.quality === quality)
+        ?? model?.prices.find((price) => price.quality === choice?.quality);
       if (!model || !price) { setRoutingFailed(true); return; }
+      setSize(price.size);
       setQuality(price.quality);
       setSelected([model.id]);
       setRoutedPrompt(prompt);

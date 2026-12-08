@@ -1,3 +1,4 @@
+import { chooseImageQuote } from "@/lib/imageModelRegistry";
 import type { ImageModelProfile } from "@/lib/imageModelRegistry";
 import { ROUTING_CALL_MAX_OUTPUT_TOKENS } from "@/lib/routingCallLimits";
 import {
@@ -53,7 +54,7 @@ export const CHAT_IMAGE_INTENT_CLIENT_TIMEOUT_MS = 14_000;
 
 const PRESETS: readonly ImagePreset[] = ["draft", "standard", "final"];
 
-/** What the triage reads about one image model. Square size is the reference. */
+/** The options and prices the triage may select for one image model. */
 export type ChatImageModelCandidate = {
     id: string;
     name: string;
@@ -64,8 +65,9 @@ export type ChatImageModelCandidate = {
      * above is the profile's rough guess and is all the call has then.
      */
     seconds?: number;
-    /** Credits for one 1024x1024 image, per preset the model offers. */
+    /** Credits for the quoted option per preset. */
     credits: Partial<Record<ImagePreset, number>>;
+    sizes?: Partial<Record<ImagePreset, string>>;
     /** What the model is good and bad at (the profile's routingNote), when it has one. */
     note?: string;
 };
@@ -143,25 +145,24 @@ export const typicalImageSeconds = (
     return typical;
 };
 
-/** Enabled models with at least one square price, in catalogue order. */
+/** Enabled models with an option for the requested operation, in catalogue order. */
 export const chatImageModelCandidates = (
-    models: readonly Pick<
-        ImageModelProfile,
-        "id" | "name" | "latencyClass" | "prices" | "disabledReason" | "routingNote"
-    >[],
+    models: readonly ImageModelProfile[],
     /** Measured typical seconds per model id (typicalImageSeconds); absent models show their band alone. */
-    typicalSeconds: Readonly<Record<string, number>> = {}
+    typicalSeconds: Readonly<Record<string, number>> = {},
+    edit = false,
+    squareOnly = false
 ): ChatImageModelCandidate[] =>
     models.flatMap((model) => {
         if (model.disabledReason !== null) return [];
         const credits: Partial<Record<ImagePreset, number>> = {};
+        const sizes: NonNullable<ChatImageModelCandidate["sizes"]> = {};
         for (const preset of PRESETS) {
-            const price = model.prices.find(
-                (option) =>
-                    option.size === "1024x1024" &&
-                    option.quality === IMAGE_QUALITY_BY_PRESET[preset]
-            );
-            if (price) credits[preset] = price.credits;
+            const price = chooseImageQuote(model, edit, "1024x1024", IMAGE_QUALITY_BY_PRESET[preset]);
+            if (price && (!squareOnly || price.size === "1024x1024")) {
+                credits[preset] = price.credits;
+                sizes[preset] = price.size;
+            }
         }
         if (Object.keys(credits).length === 0) return [];
         const note = model.routingNote?.trim();
@@ -175,6 +176,7 @@ export const chatImageModelCandidates = (
                     ? { seconds: Math.round(seconds) || 1 }
                     : {}),
                 credits,
+                sizes,
                 ...(note ? { note } : {}),
             },
         ];
@@ -250,10 +252,10 @@ export const chatImageIntentUserMessage = (
     sharedMessage = false
 ): string =>
     [
-        "Image models (credits per 1024x1024 image, by preset; then the model's note):",
+        "Image models (credits per image, by preset and quoted size; then the model's note):",
         ...candidates.map((candidate) => {
             const prices = PRESETS.filter((preset) => candidate.credits[preset] !== undefined)
-                .map((preset) => `${preset} ${candidate.credits[preset]}`)
+                .map((preset) => `${preset} ${candidate.credits[preset]} (${candidate.sizes?.[preset] ?? "1024x1024"})`)
                 .join(", ");
             const speed =
                 candidate.seconds === undefined

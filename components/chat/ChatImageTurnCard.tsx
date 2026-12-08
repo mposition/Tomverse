@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ImageFailureReport, ImageResultAction, imageFailureLabel } from "@/components/images/ImageResultActions";
+import { imageFailureRecovery } from "@/lib/imageGenerationStateCore";
 import { Download, Loader2 } from "lucide-react";
 import { useLanguage } from "@/components/LanguageProvider";
 import { saveResponseAsFile } from "@/lib/browserDownload";
@@ -37,6 +39,10 @@ type GroupGeneration = {
   preset?: string;
   assets: GroupAsset[];
   signals?: string[];
+  failurePhase?: string | null;
+  attemptNumber?: number;
+  refunded?: boolean;
+  reservedCredits?: number | null;
 };
 type GroupTarget = { targetId: string; modelId: string; currentGenerationId: string | null };
 type GroupView = {
@@ -51,7 +57,7 @@ const isGroupView = (value: unknown): value is GroupView =>
   Array.isArray((value as GroupView).targets) &&
   Array.isArray((value as GroupView).generations);
 
-export function ChatImageTurnCard({ groupId, modelIds }: { groupId: string; modelIds?: string[] }) {
+export function ChatImageTurnCard({ groupId, modelIds, allowEdit = true }: { groupId: string; modelIds?: string[]; allowEdit?: boolean }) {
   const { t, lang } = useLanguage();
   const feedback = imageGenerationFeedbackCopy[lang];
   const [group, setGroup] = useState<GroupView | null>(null);
@@ -66,6 +72,7 @@ export function ChatImageTurnCard({ groupId, modelIds }: { groupId: string; mode
   // is the failure the retry replaced.
   const [awaitingRetry, setAwaitingRetry] = useState(false);
   const retryBaselineRef = useRef(0);
+  const retryKeys = useRef(new Map<string, string>());
   const { selectedIn, select } = useImageResultSelection();
   const [downloadingIds, setDownloadingIds] = useState<string[]>([]);
   const [downloadFailedId, setDownloadFailedId] = useState<string | null>(null);
@@ -102,17 +109,19 @@ export function ChatImageTurnCard({ groupId, modelIds }: { groupId: string; mode
 
   // One failed model, run again on the user's press: a new attempt under the
   // same target (POST /api/images/targets/[id]/retry), charged like the first.
-  const retry = async (targetId: string) => {
+  const retry = async (targetId: string, generationId: string) => {
     if (retryingTargetIds.includes(targetId)) return;
     setRetryingTargetIds((current) => [...current, targetId]);
     setRetryErrors((current) =>
       Object.fromEntries(Object.entries(current).filter(([id]) => id !== targetId))
     );
+    const key = retryKeys.current.get(generationId) ?? crypto.randomUUID();
+    retryKeys.current.set(generationId, key);
     try {
       const response = await fetch(`/api/images/targets/${encodeURIComponent(targetId)}/retry`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ retryIdempotencyKey: crypto.randomUUID() }),
+        body: JSON.stringify({ retryIdempotencyKey: key }),
       });
       if (response.ok) {
         await discardResponseBody(response);
@@ -203,6 +212,7 @@ export function ChatImageTurnCard({ groupId, modelIds }: { groupId: string; mode
         const asset =
           generation?.assets.find((entry) => entry.role === "original") ??
           generation?.assets[0];
+        const recovery = imageFailureRecovery(generation?.failurePhase, generation?.attemptNumber ?? 1);
         return (
           <figure
             key={target.targetId}
@@ -224,16 +234,19 @@ export function ChatImageTurnCard({ groupId, modelIds }: { groupId: string; mode
                 data-testid="chat-image-turn-failed"
                 className="rounded-xl border border-zinc-200 p-4 text-sm text-zinc-500 dark:border-zinc-700 dark:text-zinc-400"
               >
-                <p>{t("chat.imageTurnFailed")}</p>
-                <button
+                <p>{imageFailureLabel(generation.failurePhase, lang) ?? t("chat.imageTurnFailed")}</p>
+                {recovery.retry && <button
                   type="button"
                   data-testid="chat-image-turn-retry"
-                  disabled={retryingTargetIds.includes(target.targetId)}
-                  onClick={() => void retry(target.targetId)}
+                  disabled={awaitingRetry || retryingTargetIds.includes(target.targetId)}
+                  onClick={() => void retry(target.targetId, generation.generationId)}
                   className="mt-3 min-h-11 rounded-xl border border-zinc-300 px-4 text-sm font-semibold text-zinc-700 disabled:opacity-50 dark:border-zinc-600 dark:text-zinc-200"
                 >
-                  {t("chat.imageTurnRetry")}
-                </button>
+                  {t("chat.imageTurnRetry")}{generation.reservedCredits != null && ` · ${generation.reservedCredits} ${lang === "ko" ? "크레딧" : "credits"}`}
+                </button>}
+                <ImageFailureReport generationId={generation.generationId} refunded={generation.refunded} />
+                {recovery.alternative && <ImageResultAction generationId={generation.generationId} edit={false}
+                  renderResult={id => <ChatImageTurnCard groupId={id} allowEdit={allowEdit} />} />}
                 {retryErrors[target.targetId] ? (
                   <p role="status" className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
                     {retryErrors[target.targetId]}
@@ -288,6 +301,8 @@ export function ChatImageTurnCard({ groupId, modelIds }: { groupId: string; mode
                     {t("chat.imageGenerationDownloadFailed")}
                   </p>
                 ) : null}
+                {allowEdit && <ImageResultAction generationId={generation.generationId} edit
+                  renderResult={id => <ChatImageTurnCard groupId={id} />} />}
                 <ImageFeedbackButtons
                   key={generation.generationId}
                   generationId={generation.generationId}

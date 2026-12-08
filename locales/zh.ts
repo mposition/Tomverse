@@ -2086,6 +2086,7 @@ export const zh = {
         empty: "你还没有配置。创建一个，给助手你自己的指令。",
         publishedStatus: "已发布 — 修订 {revision}，知识文件 {files} 个",
         draftStatus: "草稿 — 发布后才能开始对话",
+        manageAction: "管理",
         newTitle: "新建 AI 配置",
         editTitle: "编辑 AI 配置",
         identityHeading: "名称与说明",

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { permissionModes } from "../src/permission-contract";
-import { acpArguments, acpSafety, acpSecretPath, classifyAcpPermission, commandNamesCredential, insideProject, namesCredential, realPathOf, trackToolCall, type TrackedCall } from "../src/host/provider-cli-acp";
+import { acpArguments, acpPath, acpSafety, acpSecretPath, classifyAcpPermission, commandNamesCredential, insideProject, namesCredential, realPathOf, trackToolCall, type TrackedCall } from "../src/host/provider-cli-acp";
 import { approvalRequestFor } from "../src/host/provider-cli-transcript";
 import { cliExecEnvironment, credentialStartCard, runProviderCli, type CliApproval, type ExecEvent, type ExecRun } from "../src/host/provider-cli-exec";
 import { remoteAnswerable } from "../src/host/remote-control";
@@ -461,6 +461,54 @@ test("Antigravity names its arguments in its own way and sends options with no k
       { cwd, plan: cliPermissionPlan("google", "ask") });
     assert.deepEqual([named.allowOption, named.rejectOption], [undefined, undefined]);
   } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("Antigravity's edit_file Target and Replacement are the edit's old and new text, so a long edit is shown and Allow all runs it", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "tomverse-acp-agy-edit-"));
+  try {
+    const bare = [{ optionId: "allow", name: "Allow" }, { optionId: "deny", name: "Deny" }];
+    const file = join(cwd, "answer.test.ts");
+    const target = "import test from \"node:test\";\n\ntest(\"first\", () => {});\n";
+    // The shape Antigravity saved for the edit that was refused on 2026-12-07: a 5,266-character replacement of a whole test file.
+    const replacement = target + "\n" + "test(\"more\", () => { /* case */ });\n".repeat(150);
+    assert.ok(replacement.length > 4_000);
+    const edit = (plan: Parameters<typeof cliPermissionPlan>[1], rawInput: Record<string, unknown>, content?: unknown[], provider: LiveAcpProvider = "google") =>
+      classifyAcpPermission({ sessionId: "s", options: bare, toolCall: { name: "edit_file", kind: "edit", rawInput, ...(content ? { content } : {}) } },
+        { cwd, plan: cliPermissionPlan(provider, plan), provider });
+    const rawInput = { Path: file, Target: target, Replacement: replacement };
+    assert.equal(edit("allow_all", rawInput).verdict, "allow");
+    const asked = edit("ask", rawInput);
+    assert.deepEqual([asked.verdict, asked.approval.tool, asked.approval.input], ["ask", "Edit", { file_path: file, old_string: target, new_string: replacement }]);
+    assert.equal(asked.approval.credentialNamed, undefined);
+    const card = approvalRequestFor(asked.approval, cwd, (text) => text);
+    assert.deepEqual(card?.files?.map(({ path, before, after }) => ({ path, before, after })), [{ path: file, before: target, after: replacement }]);
+    // A diff of the whole file is the same edit when replacing the target in it gives its new text; any other diff is refused.
+    const whole = { type: "diff", path: file, oldText: "// head\n" + target, newText: "// head\n" + replacement };
+    assert.equal(edit("ask", rawInput, [whole]).verdict, "ask");
+    assert.equal(edit("ask", rawInput, [{ ...whole, newText: whole.newText + "// more" }]).verdict, "refuse");
+    assert.equal(edit("ask", rawInput, [{ ...whole, oldText: whole.oldText + target }]).verdict, "refuse");
+    // Only Antigravity's exact shape reads Target as text. Anywhere else a Target is a path (where a move goes), and one outside
+    // the project is not allowed without the person: from another CLI, with another argument, or without a Replacement.
+    const outside = join(cwd, "..", "moved.ts");
+    for (const [rawInput, provider] of [
+      [{ Path: file, Target: outside, Replacement: "x" }, "qwen"],
+      [{ Path: file, Target: outside, Replacement: "x" }, undefined],
+      [{ Path: file, Target: outside, Replacement: "x", Overwrite: true }, "google"],
+      [{ path: file, target: outside, replacement: "x" }, "google"],
+      [{ Path: file, Target: outside }, "google"],
+    ] as const) {
+      const other = classifyAcpPermission({ sessionId: "s", options: bare, toolCall: { kind: "edit", rawInput } },
+        { cwd, plan: cliPermissionPlan(provider ?? "google", "allow_all"), ...(provider ? { provider } : {}) });
+      assert.notEqual(other.verdict, "allow", JSON.stringify([rawInput, provider]));
+    }
+  } finally { await rm(cwd, { recursive: true, force: true }); }
+});
+
+test("a Windows file URI path from an ACP agent names the file itself", () => {
+  assert.equal(acpPath("/H:/Project/app/src/a.ts", "win32"), "H:/Project/app/src/a.ts");
+  assert.equal(acpPath("/h:\\Project\\a.ts", "win32"), "h:\\Project\\a.ts");
+  for (const path of ["H:/Project/a.ts", "/home/p/a.ts", "/H:", "//H:/a"]) assert.equal(acpPath(path, "win32"), path);
+  assert.equal(acpPath("/H:/Project/a.ts", "linux"), "/H:/Project/a.ts");
 });
 
 test("MiniMax Code reports a call's arguments in an update after the call, and the request's own fields win over what was tracked", async () => {
@@ -992,11 +1040,11 @@ test("A CLI that can read credential files without asking starts in a project ho
       assert.notEqual(desktopNativeCopy[language].cliCredentialsDeclined, desktopNativeCopy.en.cliCredentialsDeclined, language);
     }
   }
-  // The runner asks before the CLI is started, in every mode, and a declined card ends the task with its own note and no
-  // second "could not start" line; the CLI's own approvals use the same answer path.
+  // The runner asks before the CLI is started, except under Allow all (owner decision 2026-12-07), and a declined card ends the
+  // task with its own note and no second "could not start" line; the CLI's own approvals use the same answer path.
   const runner = await readFile(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "host", "runner-process.ts"), "utf8");
   const body = runner.slice(runner.indexOf("async function executeProviderCli"), runner.indexOf("async function approveNativePatch"));
-  const gate = body.indexOf("const credentialCard = await credentialStartCard(command.provider, command.project.path, clean);");
+  const gate = body.indexOf("const credentialCard = canInspect(\"script\") ? null : await credentialStartCard(command.provider, command.project.path, clean);");
   assert.ok(gate > 0);
   assert.ok(gate < body.indexOf("return runProviderCli("), "asked before the CLI starts");
   assert.match(body, /if \(credentialCard && !await ask\(credentialCard, control\.abort\.signal\)\) \{\s*refusedStart = true;\s*leading\.push\(desktopCodeNotice\("cliCredentialsDeclined"\)\);\s*task\.status = "failed";\s*task\.entries = \[\.\.\.leading\];\s*return;/);
@@ -1005,7 +1053,7 @@ test("A CLI that can read credential files without asking starts in a project ho
   assert.match(body, /return signal\.aborted \? \{ action: "deny" as const \} : decision;/);
   assert.match(body, /const ask = .*\(await askDecision\(request, signal\)\)\.action === "once";/);
   assert.equal(body.match(/credentialStartCard\(/g)?.length, 1);
-  assert.ok(!/permission[^\n]*credentialStartCard|credentialStartCard[^\n]*permission/.test(body), "not tied to the mode");
+  assert.ok(body.indexOf("const canInspect = ") > 0 && body.indexOf("const canInspect = ") < gate, "Allow all is judged by the same check as every other card");
 });
 
 test("A Read only task on Antigravity is refused before it starts, with the reason in every language; the other CLIs are not", async () => {
