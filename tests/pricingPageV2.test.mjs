@@ -69,7 +69,8 @@ test("AMUX-PUBLIC-004 pricing copy keeps its shape and avoids unsupported billin
 test("every plan card states the same file attachment limits", () => {
   for (const locale of SEO_LOCALES) {
     const { ticks } = pricingPageContent[locale].plans;
-    const maxLimit = ticks.max[2];
+    const maxLimit = ticks.max.find((tick) => /50\s?Mi?[Bo]/i.test(tick));
+    assert.ok(maxLimit, `${locale}: Max card lacks the attachment limit`);
     for (const pattern of [/10/, /50\s?Mi?[Bo]/i, /100\s?Mi?[Bo]/i]) assert.match(maxLimit, pattern, `${locale}: Max attachment limit`);
     for (const plan of ["free", "pro"]) {
       assert.ok(ticks[plan].some((tick) => tick.includes(maxLimit)), `${locale}: ${plan} card lacks the attachment limit`);
