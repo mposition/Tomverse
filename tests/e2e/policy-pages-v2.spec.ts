@@ -17,11 +17,16 @@ const PAGES = [
   { path: "/refund?lang=en", testId: "policy-page-refund", title: infoPages.refund.en.title },
 ];
 
-/** Text of the page that ends past the right edge of the viewport. */
+/**
+ * Text of the page that ends past the right edge of the viewport. The document
+ * tabs are left out: on a phone they are one strip that scrolls sideways, so the
+ * tabs after the current one sit past the edge by design. The page-width check
+ * keeps the strip itself inside the page.
+ */
 const offscreenText = (page: Page) => page.evaluate(() => {
   const width = document.documentElement.clientWidth;
   return Array.from(document.querySelectorAll("main :is(p, li, h1, h2, h3, dt, dd, a, b, strong, small)"))
-    .filter((node) => !node.closest("[role='region']") && !node.closest(".sr-only"))
+    .filter((node) => !node.closest("[role='region']") && !node.closest(".sr-only") && !node.closest(".pol-tabs"))
     .map((node) => ({ text: (node.textContent ?? "").trim().slice(0, 50), right: node.getBoundingClientRect().right, width: node.getBoundingClientRect().width }))
     .filter((box) => box.width > 0 && box.right > width + 1);
 });
@@ -36,6 +41,9 @@ for (const { path, testId, title, lang } of PAGES) {
     await expect(page.getByTestId("policy-title")).toHaveText(title);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
     expect(await offscreenText(page)).toEqual([]);
+    // The strip scrolls the current tab into view, so it is never cut off
+    // (0.95, not 1: the last tab lands a subpixel short of the edge).
+    await expect(page.locator(".pol-tabs [aria-current='page']")).toBeInViewport({ ratio: 0.95 });
   });
 }
 
