@@ -11,10 +11,12 @@
 
 **상태 (2026-12-09):** 1~4는 끝났습니다. 운영자가 DPA에 서명했고, 처리 국가(미국)·학습 거부·30일 보관을
 고지에 채운 뒤 `SEMANTIC_SEARCH_PRIVACY_NOTICE_CONFIRMED = true`로 바꿨습니다. 대시보드 키는 둘 다 Production 키이고,
-의미 검색은 채팅과 같은 `COHERE_API_KEY`를 씁니다. 단가는 공개 페이지에도 대시보드에도 없어서, 장부가 실제보다 크게 세도록
-높게 잡았습니다: rerank-v3.5 `5000`(US$5 / 1,000 searches), embed-v4.0 텍스트 `300000`(US$0.30 / 1M tokens). 이미지 토큰
-단가는 넣지 않아 `knowledgeImagePages`는 설정 안 됨으로 남습니다. 예산은 일 `2000000`, 월 `20000000`. 이 값들은 2026-12-09
-dev와 production Tomverse 서비스에 재배포 없이 넣었습니다. 한 달 뒤 Cohere 청구액과 버킷 합계를 비교해 단가를 낮춥니다.
+의미 검색은 채팅과 같은 `COHERE_API_KEY`를 씁니다. rerank는 운영자가 보여 준 공식 단가가 있는 Rerank 5를 씁니다
+(Pro US$0.05, Fast US$0.02 / 1M tokens, 토큰 과금): `COHERE_RERANK_MODEL=rerank-v5.0-pro`,
+`COHERE_RERANK_MICROUSD_PER_MILLION_TOKENS=50000`, search unit 단가 변수는 빈 값입니다. embed 단가는 공개되지 않아 장부가
+실제보다 크게 세도록 `300000`(US$0.30 / 1M text tokens)으로 높게 잡았고, 이미지 토큰 단가는 넣지 않아 `knowledgeImagePages`는
+설정 안 됨으로 남습니다. 예산은 일 `2000000`, 월 `20000000`. 2026-12-09 dev와 production Tomverse 서비스에 재배포 없이
+넣었습니다. 지연이 문제면 `rerank-v5.0-fast`와 `20000`으로 바꿉니다.
 
 | # | 할 일 | 누가 | 어디서 | 끝났다는 증거 |
 |---|---|---|---|---|
