@@ -211,6 +211,23 @@ test("a prerequisite whose report cannot be read still goes with its shipped cha
   assert.equal(entries[1].source, "unreadable");
 });
 
+test("a prerequisite settled as done without a result still passes on what it was settled with", async () => {
+  const { readAmuxV22PriorConclusionRows, openAmuxV22PriorConclusions } = await service();
+  const { tx } = fakeTx([
+    card("t-settled", "AMUX-C-1", "implement", null, { reviewPrNumber: 4600 }),
+    card("t-quiet", "AMUX-C-2", "investigate", null),
+  ], [], [],
+  [{ taskId: "t-settled", resolution: "Owner: its work is already in develop", resolutionOutcome: "complete",
+    resolvedAt: new Date("2026-12-08T04:00:00Z") }]);
+  const rows = await readAmuxV22PriorConclusionRows(tx as never, "task-dependent");
+  const entries = await openAmuxV22PriorConclusions(rows!);
+  assert.deepEqual(entries, [{ label: "AMUX-C-1", note: null, source: "unreadable",
+    findings: "It was settled as done without a recorded result; what it was settled with follows.",
+    patch: null, pullNumber: 4600,
+    ownerNotes: [{ text: "2026-12-08 04:00Z [complete] Owner: its work is already in develop", fromBodyStore: false }] }],
+    "one with neither a result nor a note is still left out");
+});
+
 test("a patch-writing prerequisite goes with its shipped change, its pull request and its settlement notes", async () => {
   const { buildAmuxV22PriorConclusionSection } = await core();
   const { readAmuxV22PriorConclusionRows, openAmuxV22PriorConclusions,

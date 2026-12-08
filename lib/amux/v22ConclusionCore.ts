@@ -203,11 +203,6 @@ export function amuxV22HandoffNotesFor(conclusion: Pick<AmuxV22Conclusion, "hand
  */
 export type AmuxV22OwnerNote = { text: string; fromBodyStore: boolean };
 
-/** The notes a digest may cover: none read from the body store. */
-export function amuxV22NotesForDigest(notes: readonly AmuxV22OwnerNote[] | undefined) {
-  return (notes ?? []).filter((note) => !note.fromBodyStore);
-}
-
 export type AmuxV22PriorConclusionEntry = {
   /** The prerequisite's display key (or id), with its local reference when known. */
   label: string;
@@ -269,7 +264,7 @@ function priorNotesPart(notes: readonly AmuxV22OwnerNote[], keep: number, forDig
   if (notes.length === 0 || keep < 0) return "";
   return ["What the owner or the Decision Maker said when settling its review, newest first:",
     ...notes.slice(0, keep).filter((note) => !(forDigest && note.fromBodyStore)).map((note) => `- ${note.text}`),
-    ...(keep < notes.length ? [`- and ${notes.length - keep} earlier notes left out`] : [])].join("\n");
+    ...(keep < notes.length ? [`- and ${notes.length - keep} more notes left out for lack of room`] : [])].join("\n");
 }
 
 /**

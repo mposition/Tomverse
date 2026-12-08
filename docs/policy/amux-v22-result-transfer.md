@@ -434,9 +434,9 @@ pullChangeDigest({ mergeBaseSha, headSha, headTreeSha }) =
 | 파일 | 원본 | 다시 만드는 방법 |
 |---|---|---|
 | `prior.patch` | 질문한 run의 `AmuxV22TaskPatch` | `readAmuxV22ResumeRows`(DB boundary 안) → `openAmuxV22ResumeContext`의 `previousPatch` |
-| `prior-conclusions.md` | 앞선 Task들의 결론, 보고서, patch를 쓰는 Task의 최신 patch, 정리 때 남긴 resolution과 DM 사유(본문 저장소에서 전달 시점에 읽음; 보고서를 못 열어도 patch와 메모는 감; 메모는 최신순이라 prompt 한도에 잘리면 오래된 것부터 빠짐. inline 경로에도 patch를 싣고 자리가 모자랄 때만 끝부터 자름) | `readAmuxV22PriorConclusionRows` → `openAmuxV22PriorConclusions` → `buildAmuxV22PriorConclusionSection({budgetBytes:null}).section` |
+| `prior-conclusions.md` | 앞선 Task들의 결론, 보고서, patch를 쓰는 Task의 최신 patch, 정리 때 남긴 resolution과 DM 사유(본문 저장소에서 전달 시점에 읽음; 보고서를 못 열어도 patch와 메모는 감; 결과 없이 완료로 정리된 카드도 메모가 있으면 감; 메모는 최신순이고 한 메모를 중간에서 자르지 않으며, prompt 한도에 모자라면 오래된 메모부터 통째로 빠지고 개수를 적음. inline 경로에도 patch를 싣고 자리가 모자랄 때만 끝부터 자름) | `readAmuxV22PriorConclusionRows` → `openAmuxV22PriorConclusions` → `buildAmuxV22PriorConclusionSection({budgetBytes:null}).section` |
 
-- **감사 digest:** receipt 감사의 `prior_conclusion_digest`와 `review_feedback_digest`는 같은 글에서 DM 본문 저장소에서 읽은 사유를 뺀 SHA-256이다(`amux-decision-maker.md` §10: 본문의 평문 해시를 남기지 않는다). 작업자는 사유를 포함한 글을 그대로 읽는다.
+- **감사 digest:** receipt 감사의 `prior_conclusion_digest`와 `review_feedback_digest`는 전달된 글에서 DM 본문 저장소에서 읽은 사유 줄만 정확히 뺀 글의 SHA-256이다(같은 배분으로 만든다)(`amux-decision-maker.md` §10: 본문의 평문 해시를 남기지 않는다). 작업자는 사유를 포함한 글을 그대로 읽는다.
 - **기능 협상:** bridge는 `POST /api/internal/amux/delivery/pull`에 header `x-amux-bridge-features: context_chunks`를 붙인다. 옛 앱은 header를 무시한다.
 - **pull 답:** header가 있고 local CLI flow 전달이면(checkout 있음, read-only retry 아님) 위 두 파일을 prompt의 context 묶음에 넣지 않는다. prompt의 안내 목록(`amuxV22ContextPromptSection`)에는 그대로 둔다. delivery에 `context_parts: [{"name","bytes","sha256"}]`를 더한다(비어 있으면 키 없음). bytes는 UTF-8 바이트 수, sha256은 그 바이트의 hex다. header가 없으면 지금처럼 inline이다.
 - **조각 route `POST /api/internal/amux/v22/execution/context`:** 요청은 `{"attemptId","worker","name","index"}`(strict, body ≤ 1 KiB)이고, binding 검사는 upload route와 같다.

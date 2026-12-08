@@ -221,7 +221,7 @@ test("the local CLI flow's prior file carries a patch-writing prerequisite's shi
       ({ text: `2026-12-07 ${String(index % 24).padStart(2, "0")}:00Z [retry] Owner: older note ${index}`, fromBodyStore: false }))] }];
   const tight = buildAmuxV22PriorConclusionSection({ entries: crowdedNotes, budgetBytes: 3_000 });
   assert.match(tight.section, /- 2026-12-08 06:00Z \[retry\] The Decision Maker's reason: newest\n/);
-  assert.match(tight.section, /- and \d+ earlier notes left out\n/);
+  assert.match(tight.section, /- and \d+ more notes left out for lack of room\n/);
   assert.ok(Buffer.byteLength(tight.section, "utf8") <= 3_000);
   assert.equal(tight.digest, sha(tight.section.replace("- 2026-12-08 06:00Z [retry] The Decision Maker's reason: newest\n", "")));
   const owner = buildAmuxV22PriorConclusionSection({ entries: [{ ...entries[0],

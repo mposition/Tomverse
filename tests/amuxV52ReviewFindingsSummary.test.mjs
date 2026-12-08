@@ -389,18 +389,30 @@ test("settlement notes reach the inline prompt too, and no audit digest covers a
   assert.ok(inline.endsWith("- [retry] Owner: use the shipped template\n- [retry] The Decision Maker's reason: use ok and missing\n"));
   assert.equal(buildAmuxV52OwnerNotesSection([], 4_000), null);
   assert.equal(buildAmuxV52OwnerNotesSection([owner], 100), null, "no room, no section");
+  // A note is never cut mid-text: one larger than the room is left out and counted.
   const long = buildAmuxV52OwnerNotesSection([{ text: "x".repeat(10_000), fromBodyStore: false }], 1_000);
   assert.ok(Buffer.byteLength(long, "utf8") <= 1_000);
-  assert.ok(long.endsWith(" [truncated]\n"), "only a block larger than the room is cut");
-  // The notes run newest first, so a cut drops the oldest, never the latest retry's reason.
+  assert.ok(long.endsWith("- and 1 more notes left out for lack of room\n"));
+  // The notes run newest first, so room drops the oldest, never the latest retry's reason.
   const tight = buildAmuxV52OwnerNotesSection([
     { text: "2026-12-08 05:00Z [retry] Owner: use the template's status values", fromBodyStore: false },
     { text: `2026-12-08 01:00Z [retry] Owner: ${"older detail ".repeat(200)}`, fromBodyStore: false }], 600);
-  assert.match(tight, /use the template's status values/);
-  assert.ok(tight.endsWith(" [truncated]\n"));
-  // Digests: the same text without the body-store note.
+  assert.match(tight, /use the template's status values\n- and 1 more notes left out for lack of room\n$/);
+  // Digests: the delivered text with exactly the body-store note lines removed.
+  const dmLine = "- [retry] The Decision Maker's reason: use ok and missing\n";
   assert.equal(amuxV52InlineReviewDigest("findings\n", [owner, dm], 4_000),
-    sha("findings\n" + buildAmuxV52OwnerNotesSection([owner], 4_000) + "\n"), "as the prompt carries them");
-  assert.equal(amuxV52PriorReviewFileDigest([], [owner, dm]), sha(buildAmuxV52PriorReviewFile([], [owner])));
-  assert.notEqual(amuxV52PriorReviewFileDigest([], [owner, dm]), sha(buildAmuxV52PriorReviewFile([], [owner, dm])));
+    sha(("findings\n" + inline + "\n").replace(dmLine, "")), "as the prompt carries them");
+  const file = buildAmuxV52PriorReviewFile([], [owner, dm]);
+  assert.equal(amuxV52PriorReviewFileDigest([], [owner, dm]), sha(file.replace(dmLine, "")));
+  assert.notEqual(amuxV52PriorReviewFileDigest([], [owner, dm]), sha(file));
+  // Only body-store notes: the heading the worker read stays in the digest.
+  const dmOnly = buildAmuxV52PriorReviewFile([], [dm]);
+  assert.equal(amuxV52PriorReviewFileDigest([], [dm]), sha(dmOnly.replace(dmLine, "")));
+  // A long newest body-store note that does not fit: the same notes are kept
+  // for the digest as for the prompt.
+  const bigDm = { text: `[retry] The Decision Maker's reason: ${"y".repeat(5_000)}`, fromBodyStore: true };
+  const shown = buildAmuxV52OwnerNotesSection([bigDm, owner], 1_000);
+  assert.ok(!shown.includes("yyyy"));
+  assert.equal(amuxV52InlineReviewDigest("", [bigDm, owner], 1_000), sha(`${shown}\n`),
+    "nothing of the body was shown, so the digest is of what was");
 });

@@ -121,28 +121,39 @@ export async function readAmuxV22PriorConclusionRows(tx: Prisma.TransactionClien
     select: { ...SEALED, attemptId: true, taskId: true, sourceSha256: true,
       conclusionSha256: true },
   });
-  const newest = done.flatMap((item) => {
-    const row = results.find((result) => result.taskId === item.id);
-    return row ? [{ item, row }] : [];
-  });
+  const withRows = done.map((item) =>
+    ({ item, row: results.find((result) => result.taskId === item.id) ?? null }));
+  const newest = withRows.flatMap(({ item, row }) => row ? [{ item, row }] : []);
   // The patch of each patch-writing prerequisite's newest run: what it shipped.
   const writers = newest.filter(({ item }) => amuxV22TaskWritesPatch(item.taskRole));
   const patches = writers.length === 0 ? [] : await tx.amuxV22TaskPatch.findMany({
     where: { attemptId: { in: writers.map(({ row }) => row.attemptId) } },
     select: { ...SEALED, attemptId: true, taskId: true, patchSha256: true } });
-  const notes = await readAmuxV22OwnerNotes(tx, newest.map(({ item }) => item.id));
-  const rows = newest.map(({ item, row }) => ({
-    label: amuxV22PriorLabel(item, localRefOf(item)), row,
-    source: row.conclusionSha256 ? "conclusion" as const : "result" as const,
-    patch: patches.find((patch) => patch.attemptId === row.attemptId &&
-      patch.taskId === item.id) ?? null,
-    pullNumber: amuxV22TaskWritesPatch(item.taskRole) ? item.reviewPrNumber ?? null : null,
-    ownerNotes: notes.get(item.id) ?? [] }));
+  // Every finished prerequisite's notes, a result or not: a card settled as
+  // done without a run (its work already in) still says why.
+  const notes = await readAmuxV22OwnerNotes(tx, done.map((item) => item.id));
+  type PriorRow = { label: string; row: (typeof results)[number] | null;
+    source: "conclusion" | "result" | "settled"; patch: (typeof patches)[number] | null;
+    pullNumber: number | null; ownerNotes: AmuxV22OwnerNote[] };
+  const rows = withRows.flatMap(({ item, row }): PriorRow[] => {
+    const label = amuxV22PriorLabel(item, localRefOf(item));
+    const ownerNotes = notes.get(item.id) ?? [];
+    const pullNumber = amuxV22TaskWritesPatch(item.taskRole) ? item.reviewPrNumber ?? null : null;
+    if (!row) return ownerNotes.length === 0 ? [] :
+      [{ label, row: null, source: "settled", patch: null, pullNumber, ownerNotes }];
+    return [{ label, row,
+      source: row.conclusionSha256 ? "conclusion" : "result",
+      patch: patches.find((patch) => patch.attemptId === row.attemptId &&
+        patch.taskId === item.id) ?? null,
+      pullNumber, ownerNotes }];
+  });
   return rows.length > 0 ? { taskId, self, rows } : null;
 }
 
 const UNREADABLE_REPORT = "Its final report could not be read (purged, could not be opened, " +
   "or no longer matching its recorded conclusion); its shipped change and settlement notes follow.";
+const SETTLED_WITHOUT_RESULT = "It was settled as done without a recorded result; " +
+  "what it was settled with follows.";
 
 /** Opens the rows outside the DB transaction. A purged body, one that cannot
  * be opened, or a text whose conclusion no longer matches its recorded digest
@@ -153,6 +164,11 @@ export async function openAmuxV22PriorConclusions(
   Promise<AmuxV22PriorConclusionEntry[]> {
   const entries: AmuxV22PriorConclusionEntry[] = [];
   for (const { label, row, source, patch: patchRow, pullNumber, ownerNotes } of rows.rows) {
+    if (!row) {
+      entries.push({ label, note: null, source: "unreadable", findings: SETTLED_WITHOUT_RESULT,
+        patch: null, pullNumber, ownerNotes });
+      continue;
+    }
     let text: string | null = null;
     try { text = await openAmuxV22TaskResultRow(row.attemptId, row); }
     catch { text = null; }
