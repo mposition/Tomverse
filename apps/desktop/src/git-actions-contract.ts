@@ -67,9 +67,9 @@ export const agentGitAction = z.discriminatedUnion("kind", [
   // The folder holds other work: Desktop makes a new worktree from the fetched base with only these commits replayed (none: the base
   // alone) and starts a new Code task there with this brief once the turn ends. Nothing in the folder changes. With `merge` (the base
   // of an existing pull request whose own branch is `base`), that branch is merged into the start, so the new task can update the
-  // same pull request with a plain push.
+  // same pull request with a plain push. A merge that conflicts is left in progress in the new worktree for the new task to resolve.
   z.object({ kind: z.literal("worktree"), base: gitBranchName, merge: gitBranchName.optional(), remote: gitRemoteName.optional(),
-    commits: z.array(gitCommitId).max(50), prompt: z.string().trim().min(1).max(4000) }).strict(),
+    commits: z.array(gitCommitId).max(50), prompt: z.string().trim().min(1).max(12_000) }).strict(),
 ]);
 export type AgentGitAction = z.infer<typeof agentGitAction>;
 
@@ -158,7 +158,9 @@ export type AgentGitResult =
   /** A new worktree starts at `sha` (the base at `baseHead` with the commits replayed); `path` once it exists, its task starts after this turn. */
   | { status: "worktree"; base: string; baseHead: string; sha: string; replayed: number; skipped: number; path?: string;
       /** The branch merged into the start and the commit it was at: the worktree's changes are read against it. */
-      merged?: { branch: string; head: string } }
+      merged?: { branch: string; head: string };
+      /** The merge of `merged` conflicts in these files: the worktree starts on the pull request's branch with that merge in progress. */
+      conflicts?: string[] }
   | { status: "denied" | "disabled" | "error"; code?: GitErrorCode; review?: AgentReviewNote };
 
 /** What the approval window shows. It is built by the main process from the repository, never from renderer text. */

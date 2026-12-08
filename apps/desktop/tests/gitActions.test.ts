@@ -558,6 +558,9 @@ test("A task that keeps its existing pull request moves to a worktree on that pu
   const head = git(work, "rev-parse", "HEAD");
   const before = remoteRefs(bare);
   assert.equal(agentGitAction.safeParse({ kind: "worktree", base: "pr", merge: "main", commits: [task], prompt: "Update the pull request." }).success, true);
+  // A full brief fits (the first one a CLI wrote was refused at 4000 characters); the block's own limit is 16000.
+  assert.equal(agentGitAction.safeParse({ kind: "worktree", base: "pr", merge: "main", commits: [], prompt: "x".repeat(12_000) }).success, true);
+  assert.equal(agentGitAction.safeParse({ kind: "worktree", base: "pr", merge: "main", commits: [], prompt: "x".repeat(12_001) }).success, false);
   const kept = await worktreeHead(ctx, { base: "pr", merge: "main", commits: [task] });
   assert.equal(kept.status, "ok");
   if (kept.status !== "ok") return;
@@ -582,16 +585,56 @@ test("A task that keeps its existing pull request moves to a worktree on that pu
   const merging = await worktreeHead(ctx, { base: "pr", merge: "main", commits: [other] });
   assert.equal(merging.status === "ok" && merging.replayed, 0);
   assert.deepEqual(await worktreeHead(ctx, { base: "pr", merge: "pr", commits: [] }), { status: "error", code: "invalid-name" });
-  // A pull request's branch that conflicts with its base builds nothing.
+  // A pull request's branch that conflicts with its base: no merge commit is built. The start is that branch, and the conflicted files
+  // are named, so Desktop leaves the merge in progress in the new worktree for the new task to resolve.
   const clash = folder("clash");
   git(clash, "clone", "-q", bare, ".");
   git(clash, "switch", "-q", "-c", "clash", "origin/pr");
   writeFileSync(join(clash, "b.txt"), "pull request edit\n");
   git(clash, "commit", "-q", "-am", "Edit b on the pull request");
   git(clash, "push", "-q", "origin", "clash");
-  assert.deepEqual(await worktreeHead(ctx, { base: "clash", merge: "main", commits: [] }), { status: "error", code: "merge-conflicts" });
+  const conflicted = await worktreeHead(ctx, { base: "clash", merge: "main", commits: [] });
+  assert.equal(conflicted.status, "ok");
+  if (conflicted.status !== "ok") return;
+  assert.equal(conflicted.sha, git(clash, "rev-parse", "HEAD"));
+  assert.deepEqual(conflicted.merged, { branch: "main", head: upstreamMain });
+  assert.deepEqual(conflicted.conflicts, ["b.txt"]);
+  assert.match(describeGitResult({ ...agentResult(conflicted), path: "/tasks/clash" } as AgentGitResult),
+    / · merging main left in progress with conflicts in b\.txt \(the new task resolves them\) · a new Code task starts there/);
   assert.match(describeGitResult({ status: "error", code: "merge-conflicts" }), /^Git · merge-conflicts · /);
   assert.equal(git(work, "for-each-ref", "refs/tomverse/"), "");
+});
+
+test("A commit in a worktree with a merge in progress completes the merge once every conflict is resolved, and lists what the merge staged", async () => {
+  const { work, ctx } = await repository({ remote: false });
+  git(work, "switch", "-q", "-c", "pr");
+  writeFileSync(join(work, "b.txt"), "pull request\n");
+  git(work, "commit", "-q", "-am", "Edit b on the pull request");
+  git(work, "switch", "-q", "main");
+  writeFileSync(join(work, "b.txt"), "main\n");
+  writeFileSync(join(work, "c.txt"), "c\n");
+  git(work, "add", "-A");
+  git(work, "commit", "-q", "-m", "Main moves on");
+  const main = git(work, "rev-parse", "HEAD");
+  git(work, "switch", "-q", "pr");
+  const pr = git(work, "rev-parse", "HEAD");
+  // What Desktop leaves in the new worktree: the merge, not committed, with b.txt in conflict and c.txt staged by the merge.
+  assert.equal(spawnSync("git", ["merge", "--no-ff", "--no-commit", "--no-edit", "main"], { cwd: work, env: { ...env, GIT_CONFIG_NOSYSTEM: "1" } }).status, 1);
+  writeFileSync(join(work, "d.txt"), "the task's own change\n");
+  // A conflicted file left out, or one still holding conflict markers, commits nothing.
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["d.txt"] }, "user"), { status: "error", code: "merge-conflicts" });
+  assert.deepEqual(await commitChanges(ctx, { message: "Merge main", paths: ["b.txt", "d.txt"] }, "user"), { status: "error", code: "merge-conflicts" });
+  assert.equal(git(work, "rev-parse", "HEAD"), pr);
+  writeFileSync(join(work, "b.txt"), "pull request and main\n");
+  const cards = approvals();
+  const done = await commitChanges(ctx, { message: "Merge main into pr", paths: ["b.txt", "d.txt"] }, "agent", cards);
+  assert.equal(done.status, "ok");
+  // The card listed what the merge staged too, and the commit has both parents: the merge is complete.
+  assert.deepEqual(cards.views[0]?.commit?.files.map((file) => file.path).sort(), ["b.txt", "c.txt", "d.txt"]);
+  assert.equal(git(work, "rev-list", "--parents", "-n", "1", "HEAD"), [git(work, "rev-parse", "HEAD"), pr, main].join(" "));
+  assert.equal(git(work, "show", "HEAD:c.txt"), "c");
+  assert.equal(git(work, "show", "HEAD:d.txt"), "the task's own change");
+  assert.equal(spawnSync("git", ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"], { cwd: work }).status, 1);
 });
 
 test("An agent's branch keeps the person's uncommitted changes like git switch, and a change the switch would overwrite builds nothing", async () => {

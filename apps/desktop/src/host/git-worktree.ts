@@ -245,11 +245,13 @@ export async function discardUnstartedWorktree(repo: GitProject, home: string, w
 }
 
 export async function createManagedWorktree(source: ProjectRoot, repo: GitProject, home: string, id: string, base: CodeWorktreeBase,
-  { references = [], checkReady, prepare, unprepare, start }: { references?: readonly WorkspaceReference[]; checkReady?: (project: ProjectRoot) => void;
+  { references = [], checkReady, prepare, unprepare, start, merging }: { references?: readonly WorkspaceReference[]; checkReady?: (project: ProjectRoot) => void;
     /** Puts what Git does not carry into the new checkout; `unprepare` takes it out again if the worktree does not start. */
     prepare?: (project: ProjectRoot) => Promise<void>; unprepare?: (project: ProjectRoot) => Promise<void>;
     /** A commit Desktop built on `base` (a fetched base with a task's commits replayed, git-actions worktreeHead): the checkout starts there. */
-    start?: string } = {}): Promise<ManagedWorktree> {
+    start?: string;
+    /** With `start`: the base's own commit, to be merged into the start after it is made (startWorktreeMerge), so the start is not built on it. */
+    merging?: string } = {}): Promise<ManagedWorktree> {
   assertProjectRoot(source);
   if (!start && !repo.bases.some(choice => choice.ref === base.ref && choice.commit === base.commit)) throw new Error("Choose a current starting branch.");
   const [commit, commonDirectory] = await Promise.all([
@@ -258,7 +260,8 @@ export async function createManagedWorktree(source: ProjectRoot, repo: GitProjec
   if (start) {
     // The start is the base itself or built on it: the worktree's changes are then read against the base, as for any other worktree.
     if (codeWorktreeCommit.parse(commit) !== start) throw new Error("The starting commit is unavailable.");
-    if (start !== base.commit) await git(repo, ["merge-base", "--is-ancestor", "--end-of-options", base.commit, start]);
+    if (merging !== undefined) { if (merging !== base.commit) throw new Error("The starting commit is unavailable."); }
+    else if (start !== base.commit) await git(repo, ["merge-base", "--is-ancestor", "--end-of-options", base.commit, start]);
   } else if (codeWorktreeCommit.parse(commit) !== base.commit) throw new Error("The starting branch changed. Review the new starting commit.");
   await checkCommittedPaths(repo, commit, references);
   assertProjectRoot(source);
@@ -289,6 +292,25 @@ export async function createManagedWorktree(source: ProjectRoot, repo: GitProjec
     try { rmdirSync(slot); } catch { /* Keep a checkout Git could not confirm as unchanged. */ }
     throw error;
   }
+}
+
+/**
+ * Leaves a merge of `commit` in progress in a new worktree's checkout (no commit, hooks off): the pull request's base did not merge cleanly
+ * into its branch, so the task there resolves the conflicts and its commit completes the merge. Returns the conflicted files.
+ */
+export async function startWorktreeMerge(repo: GitProject, worktree: ManagedWorktree, commit: string): Promise<string[]> {
+  const checkout = worktree.project.worktree?.checkout;
+  if (!checkout) throw new Error("The worktree is unavailable.");
+  const context = { ...repo, root: checkout };
+  try {
+    await git(context, ["-c", "core.hooksPath=" + join(dirname(checkout), "disabled-hooks"), "merge", "--no-ff", "--no-commit", "--no-edit",
+      "--end-of-options", codeWorktreeCommit.parse(commit)], 120_000);
+  } catch (error) {
+    // A merge with conflicts ends with an error: what it left is read below. Git needs the person's identity even to start one.
+    if (/tell me who you are|empty ident|unable to auto-detect/i.test(String((error as { stderr?: unknown }).stderr ?? ""))) throw new Error("identity");
+  }
+  if (!await git(context, ["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).catch(() => "")) throw new Error("The merge did not start.");
+  return (await git(context, ["diff", "--name-only", "--diff-filter=U"])).split("\n").filter(Boolean);
 }
 
 async function gitCommonDirectory(repo: Pick<GitProject, "root" | "executable">) {
