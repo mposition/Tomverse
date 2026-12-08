@@ -156,7 +156,7 @@ export const AMENDED_DOCUMENT_EVIDENCE: Readonly<
   // to APPROVED_AMENDED_DIGESTS and authorizes no email.
   "/privacy": {
     date: "2026-11-16",
-    contentSha256: "9454780d55d0a4f2a964edf002ca396bb9498c50ac632b4106c8fff383c13875",
+    contentSha256: "cd2f29e0b19608371073a3483ccb90e0978af897f2e1bfa1fdce8fe1db284e1b",
   },
   // 2026-11-19: terms gain the API-key clause, the app-store billing and
   // non-expiring store credit sentences, and the missing zh clauses.

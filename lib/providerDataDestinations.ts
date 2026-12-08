@@ -462,17 +462,22 @@ export const PROVIDER_DATA_DESTINATIONS: readonly ProviderDataDestination[] = [
     // the dashboard's Data Controls (SaaS Agreement 2(a) excludes opted-out
     // accounts); logged prompts and generations are deleted after 30 days,
     // longer where the law requires or a request is flagged for abuse.
+    // The US is where Cohere says it hosts today, not a contractual limit, so
+    // it is a disclosed location, not a committed one. The 30 days has
+    // exceptions with no stated upper bound, so content retention stays
+    // NOT_SPECIFIED here; the semantic-search notice states the 30 days with
+    // its exceptions.
     ready({
         provider: "cohere",
         recipientEntity: "Cohere Inc.",
         recipientCountryCodes: ["CA"],
         evidenceRef: COHERE_DPA,
-        storage: located("COMMITTED_LOCATIONS", ["US"], COHERE_TRUST_CENTER),
-        processing: located("COMMITTED_LOCATIONS", ["US"], COHERE_TRUST_CENTER),
+        storage: located("DISCLOSED_POSSIBLE_LOCATIONS", ["US"], COHERE_TRUST_CENTER),
+        processing: located("DISCLOSED_POSSIBLE_LOCATIONS", ["US"], COHERE_TRUST_CENTER),
         trains: false,
         trainsEvidenceRef: COHERE_SAAS,
         retention: {
-            content: kept("BOUNDED", COHERE_DATA_COMMITMENTS, 30),
+            content: unspecified(COHERE_DATA_COMMITMENTS),
             safetyLogs: unspecified(COHERE_DATA_COMMITMENTS),
             inMemoryCache: unspecified(COHERE_DATA_COMMITMENTS),
             persistentFeatureState: unspecified(COHERE_DATA_COMMITMENTS),
