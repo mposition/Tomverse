@@ -183,7 +183,7 @@ const ko: PricingPageCopy = {
     ticks: {
       free: ["선별된 모델 이용", "선별된 고비용 모델은 월 사용 횟수 한도가 있습니다", "최대 3개 모델 비교", "로그인 후 파일 첨부, 공유 및 다운로드 — 첨부 허용 시 10개 · 각 50 MiB · 총 100 MiB"],
       pro: ["모든 사용 가능 모델 이용", "모델별 크레딧 차감량에 따라 월 제공량 사용", "최대 3개 모델 나란히 비교", "파일 첨부 및 Google Drive 파일 — 첨부 허용 시 10개 · 각 50 MiB · 총 100 MiB"],
-      max: ["모든 사용 가능 모델 이용", "Premium 등급 모델 사용에는 월 크레딧 및 공정 사용 정책 적용", "첨부 허용 시 10개 · 각 50 MiB · 총 100 MiB", "고급 모델과 긴 문서를 자주 쓰는 경우에 적합"],
+      max: ["모든 사용 가능 모델 이용", "최대 3개 모델 나란히 비교", "Premium 등급 모델 사용에는 월 크레딧 및 공정 사용 정책 적용", "첨부 허용 시 10개 · 각 50 MiB · 총 100 MiB", "고급 모델과 긴 문서를 자주 쓰는 경우에 적합"],
     },
     lockedNote: "Pro 이상 전용 모델은 쓸 수 없습니다.",
     fairUseLink: "공정 사용 정책",
@@ -356,6 +356,7 @@ const en: PricingPageCopy = {
       ],
       max: [
         "Access to all available models",
+        "Compare up to 3 models side by side",
         "Premium usage follows monthly credits and the Fair Use Policy",
         "Where attachments are enabled: 10 files per message · 50 MiB each · 100 MiB combined",
         "For frequent advanced-model and long-document work",
