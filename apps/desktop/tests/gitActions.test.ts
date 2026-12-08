@@ -550,6 +550,50 @@ test("A task that moves to a new worktree gets a start commit on the fetched bas
   assert.deepEqual(await worktreeHead(managed.ctx, { base: "main", commits: [] }), { status: "error", code: "managed-worktree" });
 });
 
+test("A task that keeps its existing pull request moves to a worktree on that pull request's branch with its base merged in, so a plain push updates it", async () => {
+  const { work, bare, ctx, other, task, upstreamMain } = await staleBranchWithTask();
+  // The pull request's branch holds the other commit; this task's commit is not on it yet, and main has moved on since.
+  git(work, "push", "-q", "origin", other + ":refs/heads/pr");
+  writeFileSync(join(work, "a.txt"), "other work\n");
+  const head = git(work, "rev-parse", "HEAD");
+  const before = remoteRefs(bare);
+  assert.equal(agentGitAction.safeParse({ kind: "worktree", base: "pr", merge: "main", commits: [task], prompt: "Update the pull request." }).success, true);
+  const kept = await worktreeHead(ctx, { base: "pr", merge: "main", commits: [task] });
+  assert.equal(kept.status, "ok");
+  if (kept.status !== "ok") return;
+  assert.equal(kept.baseHead, other);
+  assert.deepEqual(kept.merged, { branch: "main", head: upstreamMain });
+  // A merge commit: the task's commit replayed on the pull request's branch, then main. The branch only moves forward.
+  const [replayed, merged] = git(work, "rev-list", "--parents", "-n", "1", kept.sha).split(" ").slice(1);
+  assert.equal(merged, upstreamMain);
+  assert.equal(git(work, "rev-parse", replayed + "^"), other);
+  assert.equal(git(work, "log", "-1", "--format=%an|%s", replayed!), "Task Author|Task change");
+  assert.equal(git(work, "log", "-1", "--format=%s", kept.sha), "Merge branch 'main' into pr");
+  assert.equal(git(work, "show", kept.sha + ":b.txt"), "newer main");
+  assert.equal(spawnSync("git", ["merge-base", "--is-ancestor", other, kept.sha], { cwd: work }).status, 0);
+  // The folder, the remote and the private refs are as they were.
+  assert.equal(git(work, "rev-parse", "HEAD"), head);
+  assert.equal(readFileSync(join(work, "a.txt"), "utf8"), "other work\n");
+  assert.equal(remoteRefs(bare), before);
+  assert.equal(git(work, "for-each-ref", "refs/tomverse/"), "");
+  assert.match(describeGitResult({ ...agentResult(kept), path: "/tasks/pr" } as AgentGitResult),
+    /^Git worktree · \/tasks\/pr from pr · [0-9a-f]{12} · 1 replayed · main merged in · a new Code task starts there/);
+  // Commits already on the pull request's branch are no failure when the base is merged in; merging a branch into itself is refused.
+  const merging = await worktreeHead(ctx, { base: "pr", merge: "main", commits: [other] });
+  assert.equal(merging.status === "ok" && merging.replayed, 0);
+  assert.deepEqual(await worktreeHead(ctx, { base: "pr", merge: "pr", commits: [] }), { status: "error", code: "invalid-name" });
+  // A pull request's branch that conflicts with its base builds nothing.
+  const clash = folder("clash");
+  git(clash, "clone", "-q", bare, ".");
+  git(clash, "switch", "-q", "-c", "clash", "origin/pr");
+  writeFileSync(join(clash, "b.txt"), "pull request edit\n");
+  git(clash, "commit", "-q", "-am", "Edit b on the pull request");
+  git(clash, "push", "-q", "origin", "clash");
+  assert.deepEqual(await worktreeHead(ctx, { base: "clash", merge: "main", commits: [] }), { status: "error", code: "merge-conflicts" });
+  assert.match(describeGitResult({ status: "error", code: "merge-conflicts" }), /^Git · merge-conflicts · /);
+  assert.equal(git(work, "for-each-ref", "refs/tomverse/"), "");
+});
+
 test("An agent's branch keeps the person's uncommitted changes like git switch, and a change the switch would overwrite builds nothing", async () => {
   const { work, ctx, task } = await staleBranchWithTask();
   // A change to a file the new branch does not change stays in the working tree, as it was.
