@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { selectProduct } from "./workspaceNavigation";
+import { attachmentImageFixture } from "./attachmentImageFixture";
 
 type HeldUpload = { name: string; resolve: () => void; reject: () => void };
 const uploads = (page: Page, index: number, outcome: "resolve" | "reject" = "resolve") => page.evaluate(({ index, outcome }) => {
@@ -70,10 +71,11 @@ for (const theme of ["light", "dark"]) test(`${theme} photo uploads use the sele
   await open(page, "ko");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-  await page.getByTestId("photo-picker").setInputFiles({ name: "현장사진.png", mimeType: "image/png", buffer: Buffer.alloc(1024) });
+  await page.getByTestId("photo-picker").setInputFiles({ ...attachmentImageFixture, name: "현장사진.png" });
   const modal = page.getByRole("dialog", { name: "파일 업로드 중", exact: true });
   await expect(modal).toBeVisible();
-  await expect(modal.locator(".upload-progress-size")).toHaveText("1.0 KB");
+  await expect(modal.getByRole("img", { name: "첨부 이미지" })).toBeVisible();
+  await expect(modal).not.toContainText("현장사진.png");
   await expect(modal).toContainText("완료되면 자동으로 닫힙니다.");
   expect(await modal.locator(".upload-progress-spinner").evaluate(node => getComputedStyle(node).animationName)).toBe("none");
   expect(await modal.locator(".upload-progress-track span").evaluate(node => getComputedStyle(node).animationName)).toBe("none");

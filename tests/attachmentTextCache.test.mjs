@@ -304,7 +304,8 @@ test("feedback, the composer and the mobile app follow the message limits", () =
     // The native bridge gets one base64 string the WebView encoded, not a
     // byte array and a binary string built beside it.
     const upload = source("apps/mobile/src/nativeUpload.ts");
-    assert.match(upload, /reader\.readAsDataURL\(file\)/);
+    assert.match(upload, /fileToBase64\(file\)/);
+    assert.match(source("apps/mobile/src/fileSave.ts"), /reader\.readAsDataURL\(file\)/);
     assert.ok(!upload.includes("btoa("));
     assert.ok(!upload.includes("arrayBuffer()"));
     assert.match(upload, /file\.size > CHAT_MAX_ATTACHMENT_BYTES/);

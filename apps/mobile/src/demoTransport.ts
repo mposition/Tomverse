@@ -2,13 +2,18 @@ import type { ContinuationReceipt } from "../../../lib/continuationReceipt";
 import { createDemoWorkspace } from "./demoWorkspace";
 import { createDemoReviewHandoff } from "./demoReviewHandoff";
 import { createDemoProjects } from "./demoProjects";
-import type { ChatTransport, Conversation, UserPreferences, MemoryPreferences, ChatSummary } from "./chatTransport";
+import { isPreviewableAttachmentMediaType } from "../../../lib/messageAttachmentPreview";
+import type { ChatTransport, Conversation, UserPreferences, MemoryPreferences, ChatSummary, MobileAttachment, MobileMessageAttachment } from "./chatTransport";
 
 /** Synthetic transport. Imported only by the explicitly selected development demo. */
 export function createDemoTransport(): ChatTransport {
   const key = "tomverse-native-synthetic-demo";
   let signedIn = localStorage.getItem(key + ":session") === "signed-in";
   const sourceReceipts = new Map<string, ContinuationReceipt>();
+  const imageFiles = new Map<string, Blob>();
+  const savedFiles = (files: MobileAttachment[]): MobileMessageAttachment[] => files.map(file => ({
+    id: file.uploadId, attachmentId: file.uploadId, name: file.name, mediaType: file.mediaType, size: file.size, kind: "file",
+  }));
   const read = (): Conversation[] => (JSON.parse(localStorage.getItem(key) ?? "[]") as Conversation[]).map(item => ({ ...item,
     messages: item.messages.map(message => ({ ...message, ...(sourceReceipts.has(message.id) ? { continuationReceipt: sourceReceipts.get(message.id) } : {}) })) }));
   const write = (items: Conversation[]) => localStorage.setItem(key, JSON.stringify(items.map(item => ({ ...item,
@@ -58,7 +63,7 @@ export function createDemoTransport(): ChatTransport {
     sendReview: async (conversation, text, files, signal, progress, draft) => {
       const item = read().find(value => value.id === conversation.id)!;
       if (draft) await reviewHandoff.consume(item.id, text, draft.revision);
-      item.title = text.slice(0,48); item.messages.push({ id: crypto.randomUUID(), role: "user", content: text }); write(read().map(value => value.id === item.id ? item : value));
+      item.title = text.slice(0,48); item.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: savedFiles(files) }); write(read().map(value => value.id === item.id ? item : value));
       if (localStorage.getItem(`${key}:review-send-unknown`) === "true") {
         localStorage.removeItem(`${key}:review-send-unknown`);
         throw Error("Synthetic connection loss after saving the question");
@@ -78,7 +83,7 @@ export function createDemoTransport(): ChatTransport {
     downloadArtifact: async () => {},
     session: async () => signedIn,
     signIn: async () => { signedIn = true; localStorage.setItem(key + ":session", "signed-in"); },
-    signOut: async () => { sourceReceipts.clear(); signedIn = false; localStorage.removeItem(key + ":session"); localStorage.removeItem(key); demoProjects.clear(); },
+    signOut: async () => { sourceReceipts.clear(); imageFiles.clear(); signedIn = false; localStorage.removeItem(key + ":session"); localStorage.removeItem(key); demoProjects.clear(); },
     list: async () => read().filter(item => item.surface !== "workspace" && !(item.surface === "continuation" && item.productKey === "review")),
     // A fixture continuation stores its end page as `imported` and earlier pages
     // by offset, so the older-messages button can be exercised without a server.
@@ -98,7 +103,7 @@ export function createDemoTransport(): ChatTransport {
     send: async (conversation, text, files, signal, progress, continuation) => {
       const item = read().find((c) => c.id === conversation.id)!;
       if (item.projectId) demoProjects.assertUsable(item.projectId);
-      item.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: files.map((file) => ({ id: file.uploadId, uploadId: file.uploadId, name: file.name, mediaType: file.mediaType, size: file.size, kind: "file" })) });
+      item.messages.push({ id: crypto.randomUUID(), role: "user", content: text, attachments: savedFiles(files) });
       item.title = text.slice(0, 48) || files[0]?.name || item.title;
       write(read().map((c) => c.id === item.id ? item : c));
       const answer = text === "브랜드 소개 문구를 더 짧고 선명하게 다듬어 줘."
@@ -126,7 +131,16 @@ export function createDemoTransport(): ChatTransport {
       if (item.projectId) demoProjects.recordReceipt(item.projectId, answerId, continuation?.projectReferences ?? []);
       write(read().map((c) => c.id === item.id ? item : c));
     },
-    upload: async (file) => ({ uploadId: crypto.randomUUID(), key: "synthetic", name: file.name, mediaType: file.type, size: file.size }),
+    upload: async (file) => {
+      const uploadId = crypto.randomUUID();
+      if (isPreviewableAttachmentMediaType(file.type)) imageFiles.set(uploadId, file);
+      return { uploadId, name: file.name, mediaType: file.type, size: file.size };
+    },
+    attachmentImage: async (id) => {
+      const image = imageFiles.get(id);
+      if (!image) throw Error("ATTACHMENT_IMAGE_UNAVAILABLE");
+      return image;
+    },
     transcribe: async () => "Hello, 안녕하세요. This is a synthetic voice transcript.",
   };
 }

@@ -18,6 +18,8 @@ import { UploadProgressDialog, type UploadProgress } from "./UploadProgressDialo
 import type { NativeFileUpdate } from "./nativeRevisionDraft";
 import { mobileArtifactRevisionCopy } from "../../../locales/mobileArtifactRevision";
 import { mobileUploadCopy } from "../../../locales/mobileUpload";
+import { isPreviewableAttachmentMediaType } from "../../../lib/messageAttachmentPreview";
+import { AttachmentImage, selectedAttachmentImage } from "./AttachmentImage";
 import {
   CHAT_MAX_ATTACHMENTS_PER_MESSAGE,
   CHAT_MAX_ATTACHMENT_BYTES,
@@ -88,11 +90,13 @@ export function Composer({ researchPreview, locationIdentity = null, files: cont
         pending.reduce((sum, file) => sum + file.size, attachedBytes) > CHAT_MAX_TOTAL_ATTACHMENT_BYTES) {
       setError(mobileUploadCopy[language].sizeLimit); return;
     }
-    setUpload({ file: pending[0], completed: 0, total: pending.length }); setError("");
+    setError("");
     try {
       for (const [completed, file] of pending.entries()) {
-        setUpload({ file, completed, total: pending.length });
-        const uploaded = await transport.upload(file);
+        const previewBlob = selectedAttachmentImage(file);
+        setUpload({ file, previewBlob, completed, total: pending.length });
+        const receipt = await transport.upload(file);
+        const uploaded = previewBlob && isPreviewableAttachmentMediaType(receipt.mediaType) ? { ...receipt, previewBlob } : receipt;
         const added = onFileUploaded?.(uploaded);
         if (added === "stale") break;
         if (added === "count" || added === "name") {
@@ -122,7 +126,14 @@ export function Composer({ researchPreview, locationIdentity = null, files: cont
     </div>}
     {error && <p role="alert" className="notice error">{error}</p>}
     {voice.state.status === "error" && <p role="alert" className="notice error">{mobileVoiceError(language, voice.state.code, voice.serverCode)}<button onClick={voice.dismissError}>×</button></p>}
-    {files.length > 0 && <ul className="attachments">{files.map((file) => <li key={file.uploadId}>{file.name}<button aria-label={`${copy.remove}: ${file.name}`} onClick={() => onRemoveFile ? onRemoveFile(file) : setFiles((items) => items.filter((item) => item.uploadId !== file.uploadId))}>×</button></li>)}</ul>}
+    {files.length > 0 && <ul className="attachments">{files.map(file => {
+      const image = isPreviewableAttachmentMediaType(file.mediaType);
+      return <li key={file.uploadId} className={image ? "image-attachment" : undefined}>
+        {image ? <AttachmentImage local={file.previewBlob} transport={transport} language={language} compact /> : file.name}
+        <button type="button" className={image ? "remove-image-attachment" : undefined} aria-label={`${copy.remove}: ${file.name}`}
+          onClick={() => onRemoveFile ? onRemoveFile(file) : setFiles(items => items.filter(item => item.uploadId !== file.uploadId))}>×</button>
+      </li>;
+    })}</ul>}
     <input data-testid="file-picker" ref={picker} type="file" multiple hidden accept={chatAttachmentAcceptAttribute({})} onChange={event => void attach(event.target.files)} />
     <input data-testid="photo-picker" ref={photos} type="file" multiple hidden accept="image/*" onChange={event => void attach(event.target.files)} />
     <form className={`composer compact-composer${voiceBusy ? " is-recording" : ""}`} onSubmit={event => { event.preventDefault(); submit(); }}>

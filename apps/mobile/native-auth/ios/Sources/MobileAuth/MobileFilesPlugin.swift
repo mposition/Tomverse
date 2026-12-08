@@ -6,9 +6,27 @@ import Capacitor
 public class MobileFilesPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDelegate {
     public let identifier = "MobileFilesPlugin"
     public let jsName = "MobileFiles"
-    public let pluginMethods: [CAPPluginMethod] = [CAPPluginMethod(name: "saveFile", returnType: CAPPluginReturnPromise), CAPPluginMethod(name: "uploadFile", returnType: CAPPluginReturnPromise)]
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "saveFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "uploadFile", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "copyImage", returnType: CAPPluginReturnPromise)
+    ]
     private var pending: CAPPluginCall?
     private var temporaryDirectory: URL?
+
+    @objc public func copyImage(_ call: CAPPluginCall) {
+        guard let mediaType = call.getString("mediaType"), ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mediaType),
+              let encoded = call.getString("data"), encoded.utf8.count <= 70_000_000,
+              let bytes = Data(base64Encoded: encoded), bytes.count <= 50 * 1024 * 1024,
+              let image = UIImage(data: bytes) else {
+            call.reject("Could not copy image", "IMAGE_COPY_FAILED")
+            return
+        }
+        DispatchQueue.main.async {
+            UIPasteboard.general.setObjects([image], localOnly: true, expirationDate: nil)
+            call.resolve()
+        }
+    }
 
     @objc public func uploadFile(_ call: CAPPluginCall) {
         guard let raw = call.getString("url"), raw.count <= 8192, let parts = URLComponents(string: raw),
