@@ -194,11 +194,14 @@ test("An agent's push without a pull request only updates an open pull request's
   const next = await featureCommit(work, ctx, "more.txt");
   assert.deepEqual(await publishBranch(ctx, {}, "agent", approvals(), { update: true }), { status: "error", code: "new-branch-needs-pr" });
   assert.doesNotMatch(remoteRefs(bare), new RegExp("refs/heads/feature " + next));
-  // The existing pull request's branch: the agent's update pushes the next commit on it.
+  // The existing pull request's branch: the agent's update pushes the next commit on it, counted from that branch, even when another
+  // remote-tracking branch already holds the commit.
   open = true;
+  git(work, "update-ref", "refs/remotes/origin/other", next);
   const ask = approvals();
   assert.deepEqual(await publishBranch(ctx, {}, "agent", ask, { update: true }), { status: "ok", remote: "origin", branch: "feature", sha: next });
   assert.equal(ask.views.length, 1);
+  assert.deepEqual(ask.views[0]?.publish?.commits.map((commit) => commit.sha), [next]);
   assert.match(remoteRefs(bare), new RegExp("refs/heads/feature " + next));
   // Deleted after the card was answered and the branch read again: the lease rejects the push, and no branch is made again.
   await featureCommit(work, ctx, "last.txt");

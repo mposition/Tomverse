@@ -467,12 +467,14 @@ async function publishPlan(ctx: GitContext, input: GitPublishInput, freshBase: s
     // A fast-forward of what the remote holds now: that commit must be in the branch pushed (it started from the pull request's branch).
     if ((await ctx.run(["merge-base", "--is-ancestor", lease, head])).code !== 0) return fail("push-rejected");
   }
-  const log = await ctx.run(["log", head, "--not", "--remotes=" + chosen.name, "--format=%H%x1f%an%x1f%s", "-n", String(MAX_COMMITS + 1)], { timeoutMs: 30_000 });
+  // What the push sends: for an update, the commits past the pull request's branch as just read; otherwise those no remote-tracking branch has.
+  const sent = lease ? [lease] : ["--remotes=" + chosen.name];
+  const log = await ctx.run(["log", head, "--not", ...sent, "--format=%H%x1f%an%x1f%s", "-n", String(MAX_COMMITS + 1)], { timeoutMs: 30_000 });
   if (log.code !== 0) return fail("unavailable");
   const rows = log.stdout.split("\n").filter(Boolean).map((line) => line.split("\x1f"));
   const commits = rows.slice(0, MAX_COMMITS).map(([sha = "", author = "", subject = ""]) => ({ sha, author: cleanExternalText(author, 100), subject: cleanExternalText(subject, 200) }));
   if (!commits.length && !input.pullRequest) return fail("nothing-to-publish");
-  const total = rows.length > MAX_COMMITS ? await text(ctx, ["rev-list", "--count", head, "--not", "--remotes=" + chosen.name]) : String(rows.length);
+  const total = rows.length > MAX_COMMITS ? await text(ctx, ["rev-list", "--count", head, "--not", ...sent]) : String(rows.length);
   if (!total || !/^\d+$/.test(total)) return fail("unavailable");
   const files = await changedFiles(ctx);
   let pullRequest: NonNullable<GitApprovalView["publish"]>["pullRequest"];
