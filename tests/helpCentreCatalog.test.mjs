@@ -61,12 +61,14 @@ test("by-feature guide links keep space between items and hang wrapped titles", 
   assert.match(list, /\bspace-y-1\.5\b/);
 });
 
-test("common task cards hide their summary and shrink padding on phones", () => {
-  // At 320px six full cards pushed the by-feature guides far down the page.
+test("common task cards clamp their summary to one line and shrink padding on phones", () => {
+  // At 320px six full cards pushed the by-feature guides far down the page,
+  // but hiding the summary left phone users with only a title.
   const hub = readFileSync(new URL("../components/help/HelpCentreHub.tsx", import.meta.url), "utf8");
   const summary = hub.split("\n").find((entry) => entry.includes("{words.summary}"));
-  assert.ok(summary, "common task card shows a summary on wider screens");
-  assert.match(summary, /\bhidden\b[^"]*\bsm:block\b/);
+  assert.ok(summary, "common task card shows a summary");
+  assert.doesNotMatch(summary, /(^|\s|")hidden\b/);
+  assert.match(summary, /\bline-clamp-1\b[^"]*\bsm:line-clamp-none\b/);
   const card = hub.split("\n").find((entry) => entry.includes('data-testid="help-common-task"'));
   assert.match(card, /px-4 py-3 sm:gap-4 sm:p-5/);
 });
