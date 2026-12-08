@@ -47,20 +47,19 @@ export function amuxV52ReviewScopeWithDependencies(scope: string,
     "Where this change consumes what such a card produced (a file and its columns, a field's allowed values, a format, a signature), " +
     "check it against that card's real output, value by value, not only against this Task's own brief: " +
     "feed the card's actual file or data through this change where you can, and treat any mismatch as a finding.";
-  // A scope with no room even for that paragraph goes as it is: the request
-  // must stay within the transport.
-  if (!amuxV52ReviewScopeFits(intro)) return scope;
   let out = intro;
   const LEFT_HEAD = "\n\nNot included, larger than the review request can carry:\n";
   const name = (card: { label: string; text: string }) => `- ${card.label} (${card.text.length} characters)`;
   const leftList = (names: readonly string[], shown: number) => LEFT_HEAD + [...names.slice(0, shown),
     ...(shown < names.length ? [`- and ${names.length - shown} more not named here`] : [])].join("\n");
   // Room kept for naming every entry, or failing that for counting them, so
-  // the reviewer always learns that something was left out.
+  // the reviewer always learns that something was left out. A scope with no
+  // room for the paragraph and that count goes as it is: the request must
+  // stay within the transport.
   const everyName = leftList(cards.map(name), cards.length);
   const countOnly = leftList(cards.map(name), 0);
-  const reserve = amuxV52ReviewScopeFits(out + everyName) ? everyName :
-    amuxV52ReviewScopeFits(out + countOnly) ? countOnly : "";
+  if (!amuxV52ReviewScopeFits(out + countOnly)) return scope;
+  const reserve = amuxV52ReviewScopeFits(out + everyName) ? everyName : countOnly;
   const left: string[] = [];
   for (const card of cards) {
     const next = `${out}\n\n## ${card.label}\n${card.text}`;

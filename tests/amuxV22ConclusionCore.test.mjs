@@ -205,11 +205,25 @@ test("the local CLI flow's prior file carries a patch-writing prerequisite's shi
   assert.doesNotMatch(unreadable.section, /its final report follows/);
   // The digest an audit row keeps leaves out what was read from the Decision
   // Maker's body store (docs/policy/amux-decision-maker.md section 10).
-  const withoutBody = buildAmuxV22PriorConclusionSection({ entries: [{ ...entries[0], ownerNotes: [] }], budgetBytes: null });
-  assert.equal(whole.digest, withoutBody.digest);
-  assert.notEqual(whole.digest, createHash("sha256").update(whole.section, "utf8").digest("hex"));
-  assert.equal(budgeted.digest,
-    buildAmuxV22PriorConclusionSection({ entries: [{ ...entries[0], ownerNotes: [] }], budgetBytes: 100_000 }).digest);
+  // It is the delivered text with exactly that note's line removed, on the
+  // whole path and the budgeted one alike.
+  const sha = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+  const bodyLine = "- 2026-12-08 04:00Z [retry] The Decision Maker's reason: use ok, missing\n";
+  assert.ok(whole.section.includes(bodyLine));
+  assert.equal(whole.digest, sha(whole.section.replace(bodyLine, "")));
+  assert.notEqual(whole.digest, sha(whole.section));
+  assert.equal(budgeted.digest, sha(budgeted.section.replace(bodyLine, "")));
+  // Short of room, the notes drop their oldest whole notes, and the digest
+  // follows the same allocation.
+  const crowdedNotes = [{ ...entries[0], findings: "x".repeat(20_000), ownerNotes: [
+    { text: "2026-12-08 06:00Z [retry] The Decision Maker's reason: newest", fromBodyStore: true },
+    ...Array.from({ length: 80 }, (_, index) =>
+      ({ text: `2026-12-07 ${String(index % 24).padStart(2, "0")}:00Z [retry] Owner: older note ${index}`, fromBodyStore: false }))] }];
+  const tight = buildAmuxV22PriorConclusionSection({ entries: crowdedNotes, budgetBytes: 3_000 });
+  assert.match(tight.section, /- 2026-12-08 06:00Z \[retry\] The Decision Maker's reason: newest\n/);
+  assert.match(tight.section, /- and \d+ earlier notes left out\n/);
+  assert.ok(Buffer.byteLength(tight.section, "utf8") <= 3_000);
+  assert.equal(tight.digest, sha(tight.section.replace("- 2026-12-08 06:00Z [retry] The Decision Maker's reason: newest\n", "")));
   const owner = buildAmuxV22PriorConclusionSection({ entries: [{ ...entries[0],
     ownerNotes: [{ text: "[retry] Owner: use the shipped template", fromBodyStore: false }] }], budgetBytes: null });
   assert.equal(owner.digest, createHash("sha256").update(owner.section, "utf8").digest("hex"),

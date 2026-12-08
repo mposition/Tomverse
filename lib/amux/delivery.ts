@@ -774,9 +774,10 @@ export async function pullAmuxWorkDelivery(input: {
           budgetBytes: AMUX_V22_RESUME_PROMPT_MAX_BYTES - 2 -
             Buffer.byteLength(head + resumeSection + tail, "utf8") }) : null;
       const priorSection = prior ? `${prior.section}\n` : "";
-      // A risk-accepted read-only retry or a run with no checkout: why the
-      // owner or the Decision Maker sent the Task back, then the rejections
-      // inline, newest first, in the room the 30 KiB prompt has left.
+      // A risk-accepted read-only retry or a run with no checkout: the
+      // rejections inline, newest first, then why the owner or the Decision
+      // Maker sent the Task back, in the room the 30 KiB prompt has left. The
+      // notes are sized first, so the findings take only what they leave.
       const notesBudget = AMUX_V22_RESUME_PROMPT_MAX_BYTES - 2 -
         Buffer.byteLength(head + resumeSection + priorSection + tail, "utf8");
       const notes = buildAmuxV52OwnerNotesSection(ownNotes, notesBudget);

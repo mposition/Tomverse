@@ -58,10 +58,17 @@ test("review scope carries the cards the Task depends on whole while they fit, a
     { label: "P", text: "z".repeat(5_000) }]);
   assert.match(packed, /- P \(5000 characters\)$/);
   assert.equal(amuxV52ReviewScopeFits(packed), true);
-  // A scope with no room for the paragraph goes unchanged, within the transport.
-  const full = formatAmuxV52ReviewScope("T", ["w".repeat(AMUX_V52_REVIEW_SCOPE_TRANSPORT_MAX_BYTES - 200)]);
-  if (amuxV52ReviewScopeFits(full))
-    assert.equal(amuxV52ReviewScopeWithDependencies(full, [{ label: "A", text: "Report." }]), full);
+  // A scope with no room for the paragraph and the left-out count goes
+  // unchanged, within the transport; any added entry always comes with room
+  // to say what was left out.
+  for (const spare of [200, 700, 1_200]) {
+    const full = formatAmuxV52ReviewScope("T", ["w".repeat(AMUX_V52_REVIEW_SCOPE_TRANSPORT_MAX_BYTES - spare)]);
+    if (!amuxV52ReviewScopeFits(full)) continue;
+    const got = amuxV52ReviewScopeWithDependencies(full, [{ label: "A", text: "r".repeat(5_000) }]);
+    assert.equal(amuxV52ReviewScopeFits(got), true);
+    assert.ok(got === full || /- A \(5000 characters\)$|- and 1 more not named here$/.test(got),
+      "unchanged, or it says what it left out");
+  }
   // Too many entries to name each: the ones that fit are named, the rest counted.
   const many = Array.from({ length: 3_000 }, (_, index) =>
     ({ label: `AMUX-LONG-LABEL-${String(index).padStart(5, "0")}`, text: "q".repeat(100) }));
