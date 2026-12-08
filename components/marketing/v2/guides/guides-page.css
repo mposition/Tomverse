@@ -42,7 +42,8 @@
 .tv-page .gd-row > header { position: sticky; top: 96px; align-self: start; }
 .tv-page .gd-row > header span { font: 600 .75rem/1 var(--font-mono); color: var(--brand-hi); padding: 6px 8px; border-radius: 8px; background: rgb(21 93 251 / .14); }
 .tv-page .gd-row > header h2 { font-size: clamp(1.625rem, 2.8vw, 2.375rem); font-weight: 900; letter-spacing: -.04em; line-height: 1.2; margin-top: 16px; overflow-wrap: anywhere; }
-.tv-page .gd-out header { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: .9375rem; margin-bottom: 12px; }
+/* On a narrow card the example tag wraps under the model name instead of squeezing it. */
+.tv-page .gd-out header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; font-weight: 800; font-size: .9375rem; margin-bottom: 12px; }
 .tv-page .gd-out header img { width: 28px; height: 28px; border-radius: 8px; background: #fff; padding: 4px; }
 .tv-page .gd-out header .tag { margin-left: auto; font: 600 .6875rem/1 var(--font-mono); color: var(--ink-2); padding: 5px 7px; border: 1px solid currentColor; border-radius: 6px; white-space: nowrap; }
 
