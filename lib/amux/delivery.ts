@@ -797,7 +797,7 @@ export async function pullAmuxWorkDelivery(input: {
         prompt: head + resumeSection + priorSection + reviewSection + notesSection + tail,
         priorConclusionDigest: prior?.digest ?? null,
         reviewFeedbackDigest: review || notes ?
-          amuxV52InlineReviewDigest(review?.section ?? null, ownNotes, notesBudget) : null,
+          amuxV52InlineReviewDigest(reviewSection, ownNotes, notesBudget) : null,
         v22Execution: v22ExecutionProfile(),
         recoveryApprovalId,
       };

@@ -400,7 +400,7 @@ test("settlement notes reach the inline prompt too, and no audit digest covers a
   assert.ok(tight.endsWith(" [truncated]\n"));
   // Digests: the same text without the body-store note.
   assert.equal(amuxV52InlineReviewDigest("findings\n", [owner, dm], 4_000),
-    sha("findings\n" + buildAmuxV52OwnerNotesSection([owner], 4_000)));
+    sha("findings\n" + buildAmuxV52OwnerNotesSection([owner], 4_000) + "\n"), "as the prompt carries them");
   assert.equal(amuxV52PriorReviewFileDigest([], [owner, dm]), sha(buildAmuxV52PriorReviewFile([], [owner])));
   assert.notEqual(amuxV52PriorReviewFileDigest([], [owner, dm]), sha(buildAmuxV52PriorReviewFile([], [owner, dm])));
 });

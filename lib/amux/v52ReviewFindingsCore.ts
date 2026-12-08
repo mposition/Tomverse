@@ -385,12 +385,14 @@ export function buildAmuxV52OwnerNotesSection(ownerNotes: readonly AmuxV22OwnerN
     `${utf8Prefix(block, budget - 13)} [truncated]\n`;
 }
 
-/** The receipt audit's digest of the inline findings and notes: the same text
- * with the notes read from the Decision Maker's body store left out. */
-export function amuxV52InlineReviewDigest(reviewSection: string | null,
+/** The receipt audit's digest of the inline findings and notes as the prompt
+ * carries them (`reviewSection` with its trailing line break, then the notes
+ * with theirs), with the notes read from the Decision Maker's body store left
+ * out. */
+export function amuxV52InlineReviewDigest(reviewSection: string,
   ownerNotes: readonly AmuxV22OwnerNote[], notesBudgetBytes: number): string {
   const notes = buildAmuxV52OwnerNotesSection(amuxV22NotesForDigest(ownerNotes), notesBudgetBytes);
-  return createHash("sha256").update((reviewSection ?? "") + (notes ?? ""), "utf8").digest("hex");
+  return createHash("sha256").update(reviewSection + (notes ? `${notes}\n` : ""), "utf8").digest("hex");
 }
 
 /** The receipt audit's digest of that file: the same file built without the

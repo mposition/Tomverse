@@ -58,6 +58,17 @@ test("review scope carries the cards the Task depends on whole while they fit, a
     { label: "P", text: "z".repeat(5_000) }]);
   assert.match(packed, /- P \(5000 characters\)$/);
   assert.equal(amuxV52ReviewScopeFits(packed), true);
+  // A scope with no room for the paragraph goes unchanged, within the transport.
+  const full = formatAmuxV52ReviewScope("T", ["w".repeat(AMUX_V52_REVIEW_SCOPE_TRANSPORT_MAX_BYTES - 200)]);
+  if (amuxV52ReviewScopeFits(full))
+    assert.equal(amuxV52ReviewScopeWithDependencies(full, [{ label: "A", text: "Report." }]), full);
+  // Too many entries to name each: the ones that fit are named, the rest counted.
+  const many = Array.from({ length: 3_000 }, (_, index) =>
+    ({ label: `AMUX-LONG-LABEL-${String(index).padStart(5, "0")}`, text: "q".repeat(100) }));
+  const crowded = amuxV52ReviewScopeWithDependencies(scope, many);
+  assert.equal(amuxV52ReviewScopeFits(crowded), true);
+  assert.match(crowded, /Not included, larger than the review request can carry:\n/);
+  assert.match(crowded, /- and \d+ more not named here$/);
 });
 
 // Owner decision 2026-12-08: AEOBASE-006 passed review with headers matching

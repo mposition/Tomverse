@@ -259,7 +259,7 @@ test("a run without a checkout gets the same notes inline, ahead of the findings
   assert.match(source, /const notes = buildAmuxV52OwnerNotesSection\(ownNotes, notesBudget\);/);
   assert.match(source, /entries: rejected, budgetBytes: notesBudget - Buffer\.byteLength\(notesSection, "utf8"\) \}\)/);
   assert.match(source, /prompt: head \+ resumeSection \+ priorSection \+ reviewSection \+ notesSection \+ tail,/);
-  assert.match(source, /amuxV52InlineReviewDigest\(review\?\.section \?\? null, ownNotes, notesBudget\)/);
+  assert.match(source, /amuxV52InlineReviewDigest\(reviewSection, ownNotes, notesBudget\)/);
 });
 
 test("a first review has no earlier findings in its scope", async () => {
