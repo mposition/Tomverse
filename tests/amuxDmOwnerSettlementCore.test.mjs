@@ -6,7 +6,7 @@ import { irreversibleTermCategories } from "../lib/amux/decisionMakerCore.ts";
 import { dmWorkspaceCardPointer } from "../lib/amux/decisionMakerWorkspaceCore.ts";
 import {
   AMUX_DM_OWNER_SETTLEMENT_REASON_TEXT,
-  amuxDmOwnerSettlementAnswerOf,
+  amuxDmOwnerSettlementAnswerOf, amuxDmOwnerSettlementReasonOf,
   amuxDmOwnerSettlementCard,
   amuxDmOwnerSettlementFindingsText,
   amuxDmOwnerSettlementId,
@@ -298,6 +298,39 @@ test("an answer decides only by its kind's fixed words, with the delivery's prec
   assert.equal(edit("approve, it is fine"), null, "still only the kind's words");
   // The Decision Maker's own text is still the word alone.
   assert.equal(ask("stopped", { outputKind: "free_text", dmAnswer: "Retry, the test is wrong." }), null);
+});
+
+// Owner decision 2026-12-08: AEOBASE-006 was sent back twice with no reason its
+// next runs could read. The reason is read from the request's stored bodies
+// when a run needs it; nothing copies a body into a resolution or an audit
+// entry (docs/policy/amux-decision-maker.md §10).
+test("a settlement's reason is the person's text after the word, else the Decision Maker's rationale", () => {
+  const reason = amuxDmOwnerSettlementReasonOf;
+  assert.equal(reason({ operatorAnswer: null, rationale: " Use the template's status values: ok, missing. " }),
+    "Use the template's status values: ok, missing.");
+  assert.equal(reason({ operatorAnswer: "Retry, because the test checks points.note.", rationale: "The patch is right." }),
+    "because the test checks points.note.", "a person's edit gives its own reason");
+  assert.equal(reason({ operatorAnswer: "재시도: 기준을 고쳐서 다시", rationale: null }), "기준을 고쳐서 다시");
+  assert.equal(reason({ operatorAnswer: "retry\r\nThe dependency never changed the note.", rationale: null }),
+    "The dependency never changed the note.");
+  assert.equal(reason({ operatorAnswer: "retry", rationale: "The patch is right." }), null,
+    "the person changed the proposal with the word alone, so the rationale is not theirs");
+  assert.equal(reason({ operatorAnswer: null, rationale: "  " }), null);
+  assert.equal(reason({ operatorAnswer: null, rationale: null }), null);
+});
+
+test("a settlement asks for a retry's reason; no body is copied out of the body store", () => {
+  const core = read("lib/amux/dmOwnerSettlementCore.ts");
+  assert.match(core, /question: \[\.\.\.head, \.\.\.rejected, \.\.\.siblings, REMAKE_LINE, REASON_LINE,/);
+  assert.match(core, /REASON_LINE,\s+"Should the pull request be approved,/);
+  assert.match(core, /For a retry, name in it exactly what the next run must change/);
+  const service = read("lib/amux/dmOwnerSettlementService.ts");
+  assert.match(service, /resolution: `Decision Maker settlement \(\$\{input\.source\}\): \$\{input\.decision\}`,/,
+    "the resolution names the decision only");
+  assert.doesNotMatch(service, /dm_rationale|operator_answer|Reason:/);
+  const notes = read("lib/amux/v22PriorConclusionService.ts");
+  assert.match(notes, /readDecisionMakerEarlierRequestBodies\(tx, settlements\.map/);
+  assert.match(notes, /amuxDmOwnerSettlementReasonOf\(body\)/);
 });
 
 test("the app applies the answer as the system, through the chain writer, and a person who answers first wins", () => {

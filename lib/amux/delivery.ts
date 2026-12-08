@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 
 import { takeAuditChainLock, writeSystemAuditLog } from "@/lib/adminAudit";
@@ -26,8 +26,8 @@ import { AMUX_V22_CONTEXT_DIR, AMUX_V22_CONTEXT_FILES,
   type AmuxV22ContextFile } from "@/lib/amux/v22LocalCliFlowCore";
 import { splitAmuxV22ContextFiles, type AmuxV22ContextPart } from
   "@/lib/amux/v22ContextPartsCore";
-import { AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS,
-  openAmuxV22PriorConclusions, readAmuxV22PriorConclusionRows } from
+import { AMUX_V22_OWNER_NOTES_PRISMA_CALLS, AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS,
+  openAmuxV22PriorConclusions, readAmuxV22OwnerNotes, readAmuxV22PriorConclusionRows } from
   "@/lib/amux/v22PriorConclusionService";
 import { AMUX_V22_RESUME_ROWS_PRISMA_CALLS, openAmuxV22ResumeContext,
   readAmuxV22ResumeRows } from "@/lib/amux/v22OwnerQuestionService";
@@ -56,7 +56,8 @@ import { amuxV52ReviewScopeWithDependencies, formatAmuxV52ReviewScope } from
   "@/lib/amux/v52ReviewCore";
 import { AMUX_V52_REVIEW_HISTORY_PRISMA_CALLS, openAmuxV52ReviewHistory,
   readAmuxV52ReviewHistory } from "@/lib/amux/v52ReviewFindingsStore";
-import { amuxV52VendorsToAvoid, buildAmuxV52PriorReviewFile, buildAmuxV52PriorReviewSection,
+import { amuxV52InlineReviewDigest, amuxV52PriorReviewFileDigest, amuxV52VendorsToAvoid,
+  buildAmuxV52OwnerNotesSection, buildAmuxV52PriorReviewFile, buildAmuxV52PriorReviewSection,
   formatAmuxV52ReviewEntries } from
   "@/lib/amux/v52ReviewFindingsCore";
 import { AMUX_V22_PROVIDERS, amuxV22ExecutionRole, amuxV22Provider,
@@ -329,11 +330,11 @@ export async function pullAmuxWorkDelivery(input: {
   // still match this candidate; a race refuses delivery rather than opening
   // another Task's sealed brief with stale keys.
   const conclusionMode = amuxV22ConclusionMode(process.env[AMUX_V22_CONCLUSION_ENV]);
-  const { sealedCandidate, candidateCard, resumeRows, priorRows, reviewHistory } =
+  const { sealedCandidate, candidateCard, resumeRows, priorRows, reviewHistory, ownNotes } =
     await withAmuxDbBoundary({ ...AMUX_DB_BOUNDARIES.deliveryKeyRead,
       prismaCallCeiling: AMUX_DB_BOUNDARIES.deliveryKeyRead.prismaCallCeiling +
         AMUX_V22_RESUME_ROWS_PRISMA_CALLS + AMUX_V22_PRIOR_CONCLUSION_ROWS_PRISMA_CALLS +
-        AMUX_V52_REVIEW_HISTORY_PRISMA_CALLS },
+        AMUX_V52_REVIEW_HISTORY_PRISMA_CALLS + AMUX_V22_OWNER_NOTES_PRISMA_CALLS },
     async (tx) => {
       const sealedCandidate = await tx.amuxWorkDelivery.findFirst({
         where: { worker: input.worker, prompt: AMUX_V22_SEALED_DELIVERY_MARKER,
@@ -361,7 +362,12 @@ export async function pullAmuxWorkDelivery(input: {
       // the Task's earlier runs, the way a local session reads the review.
       const reviewHistory = sealedCandidate ?
         await readAmuxV52ReviewHistory(tx, sealedCandidate.taskId) : null;
-      return { sealedCandidate, candidateCard, resumeRows, priorRows, reviewHistory };
+      // Owner decision 2026-12-08: what the owner or the Decision Maker wrote
+      // when settling this Task's earlier runs (a retry's reason) reaches the
+      // next run, which otherwise repeats what was sent back.
+      const ownNotes = sealedCandidate ? (await readAmuxV22OwnerNotes(tx,
+        [sealedCandidate.taskId])).get(sealedCandidate.taskId) ?? [] : [];
+      return { sealedCandidate, candidateCard, resumeRows, priorRows, reviewHistory, ownNotes };
     });
   const snapshot = candidateCard?.sourceSnapshot;
   const ideaId = snapshot && typeof snapshot === "object" &&
@@ -614,8 +620,16 @@ export async function pullAmuxWorkDelivery(input: {
         // The cards this Task depends on, as its worker reads them (owner
         // decision 2026-11-28): a criterion may name their output.
         if (priorRows?.taskId === delivery.taskId)
-          reviewScope = amuxV52ReviewScopeWithDependencies(reviewScope, priorEntries.map((entry) =>
-            ({ label: entry.label, text: entry.report?.trim() ? entry.report : entry.findings })));
+          reviewScope = amuxV52ReviewScopeWithDependencies(reviewScope, [
+            ...priorEntries.map((entry) =>
+              ({ label: entry.label, text: entry.report?.trim() ? entry.report : entry.findings })),
+            // What each one shipped, so the review checks this change against
+            // the real values, not the brief's (owner decision 2026-12-08).
+            // Separate entries after every report: a patch too large for the
+            // request is named with its size and never takes a report with it.
+            ...priorEntries.flatMap((entry) => entry.patch?.trim() ? [{
+              label: `${entry.label}: its shipped change${entry.pullNumber ?
+                ` (pull request #${entry.pullNumber})` : ""}`, text: entry.patch }] : [])]);
         const newest = reviewHistory?.[0];
         // The findings ride in the prompt below. When the newest rejection's own
         // findings could not be read (an older record, a purged or unopenable
@@ -665,7 +679,6 @@ export async function pullAmuxWorkDelivery(input: {
       const rejected = reviewScope ? reviewOpened.flatMap((row) =>
         row.verdict === "reject" && row.opened?.doc ?
           [{ attemptNumber: row.attemptNumber, doc: row.opened.doc }] : []) : [];
-      const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
       // The local CLI flow (v22LocalCliFlowCore.ts): a CLI run with a checkout
       // gets its brief (then its card), resume answer, previous change and prior conclusions
       // as whole files in that checkout, and a prompt that points at them. No
@@ -711,7 +724,7 @@ export async function pullAmuxWorkDelivery(input: {
           text: priorWhole.section });
         // Every rejection's findings, whole, as the review findings file; the
         // receipt audit names its digest as it named the inline section's.
-        const reviewFile = buildAmuxV52PriorReviewFile(rejected);
+        const reviewFile = buildAmuxV52PriorReviewFile(rejected, ownNotes);
         if (reviewFile) contextFiles.push({ name: AMUX_V22_CONTEXT_FILES.reviewFindings, text: reviewFile });
         if (resumeRows?.question.state === "answered") {
           const marked = await tx.amuxV22TaskQuestion.updateMany({ where: {
@@ -737,7 +750,7 @@ export async function pullAmuxWorkDelivery(input: {
             amuxV22EmbedContextFiles(embedded),
           contextParts: parts,
           priorConclusionDigest: priorWhole?.digest ?? null,
-          reviewFeedbackDigest: reviewFile ? sha256(reviewFile) : null,
+          reviewFeedbackDigest: reviewFile ? amuxV52PriorReviewFileDigest(rejected, ownNotes) : null,
           v22Execution: v22ExecutionProfile(),
           recoveryApprovalId,
         };
@@ -762,10 +775,15 @@ export async function pullAmuxWorkDelivery(input: {
             Buffer.byteLength(head + resumeSection + tail, "utf8") }) : null;
       const priorSection = prior ? `${prior.section}\n` : "";
       // A risk-accepted read-only retry or a run with no checkout: the
-      // rejections inline, newest first, in the room the 30 KiB prompt has left.
+      // rejections inline, newest first, then why the owner or the Decision
+      // Maker sent the Task back, in the room the 30 KiB prompt has left. The
+      // notes are sized first, so the findings take only what they leave.
+      const notesBudget = AMUX_V22_RESUME_PROMPT_MAX_BYTES - 2 -
+        Buffer.byteLength(head + resumeSection + priorSection + tail, "utf8");
+      const notes = buildAmuxV52OwnerNotesSection(ownNotes, notesBudget);
+      const notesSection = notes ? `${notes}\n` : "";
       const review = rejected.length > 0 ? buildAmuxV52PriorReviewSection({
-        entries: rejected, budgetBytes: AMUX_V22_RESUME_PROMPT_MAX_BYTES - 2 -
-          Buffer.byteLength(head + resumeSection + priorSection + tail, "utf8") }) : null;
+        entries: rejected, budgetBytes: notesBudget - Buffer.byteLength(notesSection, "utf8") }) : null;
       const reviewSection = review ? `${review.section}\n` : "";
       // The question this delivery resumes is marked once, by the pull that
       // first carries it; a pull of the same attempt again finds it resumed.
@@ -777,9 +795,10 @@ export async function pullAmuxWorkDelivery(input: {
         if (marked.count !== 1) throw new Error("v22 resume question changed");
       }
       return {
-        prompt: head + resumeSection + priorSection + reviewSection + tail,
+        prompt: head + resumeSection + priorSection + reviewSection + notesSection + tail,
         priorConclusionDigest: prior?.digest ?? null,
-        reviewFeedbackDigest: review ? sha256(review.section) : null,
+        reviewFeedbackDigest: review || notes ?
+          amuxV52InlineReviewDigest(reviewSection, ownNotes, notesBudget) : null,
         v22Execution: v22ExecutionProfile(),
         recoveryApprovalId,
       };
