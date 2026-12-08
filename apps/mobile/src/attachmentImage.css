@@ -1,0 +1,59 @@
+.attachment-image-thumbnail {
+  width: min(144px, 100%);
+  aspect-ratio: 4 / 3;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--mobile-border);
+  border-radius: 12px;
+  background: var(--mobile-soft);
+  color: var(--mobile-muted);
+}
+.attachment-image-thumbnail img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.attachment-image-thumbnail.is-compact { width: 72px; height: 60px; border-radius: 9px; }
+.attachments .image-attachment { position: relative; flex-shrink: 0; padding: 0 21px 0 0; border: 0; background: transparent; }
+.image-attachment .remove-image-attachment {
+  position: absolute;
+  inset: 0 0 auto auto;
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--mobile-ink);
+  background: var(--mobile-paper);
+  border: 1px solid var(--mobile-border);
+}
+.message-attachments { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin-top: 8px; }
+.message-attachments .saved-attachment { margin-top: 0; max-width: 100%; overflow-wrap: anywhere; }
+.attachment-image-dialog {
+  width: min(580px, calc(100% - 24px));
+  max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px);
+  margin: auto;
+  padding: 12px 14px 14px;
+  border: 1px solid var(--mobile-border);
+  border-radius: 16px;
+  overflow: auto;
+  color: var(--mobile-ink);
+  background: var(--mobile-paper);
+}
+.attachment-image-dialog::backdrop { background: rgb(8 14 26 / .7); }
+.attachment-image-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.attachment-image-dialog h2 { margin: 0; font-size: 1rem; }
+.attachment-image-dialog header button { display: grid; place-items: center; flex: 0 0 44px; height: 44px; padding: 0; }
+.attachment-image-full { display: block; width: 100%; max-height: min(62dvh, 620px); object-fit: contain; border-radius: 9px; background: var(--mobile-background); }
+.attachment-image-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.attachment-image-actions button {
+  flex: 1 0 auto;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 8px 12px;
+  background: var(--mobile-soft);
+  border-radius: 10px;
+}
+.attachment-image-dialog p { margin: 8px 0 0; font-size: .875rem; }

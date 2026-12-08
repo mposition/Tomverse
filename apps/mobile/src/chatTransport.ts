@@ -16,7 +16,7 @@ export type ChatMessage = {
     citations: Array<{ url: string; title?: string }>;
     research?: import("../../../lib/researchPreviewMetadata").ResearchPreviewMetadata;
   } | null;
-  attachments?: import("../../../components/chat/types").ChatAttachment[];
+  attachments?: MobileMessageAttachment[];
   imageTurn?: { groupId: string; modelIds: string[] };
 };
 /** The imported original above a continuation's own turns. Read-only. */
@@ -100,7 +100,8 @@ export interface HistoryTransport {
   unlock(id: string, password: string): Promise<void>;
   unlocked(id: string): boolean;
 }
-export type MobileAttachment = { uploadId: string; name: string; mediaType: string; size: number };
+export type MobileAttachment = { uploadId: string; name: string; mediaType: string; size: number; previewBlob?: Blob };
+export type MobileMessageAttachment = import("../../../components/chat/types").ChatAttachment & { previewBlob?: Blob };
 export type ContinuationTurnContext = {
   /** Project locations the user picked for this question; the server re-reads them. */
   projectReferences?: readonly string[];
@@ -184,5 +185,6 @@ export interface ChatTransport {
   send(conversation: Conversation, text: string, files: MobileAttachment[], signal: AbortSignal,
     progress: (text: string) => void, continuation?: ContinuationTurnContext): Promise<void>;
   upload(file: File): Promise<MobileAttachment>;
+  attachmentImage?(attachmentId: string, signal: AbortSignal): Promise<Blob>;
   transcribe(clip: Blob, signal?: AbortSignal): Promise<string>;
 }
