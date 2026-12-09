@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Language } from "@/lib/language";
 import { LOCALIZED_SEO_PATHS, localizedPath } from "@/lib/seo";
+import { MotionToggleIcon } from "../MotionToggleIcon";
 import type { PolicyDocument, PolicyPageCopy } from "./policyPageContent";
 
 // Pieces the four V2 policy pages share: the document tabs, the motion switch and
@@ -43,7 +44,7 @@ export function usePolicyMotion() {
 export function MotionToggle({ motion, copy }: { motion: ReturnType<typeof usePolicyMotion>; copy: PolicyPageCopy }) {
   if (motion.prefersReduced) return null;
   return <button type="button" className="policy-motion" data-testid="policy-motion-toggle" aria-pressed={motion.paused} onClick={motion.togglePaused}>
-    <span className="icon" aria-hidden="true">{motion.paused ? "▶" : "❚❚"}</span>{motion.paused ? copy.motionOn : copy.motionOff}
+    <MotionToggleIcon paused={motion.paused} />{motion.paused ? copy.motionOn : copy.motionOff}
   </button>;
 }
 

@@ -8,6 +8,7 @@ import { localizedPath } from "@/lib/seo";
 import { marketingDestinationsCopy } from "@/locales/marketingDestinations";
 import { MarketingFooter, MarketingHeader } from "../../MarketingChrome";
 import { useMarketingChatEntry } from "../../MarketingChatAvailability";
+import { MotionToggleIcon } from "../MotionToggleIcon";
 import { chatPageContent, type ChatPageCopy } from "./chatPageContent";
 import "../v2-pages.css";
 import "./chat-page.css";
@@ -187,7 +188,7 @@ export function ChatProductPage() {
           {!isAuthenticated && guestTrialAvailable && <p className="hero-note" data-testid="chat-product-guest-note">{copy.hero.note}</p>}
           {!prefersReducedMotion && <button type="button" className="chat-motion-toggle" data-testid="launch-motion-toggle" aria-pressed={motionPaused}
             onClick={() => setMotionPaused((paused) => !paused)}>
-            <span className="icon" aria-hidden="true">{motionPaused ? "▶" : "❚❚"}</span>{motionPaused ? copy.hero.motionOn : copy.hero.motionOff}
+            <MotionToggleIcon paused={motionPaused} />{motionPaused ? copy.hero.motionOn : copy.hero.motionOff}
           </button>}
         </div>
       </section>
