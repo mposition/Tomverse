@@ -14,7 +14,7 @@ test("an unverified Cohere profile keeps all existing provider disclosures and n
   assert.equal((html.match(/scope="row"/g) ?? []).length, PROVIDER_DATA_DESTINATIONS.length);
   assert.match(html, /OpenAI OpCo/);
   assert.match(html, /Cohere Inc\./);
-  assert.match(html, /https:\/\/cohere\.com\/privacy/);
+  assert.match(html, /https:\/\/cohere\.com\/dpa/);
   assert.match(html, /have not verified the account-specific/);
 });
 

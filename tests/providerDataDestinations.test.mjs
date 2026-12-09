@@ -572,6 +572,7 @@ test("minimax is ready: the privacy-policy sentence is the training no and the s
 
 test("every enrolled provider is ready", () => {
     const ready = [
+        "cohere",
         "openai",
         "anthropic",
         "google",

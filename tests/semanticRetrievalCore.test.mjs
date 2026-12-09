@@ -1005,17 +1005,22 @@ test("a rerank answer reports both billed units it carries", () => {
 test("no semantic call is allowed before the privacy notice is published", async () => {
     const { SEMANTIC_RETRIEVAL_PRIVACY_NOTICE_PUBLISHED, semanticRetrievalNoticePublished } =
         await import("../lib/semanticRetrievalCore.ts");
-    // The shipped value: the notice is not on the page yet.
-    assert.equal(SEMANTIC_RETRIEVAL_PRIVACY_NOTICE_PUBLISHED, false);
-    assert.equal(semanticRetrievalNoticePublished({}), false);
+    // The shipped value: the owner confirmed the notice on 2026-12-09.
+    assert.equal(SEMANTIC_RETRIEVAL_PRIVACY_NOTICE_PUBLISHED, true);
+    assert.equal(semanticRetrievalNoticePublished({}), true);
+    // Unpublished, nothing may run.
+    assert.equal(semanticRetrievalNoticePublished({}, false), false);
     assert.equal(semanticRetrievalNoticePublished({}, true), true);
     // The test stand-in works only in a test process.
     const standIn = { SEMANTIC_RETRIEVAL_TEST_NOTICE: "published" };
-    assert.equal(semanticRetrievalNoticePublished({ ...standIn, NODE_ENV: "test" }), true);
-    assert.equal(semanticRetrievalNoticePublished({ ...standIn, NODE_ENV: "production" }), false);
-    assert.equal(semanticRetrievalNoticePublished({ ...standIn, NODE_ENV: "development" }), false);
-    assert.equal(semanticRetrievalNoticePublished(standIn), false);
-    assert.equal(semanticRetrievalNoticePublished({ NODE_ENV: "test", SEMANTIC_RETRIEVAL_TEST_NOTICE: "yes" }), false);
+    assert.equal(semanticRetrievalNoticePublished({ ...standIn, NODE_ENV: "test" }, false), true);
+    assert.equal(semanticRetrievalNoticePublished({ ...standIn, NODE_ENV: "production" }, false), false);
+    assert.equal(semanticRetrievalNoticePublished({ ...standIn, NODE_ENV: "development" }, false), false);
+    assert.equal(semanticRetrievalNoticePublished(standIn, false), false);
+    assert.equal(
+        semanticRetrievalNoticePublished({ NODE_ENV: "test", SEMANTIC_RETRIEVAL_TEST_NOTICE: "yes" }, false),
+        false
+    );
 });
 
 test("the notice flag is the one the /privacy page renders, inside the digest", async () => {
