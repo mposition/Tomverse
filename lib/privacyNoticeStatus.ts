@@ -25,15 +25,21 @@ export const COMMENTS_PRIVACY_NOTICE_CONFIRMED = true as boolean;
  * whether the semantic calls to Cohere may run
  * (docs/policy/external-conversation-import-and-memory.md sections 9a and 16).
  *
- * The section carries three operator-confirmation placeholders for facts the
+ * The section carried three operator-confirmation placeholders for facts the
  * code cannot know: the country where Cohere processes the requests, that
  * Tomverse has opted out of training on them, and how long Cohere keeps them.
- * Until the operator confirms them and writes the facts into every locale this
- * stays false, the page does not render the section, and no semantic call is
- * made (`lib/semanticRetrievalCore.ts` reads this same value). A public notice
- * must not show an unfinished sentence, so
+ * While it is false the page does not render the section and no semantic call
+ * is made (`lib/semanticRetrievalCore.ts` reads this same value). A public
+ * notice must not show an unfinished sentence, so
  * `tests/semanticSearchPrivacyNotice.test.mjs` requires the placeholders to be
  * present while this is false and absent once it is true.
+ *
+ * Confirmed by the owner on 2026-12-09, who signed Cohere's data processing
+ * addendum and accepted its sensitive-data clause (9.2) as an operator risk:
+ * the requests are processed on Google Cloud in the United States (Cohere
+ * Trust Center), the account is opted out of training (dashboard Data
+ * Controls), and logged requests are deleted after 30 days (Cohere Enterprise
+ * Data Commitments).
  *
  * This file is part of the /privacy page digest
  * (tests/support/amendedDocumentVerifiers.mjs), so setting this to true is the
@@ -41,4 +47,4 @@ export const COMMENTS_PRIVACY_NOTICE_CONFIRMED = true as boolean;
  * change. Display and permission are one value on purpose: the page can never
  * say less than what is sent.
  */
-export const SEMANTIC_SEARCH_PRIVACY_NOTICE_CONFIRMED = false as boolean;
+export const SEMANTIC_SEARCH_PRIVACY_NOTICE_CONFIRMED = true as boolean;

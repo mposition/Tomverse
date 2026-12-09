@@ -96,6 +96,13 @@ async function loadRoute(): Promise<Route> {
           permission === "ops:write" && world.opsWrite,
       },
     });
+    // The shipped notice is published (2026-12-09). This file keeps testing
+    // the unpublished state, which the route must still refuse, by pinning the
+    // flag false; the test-only stand-in publishes it per test.
+    const realNoticeStatus = require(resolve(ROOT, "lib/privacyNoticeStatus.ts"));
+    mock.module(mod("lib/privacyNoticeStatus.ts"), {
+      namedExports: { ...realNoticeStatus, SEMANTIC_SEARCH_PRIVACY_NOTICE_CONFIRMED: false },
+    });
     const realApiSecurity = require(resolve(ROOT, "lib/apiSecurity.ts"));
     mock.module(mod("lib/apiSecurity.ts"), {
       namedExports: { ...realApiSecurity, consumeApiRateLimit: async () => {} },

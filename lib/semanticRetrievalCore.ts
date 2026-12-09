@@ -52,13 +52,18 @@ export const SEMANTIC_RETRIEVAL_PRIVACY_NOTICE_PUBLISHED: boolean =
 /**
  * The notice flag as the runtime reads it. A test process (NODE_ENV "test")
  * may stand in a published notice so the database suites can exercise the
- * calls; nothing else can, and a production process never runs as "test".
+ * calls, or withdraw it ("unpublished") to exercise the refusal now that the
+ * shipped notice is published; nothing else can, and a production process
+ * never runs as "test".
  */
 export const semanticRetrievalNoticePublished = (
     env: Record<string, string | undefined> = process.env,
     published: boolean = SEMANTIC_RETRIEVAL_PRIVACY_NOTICE_PUBLISHED
-): boolean =>
-    published || (env.NODE_ENV === "test" && env.SEMANTIC_RETRIEVAL_TEST_NOTICE === "published");
+): boolean => {
+    if (env.NODE_ENV !== "test") return published;
+    if (env.SEMANTIC_RETRIEVAL_TEST_NOTICE === "unpublished") return false;
+    return published || env.SEMANTIC_RETRIEVAL_TEST_NOTICE === "published";
+};
 
 /** The switches an operator can turn on. All are off without a stored "on". */
 export const SEMANTIC_RETRIEVAL_FEATURES = [
