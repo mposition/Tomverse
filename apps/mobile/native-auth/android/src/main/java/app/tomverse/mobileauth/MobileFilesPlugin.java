@@ -1,14 +1,21 @@
 package app.tomverse.mobileauth;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
+import android.graphics.BitmapFactory;
+import android.os.PersistableBundle;
 import android.util.Base64;
 import androidx.activity.result.ActivityResult;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.net.HttpURLConnection;
 import java.net.URI;
@@ -19,6 +26,51 @@ import org.json.JSONObject;
 @CapacitorPlugin(name = "MobileFiles")
 public class MobileFilesPlugin extends Plugin {
     private final AtomicBoolean saving = new AtomicBoolean(false);
+
+    @PluginMethod public void copyImage(PluginCall call) {
+        bridge.execute(() -> {
+            File copied = null;
+            try {
+                String mediaType = call.getString("mediaType", "");
+                String extension = switch (mediaType) {
+                    case "image/png" -> ".png";
+                    case "image/jpeg" -> ".jpg";
+                    case "image/webp" -> ".webp";
+                    case "image/gif" -> ".gif";
+                    default -> throw new IllegalArgumentException("Unsupported image type");
+                };
+                String data = call.getString("data", "");
+                if (data.length() > 70_000_000) throw new IllegalArgumentException("Image is too large");
+                byte[] bytes = Base64.decode(data, Base64.NO_WRAP);
+                if (bytes.length > 50 * 1024 * 1024) throw new IllegalArgumentException("Image is too large");
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                if (!mediaType.equals(bounds.outMimeType) || bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    throw new IllegalArgumentException("Invalid image");
+                }
+                File directory = new File(getContext().getCacheDir(), "clipboard-images");
+                if (!directory.isDirectory() && !directory.mkdirs()) throw new IllegalStateException("Clipboard cache unavailable");
+                copied = File.createTempFile("image-", extension, directory);
+                try (var output = new FileOutputStream(copied)) { output.write(bytes); }
+                var uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", copied);
+                String label = call.getString("label", "Image");
+                ClipData clip = ClipData.newUri(getContext().getContentResolver(), label.substring(0, Math.min(label.length(), 80)), uri);
+                PersistableBundle metadata = new PersistableBundle();
+                metadata.putBoolean("android.content.extra.IS_SENSITIVE", true);
+                clip.getDescription().setExtras(metadata);
+                ClipboardManager clipboard = getContext().getSystemService(ClipboardManager.class);
+                if (clipboard == null) throw new IllegalStateException("Clipboard unavailable");
+                clipboard.setPrimaryClip(clip);
+                File[] previous = directory.listFiles((parent, name) -> name.startsWith("image-"));
+                if (previous != null) for (File entry : previous) if (!entry.equals(copied)) entry.delete();
+                call.resolve();
+            } catch (Exception error) {
+                if (copied != null) copied.delete();
+                call.reject("Could not copy image", "IMAGE_COPY_FAILED");
+            }
+        });
+    }
     @PluginMethod public void uploadFile(PluginCall call) {
         bridge.execute(() -> {
             HttpURLConnection connection = null;

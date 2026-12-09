@@ -1,7 +1,7 @@
 import { Capacitor } from "@capacitor/core";
 
 import { CHAT_MAX_ATTACHMENT_BYTES } from "../../../lib/chatAttachmentLimits";
-import { NativeFiles } from "./fileSave";
+import { NativeFiles, fileToBase64 } from "./fileSave";
 
 /** Signed R2 uploads carry file bytes only, never a Tomverse credential. */
 export function validateMobileUpload(url: string, headers: Record<string, string>) {
@@ -11,25 +11,6 @@ export function validateMobileUpload(url: string, headers: Record<string, string
       !target.searchParams.has("X-Amz-Signature")) throw Error("UNSAFE_UPLOAD_URL");
   if (Object.keys(headers).length > 12 || Object.entries(headers).some(([key, value]) =>
     !/^(content-type|x-amz-[a-z0-9-]+)$/i.test(key) || value.length > 2048 || /[\r\n]/.test(value))) throw Error("UNSAFE_UPLOAD_HEADERS");
-}
-
-/**
- * The file as base64, encoded by the WebView itself in one pass. Building a
- * byte array and a binary string first held the file in memory three times
- * over, which a 50 MB attachment cannot afford (review r-20261118-081025-978715).
- */
-export function fileToBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(Error("UPLOAD_FAILED"));
-    reader.onload = () => {
-      const url = typeof reader.result === "string" ? reader.result : "";
-      const comma = url.indexOf(",");
-      if (comma < 0) reject(Error("UPLOAD_FAILED"));
-      else resolve(url.slice(comma + 1));
-    };
-    reader.readAsDataURL(file);
-  });
 }
 
 export async function uploadMobileFile(url: string, headers: Record<string, string>, file: File) {

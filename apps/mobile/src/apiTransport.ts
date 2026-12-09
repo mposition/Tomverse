@@ -23,6 +23,7 @@ import { readChatImageTurnRequest, readChatImageTurnRef, type ChatImageTurnReque
 import { askChatImageIntent } from "../../../lib/chatImageIntentClient";
 import { IMAGE_EDIT_SOURCE_MEDIA_TYPES } from "../../../lib/imageGenerationPricing";
 import { uploadMobileFile } from "./nativeUpload";
+import { isPreviewableAttachmentMediaType, MAX_PREVIEW_ATTACHMENT_BYTES, messageAttachmentPreviewUrl } from "../../../lib/messageAttachmentPreview";
 import type { ChatTransport, Conversation, ImportedTranscript, MobileAttachment, MobileCapabilities, ContinuationTurnContext, PreparedArtifactRevision } from "./chatTransport";
 
 import { nativeChatLocation } from "./chatLocation";
@@ -47,7 +48,7 @@ export function createApiTransport(source: ApiFetch = mobileApiFetch, bridge = M
   const run = async (path: string, init?: MobileRequestInit, softAuth = false): Promise<Response> => {
     try {
       for (const [id, token] of unlockGrants) if (Number(token.split(".")[0]) <= Date.now() / 1000) unlockGrants.delete(id);
-      if (unlockGrants.size && (/^\/api\/(?:conversations|artifacts)(?:\/|\?)/.test(path) || path.startsWith("/api/chat/research-preview/") || path.startsWith("/api/chat/research/") || path === "/api/chat" || path === "/api/chat/preflight" || path === "/api/chat/context")) {
+      if (unlockGrants.size && (/^\/api\/(?:conversations|artifacts|attachments)(?:\/|\?)/.test(path) || path.startsWith("/api/chat/research-preview/") || path.startsWith("/api/chat/research/") || path === "/api/chat" || path === "/api/chat/preflight" || path === "/api/chat/context")) {
         const grantHeaders = (value?: RequestInit) => {
           const headers = new Headers(value?.headers);
           headers.set("X-Tomverse-Conversation-Unlocks", [...unlockGrants].map(([id, token]) => `${id}=${token}`).join("; "));
@@ -680,6 +681,15 @@ export function createApiTransport(source: ApiFetch = mobileApiFetch, bridge = M
       const outcomes = await Promise.allSettled(persisted.selectedModels.map(modelId =>
         streamModel(persisted, sourceId, modelId, signal, value => progress(modelId, value), true, admission)));
       return { failedModelIds: persisted.selectedModels.filter((_, index) => outcomes[index].status === "rejected") };
+    },
+    attachmentImage: async (attachmentId, signal) => {
+      const revision = sessionRevision;
+      const response = await run(messageAttachmentPreviewUrl(attachmentId), { signal, cache: "no-store" }, true);
+      if (!response.ok || !isPreviewableAttachmentMediaType(response.headers.get("content-type"))) throw Error("ATTACHMENT_IMAGE_UNAVAILABLE");
+      const image = await response.blob();
+      if (revision !== sessionRevision || signal.aborted) throw new DOMException("Session changed", "AbortError");
+      if (!image.size || image.size > MAX_PREVIEW_ATTACHMENT_BYTES) throw Error("ATTACHMENT_IMAGE_UNAVAILABLE");
+      return image;
     },
     upload: async (file) => {
       const format = resolveChatAttachmentFormat({ filename: file.name, declaredMediaType: file.type });

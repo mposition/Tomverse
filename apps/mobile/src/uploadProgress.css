@@ -15,6 +15,7 @@
 .upload-progress-dialog h2 { margin: 0 0 20px; font-size: 1.25rem; line-height: 1.4; font-weight: 700; overflow-wrap: anywhere; outline: none; }
 .upload-progress-file { display: flex; align-items: center; gap: 14px; padding: 8px 14px; border-radius: 8px; background: var(--mobile-soft); text-align: left; }
 .upload-progress-file > svg { flex-shrink: 0; color: var(--mobile-muted); }
+.upload-progress-thumbnail { width: 48px; height: 48px; flex-shrink: 0; object-fit: cover; border-radius: 6px; }
 .upload-progress-file > div { min-width: 0; }
 .upload-progress-name { margin: 0; color: var(--mobile-ink); font-size: 1rem; line-height: 1.5; overflow-wrap: anywhere; }
 .upload-progress-size { margin: 2px 0 0; color: var(--mobile-muted); font-size: .875rem; line-height: 1.4; }
