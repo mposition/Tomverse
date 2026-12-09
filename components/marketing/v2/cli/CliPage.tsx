@@ -6,6 +6,7 @@ import { useLanguage } from "@/components/LanguageProvider";
 import { MarketingFooter, MarketingHeader } from "@/components/marketing/MarketingChrome";
 import type { Language } from "@/lib/language";
 import { localizedPath } from "@/lib/seo";
+import { MotionToggleIcon } from "../MotionToggleIcon";
 import { cliPageContent, type CliPageCopy } from "./cliPageContent";
 import {
   CLI_FILES,
@@ -397,7 +398,7 @@ export function CliPage() {
             </p>
             {!prefersReducedMotion && <button type="button" className="motion-toggle" data-testid="launch-motion-toggle" aria-pressed={motionPaused}
               onClick={() => setMotionPaused((paused) => !paused)}>
-              <span className="icon" aria-hidden="true">{motionPaused ? "▶" : "❚❚"}</span>{motionPaused ? c.hero.motionOn : c.hero.motionOff}
+              <MotionToggleIcon paused={motionPaused} />{motionPaused ? c.hero.motionOn : c.hero.motionOff}
             </button>}
           </div>
           <HeroTerminal c={c.hero} />

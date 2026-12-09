@@ -8,6 +8,7 @@ import { MarketingFooter, MarketingHeader } from "@/components/marketing/Marketi
 import { homeV2Content, type HomeV2Copy } from "@/components/marketing/home/homeV2Content";
 import { CURSOR_GUIDE_PATH } from "@/lib/marketingRoutes";
 import { localizedPath } from "@/lib/seo";
+import { MotionToggleIcon } from "../MotionToggleIcon";
 import { developersPageContent, type DevelopersPageCopy } from "./developersPageContent";
 import { TomverseVscodeGuide } from "./TomverseVscodeGuide";
 import "../v2-pages.css";
@@ -330,7 +331,7 @@ export function DevelopersPage() {
           <p className="hero-note">{copy.hero.note}</p>
           {!prefersReducedMotion && <button type="button" className="motion-toggle" data-testid="developers-motion-toggle" aria-pressed={motionPaused}
             onClick={() => setMotionPaused((paused) => !paused)}>
-            <span className="icon" aria-hidden="true">{motionPaused ? "▶" : "❚❚"}</span>{motionPaused ? copy.hero.motionOn : copy.hero.motionOff}
+            <MotionToggleIcon paused={motionPaused} />{motionPaused ? copy.hero.motionOn : copy.hero.motionOff}
           </button>}
         </div>
       </section>

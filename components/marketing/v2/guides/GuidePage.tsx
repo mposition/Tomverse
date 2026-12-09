@@ -18,6 +18,7 @@ import { trackProductEvent } from "@/lib/productAnalyticsClient";
 import { REVIEW_WORKSPACE_PATH } from "@/lib/productSurfaceRoutes";
 import { localizedPath } from "@/lib/seo";
 import { chatPageContent } from "../chat/chatPageContent";
+import { MotionToggleIcon } from "../MotionToggleIcon";
 import { guideHref } from "./guideHref";
 import { BeforeAfter, FactPair, FileExtraction, GuideVideo, usePrefersReducedMotion, type ComparedModel } from "./GuideVisuals";
 import { guidesUiCopy } from "./guidesUiCopy";
@@ -316,7 +317,7 @@ export function GuidePage({ slug }: { slug: SearchIntentSlug }) {
               </div>
               {!prefersReducedMotion && <button type="button" className="gd-motion-toggle" data-testid="guide-motion-toggle" aria-pressed={motionPaused}
                 onClick={() => setMotionPaused((paused) => !paused)}>
-                <span className="icon" aria-hidden="true">{motionPaused ? "▶" : "❚❚"}</span>{motionPaused ? motionCopy.motionOn : motionCopy.motionOff}
+                <MotionToggleIcon paused={motionPaused} />{motionPaused ? motionCopy.motionOn : motionCopy.motionOff}
               </button>}
             </div>
             {visual ? <div className="gd-vis">{visual}</div> : null}

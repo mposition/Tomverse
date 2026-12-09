@@ -34,6 +34,7 @@ import {
 import { localizedPath } from "@/lib/seo";
 import { MarketingFooter, MarketingHeader } from "../../MarketingChrome";
 import { useMarketingChatEntry } from "../../MarketingChatAvailability";
+import { MotionToggleIcon } from "../MotionToggleIcon";
 import { CreditCalculator } from "./CreditCalculator";
 import { PlanModelsDialog } from "./PlanModelsDialog";
 import { pricingPageContent } from "./pricingPageContent";
@@ -446,7 +447,7 @@ export function PricingPage() {
           </div>
           {!prefersReducedMotion && <button type="button" className="motion-toggle" data-testid="pricing-motion-toggle" aria-pressed={motionPaused}
             onClick={() => setMotionPaused((paused) => !paused)}>
-            <span className="icon" aria-hidden="true">{motionPaused ? "▶" : "❚❚"}</span>{motionPaused ? copy.hero.motionOn : copy.hero.motionOff}
+            <MotionToggleIcon paused={motionPaused} />{motionPaused ? copy.hero.motionOn : copy.hero.motionOff}
           </button>}
         </div>
       </section>
