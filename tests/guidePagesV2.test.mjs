@@ -234,6 +234,11 @@ test("English file demo reports the venue as not yet announced, as the notice sa
   assert.ok(!JSON.stringify(guidesUiCopy.en).includes("ndecided"));
 });
 
+test("English file demo keeps the notice's condition that the book is one you have read", () => {
+  assert.deepEqual(guidesUiCopy.en.fileDemo.items[1], ["What to bring", "One book you have read and notes"]);
+  assert.equal(guidesUiCopy.en.facts.legend[1], "One book you have read and notes");
+});
+
 test("English guide checklist says the venue will be announced later, as the notice says", () => {
   const { guide } = loadExampleCopy();
   assert.match(guide.en.resultTakeaway, /venue will be announced later/);
