@@ -213,6 +213,8 @@ test("phone point titles are set as readable sentences, not as small uppercase t
 test("the English security card splits providers, lock and share links into labelled topics", () => {
   const section = infoPages.safety.en.sections.find((item) => item.title === "Security and data handling");
   assert.deepEqual(section.bullets.map((bullet) => bullet.split(": ")[0]), ["AI providers", "Conversation lock", "Share links"]);
+  // Each detail renders after its bold topic as its own sentence, so it starts with a capital.
+  for (const bullet of section.bullets) assert.match(bullet.split(": ")[1], /^[A-Z]/, bullet.split(": ")[0]);
   assert.match(section.body, /privacy policy/);
   assert.match(source("components/marketing/v2/policy/SafetyPage.tsx"), /section\.bullets \? <ul className="sf-topics">/);
   assert.match(source("components/marketing/v2/policy/policy-page.css"), /\.sf-topics \{/);
