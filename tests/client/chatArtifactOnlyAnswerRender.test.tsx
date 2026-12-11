@@ -4,6 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { SessionProvider } from "next-auth/react";
 import { LanguageProvider } from "@/components/LanguageProvider";
 import { ChatMessageList } from "@/components/chat/ChatMessageList";
+import { GeneratedArtifactCard } from "@/components/chat/GeneratedArtifactCard";
+import { GeneratedArtifactRevisionContext } from "@/components/chat/GeneratedArtifactRevisionContext";
 import type { Message } from "@/components/chat/types";
 
 /*
@@ -78,4 +80,22 @@ test("the section label and the file's type and size are readable, not faint 11p
   assert.match(meta, /text-\[13px\]/);
   assert.match(meta, /\btext-zinc-600\b/);
   assert.doesNotMatch(meta, /text-zinc-500/);
+});
+
+test("the Office revision notice is readable, not faint small grey on the green card", () => {
+  const html = renderToStaticMarkup(
+    <SessionProvider session={null}>
+      <LanguageProvider initialLang="en">
+        <GeneratedArtifactRevisionContext.Provider value={async () => null}>
+          <GeneratedArtifactCard currentProduct="chat" artifact={{ ...readyFile, format: "pptx" as const,
+            filename: "deck.pptx",
+            mediaType: "application/vnd.openxmlformats-officedocument.presentationml.presentation" }} />
+        </GeneratedArtifactRevisionContext.Provider>
+      </LanguageProvider>
+    </SessionProvider>
+  );
+  const notice = html.match(/data-testid="generated-artifact-revision-office-notice" class="([^"]*)"/)?.[1] ?? "";
+  assert.match(notice, /text-\[13px\]/);
+  assert.match(notice, /\btext-zinc-700\b/);
+  assert.doesNotMatch(notice, /\btext-xs\b|text-zinc-500|text-zinc-400/);
 });
