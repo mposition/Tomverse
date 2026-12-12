@@ -856,7 +856,7 @@
 .tv-page .fx.lit .fx-item:nth-child(2) { transition-delay: .35s; } .tv-page .fx.lit .fx-item:nth-child(3) { transition-delay: .7s; } .tv-page .fx.lit .fx-item:nth-child(4) { transition-delay: 1.05s; }
 .tv-page .fx-item dt { color: var(--ink-3); font-weight: 700; }
 .tv-page .fx-item dd { margin: 0; color: var(--ink); font-weight: 700; }
-.tv-page .fx-item dd small { display: block; color: var(--ink-3); font-weight: 500; margin-top: 3px; }
+.tv-page .fx-item dd small { display: block; font-size: inherit; color: var(--ink-2); font-weight: 500; margin-top: 3px; }
 .tv-page .fx-item.tbd dd { color: #fcd34d; }
 /* related guides */
 .tv-page .gd-related { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 22px; }
