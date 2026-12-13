@@ -4,7 +4,7 @@ test("file analysis separates comparable upload limits from security guidance", 
   await page.goto("/ai-for-file-analysis?lang=en");
   const limits = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Upload limits", exact: true }) });
   await expect(limits.getByRole("listitem")).toHaveText([
-    "Guest: 1 supported file per message, up to 5 MiB per file and 5 MiB total.",
+    "Guest: 1 file per message (any format listed above except .pages and .numbers), up to 5 MiB per file and 5 MiB total.",
     "Signed-in account with attachment access: up to 10 files per message, 50 MiB per file and 100 MiB total.",
   ]);
   const security = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Security, retention and provider processing", exact: true }) });
