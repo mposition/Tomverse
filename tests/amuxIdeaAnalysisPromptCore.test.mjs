@@ -92,6 +92,17 @@ test("an investigate Task is proposed only for a plan-changing result that a lat
   assert.equal(prompt.includes("such as lib/amux/example.ts: 1 to"), false);
 });
 
+test("a Task that consumes another Task's output carries the exact interface contract", () => {
+  // Owner decision 2026-12-08: AEOBASE-006 matched its prerequisite's headers
+  // but not its allowed values, so a plan states the whole contract in both
+  // briefs and the shipped prerequisite wins over a stale brief.
+  const { prompt } = buildAmuxIdeaAnalysisPrompt(valid());
+  assert.ok(prompt.includes("both executionBriefs state the same interface contract word for word"));
+  assert.ok(prompt.includes("every allowed value spelled out exactly, not only the headers or field names"));
+  assert.ok(prompt.includes("shipped result is the source of truth for that contract"));
+  assert.ok(prompt.includes("states the same exact interface contract, allowed values included"));
+});
+
 test("prompt v7 keeps the admitted schemas for stored v6 and v5 analyses", () => {
   assert.equal(AMUX_V4_ANALYSIS_PROMPT_VERSION, "amux-v4-analysis-prompt-v7");
   assert.equal(amuxAnalysisSchemaForTemplate(AMUX_V4_ANALYSIS_PROMPT_VERSION), 5);
