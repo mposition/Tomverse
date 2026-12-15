@@ -186,6 +186,8 @@ export type OptimizerVerdict =
     | "unchanged"
     | "unrouted";
 
+export type ReplayedRouting = { reason: string | null; topic: string | null };
+
 export type OptimizerCase = {
     /** An AutoRouterDecision id, or `synthetic-<n>`, which names no row. */
     decisionId: string;
@@ -199,6 +201,11 @@ export type OptimizerCase = {
     source?: "synthetic";
     message?: string;
     kind?: SyntheticMessageKind;
+    /**
+     * Synthetic cases only: the router's reason and topic for each arm's pick,
+     * so a misrouted case can be traced to how the router read the message.
+     */
+    routing?: { incumbent: ReplayedRouting; candidate: ReplayedRouting };
     /**
      * Each order's verdict on a judged case -- A is the current pick first,
      * then the proposal's -- so an unanswered judge (null) is not read as equal.
@@ -1618,7 +1625,7 @@ export type OptimizerCycleDeps = {
     /** The report and the proposal, as the generator's raw structured output. */
     generate: (message: string) => Promise<OptimizerCallResult<unknown>>;
     /** The replayed pick; `reason` is the router's own sentence for it, kept for the generator. */
-    route: (guidance: string, decision: OptimizerDecision) => Promise<OptimizerCallResult<string> & { reason?: string | null }>;
+    route: (guidance: string, decision: OptimizerDecision) => Promise<OptimizerCallResult<string> & { reason?: string | null; topic?: string | null }>;
     /** The picked model answers the message itself, with the same context as the router. */
     answer: (modelId: string, turn: OptimizerAnswerTurn) => Promise<OptimizerCallResult<string>>;
     judge: (message: string) => Promise<OptimizerCallResult<JudgeWinner>>;
@@ -1978,8 +1985,16 @@ export async function runOptimizerCycle(
 
     guidanceFrozen = true;
 
+    // A synthetic case keeps each arm's reason and topic with its pick; a real
+    // decision's case keeps no router text, which may restate the message.
+    const routings = { incumbent: new Map<string, ReplayedRouting>(), candidate: new Map<string, ReplayedRouting>() };
+    const routeArm = (arm: keyof typeof routings, guidance: string, decision: OptimizerDecision) => async () => {
+        const routed = await deps.route(guidance, decision);
+        if (decision.synthetic) routings[arm].set(decision.id, { reason: routed.reason ?? null, topic: routed.topic ?? null });
+        return routed;
+    };
     const incumbentPicks = await pool(
-        evaluate.map(decision => () => call("route", () => deps.route(input.incumbentGuidance, decision), identity({ caseId: decision.id, arm: "baseline_guidance" }))),
+        evaluate.map(decision => () => call("route", routeArm("incumbent", input.incumbentGuidance, decision), identity({ caseId: decision.id, arm: "baseline_guidance" }))),
         AUTO_ROUTER_OPTIMIZER_CONCURRENCY
     );
     if (spend.exhausted()) return finish(spend.closedReason(), candidateGuidance, []);
@@ -2040,7 +2055,7 @@ export async function runOptimizerCycle(
     if (spend.exhausted()) return finish(spend.closedReason(), candidateGuidance, []);
 
     const candidatePicks = await pool(
-        evaluate.map((decision) => () => call("route", () => deps.route(candidateGuidance, decision), identity({ caseId: decision.id, arm: "candidate_guidance" }))),
+        evaluate.map((decision) => () => call("route", routeArm("candidate", candidateGuidance, decision), identity({ caseId: decision.id, arm: "candidate_guidance" }))),
         AUTO_ROUTER_OPTIMIZER_CONCURRENCY
     );
 
@@ -2053,7 +2068,15 @@ export async function runOptimizerCycle(
                 incumbentPick,
                 candidatePick,
                 ...(decision.synthetic
-                    ? { source: "synthetic" as const, message: decision.routerInput, kind: decision.synthetic.kind }
+                    ? {
+                          source: "synthetic" as const,
+                          message: decision.routerInput,
+                          kind: decision.synthetic.kind,
+                          routing: {
+                              incumbent: routings.incumbent.get(decision.id) ?? { reason: null, topic: null },
+                              candidate: routings.candidate.get(decision.id) ?? { reason: null, topic: null },
+                          },
+                      }
                     : {}),
             };
             if (!incumbentPick || !candidatePick) return { ...base, verdict: "unrouted" };
