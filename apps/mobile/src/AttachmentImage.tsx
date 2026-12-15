@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Copy, Download, ImageIcon, X } from "lucide-react";
 import { isPreviewableAttachmentMediaType } from "../../../lib/messageAttachmentPreview";
 import { resolveChatAttachmentFormat } from "../../../lib/chatAttachmentFormats";
+import { studioObjectUrl } from "../../../lib/studioTools";
 import { mobileCopy, type MobileLanguage } from "../../../locales/mobile";
 import { mobileAttachmentImageCopy } from "../../../locales/mobileAttachmentImage";
 import { mobileParityCopy } from "../../../locales/mobileParity";
@@ -19,10 +20,13 @@ export function selectedAttachmentImage(file: File) {
 function useImageUrl(blob?: Blob) {
   const [preview, setPreview] = useState<{ blob: Blob; url: string }>();
   useEffect(() => {
-    const url = blob ? URL.createObjectURL(blob) : undefined;
+    const created = blob ? URL.createObjectURL(blob) : undefined;
+    // Render only a checked `blob:` URL, never text from the picked file (CodeQL js/xss-through-dom).
+    let url: string | undefined;
+    try { url = created ? studioObjectUrl(created) : undefined; } catch { url = undefined; }
     let active = true;
     queueMicrotask(() => { if (active) setPreview(blob && url ? { blob, url } : undefined); });
-    return () => { active = false; if (url) URL.revokeObjectURL(url); };
+    return () => { active = false; if (created) URL.revokeObjectURL(created); };
   }, [blob]);
   return blob && preview?.blob === blob ? preview.url : undefined;
 }
