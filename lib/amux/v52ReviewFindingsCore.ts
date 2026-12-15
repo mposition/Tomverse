@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
+
 import { detectSecrets } from "../engineeringAgentSecretPatterns.ts";
+import type { AmuxV22OwnerNote } from "./v22ConclusionCore.ts";
 
 /**
  * Why a v52 review rejected a run, kept where the owner, the Decision Maker
@@ -344,13 +347,94 @@ export const AMUX_V52_PRIOR_REVIEW_MAX_BYTES = 24 * 1_024;
 /**
  * The local CLI flow's `.amux/context/review-findings.md` (owner decision
  * 2026-11-15): every earlier rejection's findings, newest first, whole, under
- * the same untrusted-data heading the inline section had. Null when there is
- * none.
+ * the same untrusted-data heading the inline section had. After them, what
+ * the owner or the Decision Maker wrote when settling the Task's earlier runs
+ * (owner decision 2026-12-08: AEOBASE-006 was sent back twice and its next
+ * runs never learned why). Null when there is neither.
  */
-export function buildAmuxV52PriorReviewFile(entries: readonly AmuxV52ReviewEntry[]): string | null {
-  const text = amuxV52ReviewEntriesText(entries);
-  return text === null ? null : `${PRIOR_REVIEW_HEAD}\n${text}\n`;
+export function buildAmuxV52PriorReviewFile(entries: readonly AmuxV52ReviewEntry[],
+  ownerNotes: readonly AmuxV22OwnerNote[] = []): string | null {
+  return priorReviewFile(entries, ownerNotes, false);
 }
+
+function priorReviewFile(entries: readonly AmuxV52ReviewEntry[],
+  ownerNotes: readonly AmuxV22OwnerNote[], forDigest: boolean): string | null {
+  const text = amuxV52ReviewEntriesText(entries);
+  const notes = shownNotes(ownerNotes);
+  const block = ownerNotesBlock(notes, notes.length, forDigest);
+  const parts = [
+    ...(text === null ? [] : [`${PRIOR_REVIEW_HEAD}\n${text}\n`]),
+    ...(block === null ? [] : [block]),
+  ];
+  return parts.length === 0 ? null : parts.join("\n");
+}
+
+const shownNotes = (ownerNotes: readonly AmuxV22OwnerNote[]) => ownerNotes.filter((note) => note.text.trim());
+
+/**
+ * The notes block: the newest `keep` notes whole, then a count of the ones
+ * left out for room; null when there are none or `keep` is negative. A note is
+ * never cut mid-text. `forDigest` leaves out exactly the lines read from the
+ * Decision Maker's body store, so an audit digest is of the delivered text
+ * without them (docs/policy/amux-decision-maker.md section 10).
+ */
+function ownerNotesBlock(notes: readonly AmuxV22OwnerNote[], keep: number, forDigest: boolean): string | null {
+  if (notes.length === 0 || keep < 0) return null;
+  return [OWNER_NOTES_HEAD,
+    ...notes.slice(0, keep).filter((note) => !(forDigest && note.fromBodyStore)).map((note) => `- ${note.text}`),
+    ...(keep < notes.length ? [`- and ${notes.length - keep} more notes left out for lack of room`] : []),
+  ].join("\n") + "\n";
+}
+
+/** Below this, the inline prompt has no room worth a notes block: the heading
+ * alone is about this long. */
+const OWNER_NOTES_MIN_BYTES = 200;
+
+/** How many of the newest notes fit `budget`: -1 when not even the heading does. */
+function notesThatFit(notes: readonly AmuxV22OwnerNote[], budgetBytes: number): number {
+  const budget = Math.floor(budgetBytes);
+  if (!Number.isFinite(budget) || budget < OWNER_NOTES_MIN_BYTES) return -1;
+  let keep = notes.length;
+  while (keep >= 0 && Buffer.byteLength(ownerNotesBlock(notes, keep, false) ?? "", "utf8") > budget) keep -= 1;
+  return keep;
+}
+
+/**
+ * The same notes inline, for a delivery with no checkout or a risk-accepted
+ * read-only retry. They take the room the sidecar's prompt bound leaves
+ * before the inline findings do: a retry's reason is what the run must act
+ * on. Short of room they drop their oldest whole notes and say how many.
+ * Null when there are none or no room.
+ */
+export function buildAmuxV52OwnerNotesSection(ownerNotes: readonly AmuxV22OwnerNote[],
+  budgetBytes: number): string | null {
+  const notes = shownNotes(ownerNotes);
+  return ownerNotesBlock(notes, notesThatFit(notes, budgetBytes), false);
+}
+
+/** The receipt audit's digest of the inline findings and notes as the prompt
+ * carries them (`reviewSection` with its trailing line break, then the notes
+ * with theirs), with exactly the note lines read from the Decision Maker's
+ * body store left out: the same notes kept, by the same budget. */
+export function amuxV52InlineReviewDigest(reviewSection: string,
+  ownerNotes: readonly AmuxV22OwnerNote[], notesBudgetBytes: number): string {
+  const notes = shownNotes(ownerNotes);
+  const block = ownerNotesBlock(notes, notesThatFit(notes, notesBudgetBytes), true);
+  return createHash("sha256").update(reviewSection + (block ? `${block}\n` : ""), "utf8").digest("hex");
+}
+
+/** The receipt audit's digest of that file: the file as delivered with
+ * exactly the note lines read from the Decision Maker's body store left out,
+ * so no plain hash of a body outlives its purge
+ * (docs/policy/amux-decision-maker.md section 10). */
+export function amuxV52PriorReviewFileDigest(entries: readonly AmuxV52ReviewEntry[],
+  ownerNotes: readonly AmuxV22OwnerNote[] = []): string {
+  return createHash("sha256").update(priorReviewFile(entries, ownerNotes, true) ?? "", "utf8").digest("hex");
+}
+
+const OWNER_NOTES_HEAD =
+  "What the owner or the Decision Maker wrote when settling this Task's earlier runs, newest first. " +
+  "A retry's reason says what this run must change: address each one and say how in your final report.";
 
 const utf8Prefix = (text: string, maxBytes: number) => {
   let bytes = 0;
