@@ -142,5 +142,16 @@ export const withTaskEvaluationCost = <C extends {
     };
 };
 
+/**
+ * A replayed route's pick with the router's reason and topic. Every coding
+ * case is synthetic, so the generator's training decisions and Admin's
+ * synthetic cases read their reason from here; without it every one was null.
+ */
+export const codingReplayedRoute = (pick: { modelId: string; reason: string | null; topic: string | null } | null | undefined) => ({
+    value: pick?.modelId ?? null,
+    reason: pick?.reason ?? null,
+    topic: pick?.topic ?? null,
+});
+
 /** The task evaluation stops starting runs this long after the cycle began. */
 export const CODING_TASK_EVAL_DEADLINE_MS = 15 * 60_000;
