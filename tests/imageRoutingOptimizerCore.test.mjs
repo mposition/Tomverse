@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    IMAGE_CRITERIA_GENERATOR_SYSTEM,
     IMAGE_INTENT_MIN_EVAL_CASES,
     admitImageCriteria,
     admitImageCriteriaReport,
@@ -179,6 +180,23 @@ test("the image routing report counts decisions, outcomes per model and what peo
     assert.equal(gpt.helpfulShare, 0.5);
     assert.equal(report.wantedText, 1);
     assert.equal(report.models[0].modelId, "gpt-image-2", "most generations first");
+});
+
+test("fallbackShare counts router defaults, not provider failures, and the generator is told so", () => {
+    const at = (seconds) => new Date(Date.UTC(2026, 11, 13, 0, 0, seconds));
+    const report = summarizeImageRouting(
+        [{ source: "auto_chat", outcome: "image", imageModelId: "gemini-3.1-flash-image", preset: "standard", edit: false, followUp: false, modelFallback: false, linked: true }],
+        [
+            { modelId: "gemini-3.1-flash-image", preset: "standard", status: "failed", failurePhase: "provider_failed", attemptNumber: 1, startedAt: at(0), completedAt: null, costMicroUsd: null, signals: [] },
+            { modelId: "gemini-3.1-flash-image", preset: "standard", status: "failed", failurePhase: "provider_failed", attemptNumber: 2, startedAt: at(0), completedAt: null, costMicroUsd: null, signals: [] },
+        ],
+        { since: at(0), until: at(60) }
+    );
+    assert.equal(report.models[0].failed, 2);
+    assert.equal(report.models[0].retries, 1);
+    assert.equal(report.decisions.fallbackShare, 0, "provider failures are not router fallbacks");
+    assert.match(IMAGE_CRITERIA_GENERATOR_SYSTEM, /fallbackShare[^\n]*does not count provider failures/);
+    assert.match(IMAGE_CRITERIA_GENERATOR_SYSTEM, /never moved to another model automatically/);
 });
 
 test("the image routing report joins each linked decision to the models its group generated", () => {

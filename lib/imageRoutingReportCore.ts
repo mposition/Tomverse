@@ -57,6 +57,11 @@ export type ImageRoutingReport = {
         bySource: Record<string, number>;
         /** Image decisions per chosen model, with the default's share. */
         byModel: { modelId: string; count: number; share: number }[];
+        /**
+         * Image decisions where the router named no usable model or preset,
+         * so the default answered. Not provider failures: a failed generation
+         * is retried on the same model, never switched automatically.
+         */
         fallbackShare: number;
         followUpShare: number;
         editShare: number;
