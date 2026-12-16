@@ -87,7 +87,7 @@ test("model cards show the user-facing name and the catalogue's base credits", (
   const start = page.indexOf("<article");
   assert.ok(start > 0, "model card is rendered");
   const card = page.slice(start, page.indexOf("</article>", start));
-  assert.match(card, /\{row\.model\.name\}<\/h3>/);
+  assert.match(card, /\{localizedModelName\(row\.model\.name, lang\)\}<\/h3>/);
   assert.match(card, /data-testid="model-page-credit-cost"/);
   const visible = card.replace(/(key|data-model-id)=\{row\.model\.id\}/g, "");
   assert.doesNotMatch(visible, /\{row\.model\.id\}/, "the internal model id is not shown");
