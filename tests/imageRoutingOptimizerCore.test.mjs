@@ -233,6 +233,21 @@ test("the image routing report joins each linked decision to the models its grou
     });
 });
 
+test("the image routing report says how many succeeded images got any signal", () => {
+    const at = (seconds) => new Date(Date.UTC(2026, 11, 13, 0, 0, seconds));
+    const row = (status, signals) => ({ modelId: "grok-image", preset: "standard", status, failurePhase: null, attemptNumber: 1, startedAt: at(0), completedAt: at(9), costMicroUsd: 30_000, signals });
+    const report = summarizeImageRouting(
+        [],
+        [row("succeeded", ["download"]), row("succeeded", []), row("succeeded", ["selected", "helpful"]), row("failed", [])],
+        { since: at(0), until: at(60) }
+    );
+    assert.deepEqual(report.reactions, { succeeded: 3, withSignal: 2, withSignalShare: 0.667 });
+    const quiet = summarizeImageRouting([], [row("succeeded", []), row("failed", [])], { since: at(0), until: at(60) });
+    assert.deepEqual(quiet.reactions, { succeeded: 1, withSignal: 0, withSignalShare: 0 }, "no reaction is reported as zero of N, not as missing");
+    const empty = summarizeImageRouting([], [], { since: at(0), until: at(60) });
+    assert.deepEqual(empty.reactions, { succeeded: 0, withSignal: 0, withSignalShare: 0 });
+});
+
 test("a target that cannot start hands the day to the next one in turn", async () => {
     const { scheduledOptimizerOrder, OPTIMIZER_TARGET_SKIP_REFUSALS } = await import("../lib/autoRewriteOptimizerCore.ts");
     const all = { routingDaily: true, rewriteDaily: true, codingDaily: true, imageDaily: true };
