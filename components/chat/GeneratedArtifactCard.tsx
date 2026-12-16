@@ -417,7 +417,7 @@ export function GeneratedArtifactCard({
               {t(isPreparingRevision ? "chat.artifactRevisionPreparing" : "chat.artifactRevise")}
             </button>
             {officeRevision && (
-              <p id={revisionNoticeId} data-testid="generated-artifact-revision-office-notice" className="max-w-60 text-xs text-zinc-500 dark:text-zinc-400">
+              <p id={revisionNoticeId} data-testid="generated-artifact-revision-office-notice" className="max-w-60 text-[13px] text-zinc-700 dark:text-zinc-200">
                 {t("chat.artifactRevisionOfficeNotice")}
               </p>
             )}
