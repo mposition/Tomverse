@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { tokenRefusal, updateBranchRefusal } from "../lib/ciAdmissionGithub.ts";
+import { ciAdmissionHeadFailed, tokenRefusal, updateBranchRefusal } from "../lib/ciAdmissionGithub.ts";
 
 test("a refused branch update says why: a ruleset, a workflow file, a moved head, a conflict", () => {
   const refused = (message) => updateBranchRefusal(422, () => ({ message }));
@@ -29,4 +29,16 @@ test("a refused installation token says why in a short code, never in GitHub's w
     }),
     "github_token_500",
   );
+});
+
+test("a head's CI failed when the newest run of some workflow failed; a re-run that passed clears it", () => {
+  const run = (id, workflow, conclusion, pulls = [{ number: 5 }]) => ({ id, workflow_id: workflow, conclusion, pull_requests: pulls });
+  assert.equal(ciAdmissionHeadFailed([], 5), false);
+  assert.equal(ciAdmissionHeadFailed([run(1, 10, "success"), run(2, 11, "failure")], 5), true);
+  assert.equal(ciAdmissionHeadFailed([run(1, 10, "timed_out")], 5), true);
+  assert.equal(ciAdmissionHeadFailed([run(1, 10, "failure"), run(3, 10, "success")], 5), false);
+  // Admission's own cancellations and runs still going are not failures.
+  assert.equal(ciAdmissionHeadFailed([run(1, 10, "cancelled"), run(2, 11, null)], 5), false);
+  // Another pull request's run on the same commit is not this one's.
+  assert.equal(ciAdmissionHeadFailed([run(1, 10, "failure", [{ number: 6 }])], 5), false);
 });

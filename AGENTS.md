@@ -72,12 +72,17 @@ Report implemented and tested behavior separately from documentation, review, me
   GitHub에서 병합합니다). main 병합은 운영자가 GitHub나 `npm run merge-train -- --include-main`으로 합니다. 사람이 끈 스위치를 자동화가 다시 켜지 않습니다. 예외는 하나뿐입니다:
   졸업한 마케팅 SEO 코드 에이전트의 `marketing-agent/to-develop/<topic>` PR에 한해 그 에이전트의 실행기가 develop
   auto-merge를 켤 수 있습니다(기본 꺼짐 `MARKETING_SEO_AUTO_MERGE`, 운영자 결정 2026-11-02, `docs/policy/marketing-automation.md §9.2`).
-- PR은 draft로 시작하고 끝나면 ready로 바꿉니다(draft는 CI가 돌지 않습니다). develop은 dev
-  환경에, Test는 `test` 브랜치에 배포됩니다(`docs/ops/dev-test-lanes.md`).
-- **CI 입장 관리**: head 커밋의 `CI admission` 상태가 pending인 PR은 대기열에서 차례를 기다리는 중입니다.
-  다시 ready로 바꾸거나 CI를 re-run하지 않습니다 — 칸이 나면 자동으로 ready가 되고, 순서는 운영자가
-  Admin › QA·릴리스 › CI 입장 탭에서 정합니다. push 직후 같은 순간에 ready로 바꾸지 말고, push의 CI 실행이 생긴 뒤에
-  바꿉니다(두 이벤트가 겹치면 draft 시점의 skipped 실행만 남을 수 있습니다).
+- **PR은 라벨 없는 draft로 열고, 작업이 끝나면 `ci:queue`를 붙입니다**(운영자 결정 2026-12-16).
+  라벨 없는 draft는 작업 중으로 보고 CI를 돌리지 않습니다. 작업과 로컬 검증을 마친 뒤 마지막 단계로
+  `gh pr edit <n> --add-label ci:queue`(끝난 뒤 PR을 열면 `gh pr create --draft --label ci:queue`)를 합니다.
+  ready로 직접 바꾸지 않습니다. 병합 차례 창에 자리가 나면 CI 입장 관리가 라벨을 떼고 ready로 바꿔 CI를
+  시작합니다. ready가 된 뒤 push하면 CI가 다시 돌므로 라벨은 마지막에 붙입니다. develop은 dev 환경에, Test는
+  `test` 브랜치에 배포됩니다(`docs/ops/dev-test-lanes.md`).
+- **`ci:hold`는 운영자 전용입니다**: CI 입장 관리, DM, 병합 레인, merge train 모두 그 PR을 건드리지 않습니다.
+  세션과 자동화는 이 라벨을 붙이거나 떼지 않습니다(운영자가 지시한 경우만 예외).
+- **CI 입장 관리**: head 커밋의 `CI admission` 상태가 pending인 PR, 그리고 Admin에서 "병합 차례 대기"로 보이는
+  PR은 차례를 기다리는 중입니다. ready로 바꾸거나 CI를 re-run하지 않습니다. 순서는 운영자가 Admin › QA·릴리스 ›
+  CI 입장 탭에서 정하고, develop PR을 동시에 몇 개까지 ready로 둘지(병합 차례 창, 기본 2)도 같은 곳에서 정합니다.
 
 # 독립 검토와 모델 역할
 

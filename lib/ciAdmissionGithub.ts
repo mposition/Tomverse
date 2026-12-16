@@ -99,6 +99,27 @@ const runPulls = (run: Json): { number: number; base: string | null }[] =>
   });
 const runPullNumbers = (run: Json): number[] => runPulls(run).map((pr) => pr.number);
 
+const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "startup_failure"]);
+
+/**
+ * Whether a pull request's CI on one head failed, from that head's
+ * pull_request runs (`GET /actions/runs?head_sha=`): the newest run of each
+ * workflow decides, so a re-run that passed clears an older failure. Runs
+ * GitHub lists for another pull request on the same commit are not its own.
+ */
+export function ciAdmissionHeadFailed(runs: readonly unknown[], number: number): boolean {
+  const newest = new Map<string, Json>();
+  for (const item of runs) {
+    const run = record(item);
+    const pulls = runPullNumbers(run);
+    if (pulls.length > 0 && !pulls.includes(number)) continue;
+    const workflow = String(run.workflow_id ?? run.name ?? "");
+    const seen = newest.get(workflow);
+    if (!seen || Number(run.id) > Number(seen.id)) newest.set(workflow, run);
+  }
+  return [...newest.values()].some((run) => FAILED_CONCLUSIONS.has(String(run.conclusion)));
+}
+
 /** Whose runners an active run holds, with no jobs counted yet: its pull request, its deploy, or its workflow. */
 const runnerOwner = (run: Json): CiRunnerOwner => {
   const text = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : "");
@@ -169,6 +190,8 @@ export type CiAdmissionGithub = {
    * fine): the CI auto-fix's "try again" request (CI_FIX_AGAIN_LABEL).
    */
   setLabel?(number: number, name: string, present: boolean): Promise<void>;
+  /** Whether the latest CI on a ready pull request's head failed (ciAdmissionHeadFailed); throws when unread. */
+  headFailed?(pull: CiAdmissionPull): Promise<boolean>;
   /** The `CI admission` commit status on the pull request's head. */
   setStatus(sha: string, state: "pending" | "success", description: string): Promise<void>;
   /**
@@ -436,6 +459,11 @@ export function createCiAdmissionGithub(config: CiAdmissionGithubConfig, now: ()
         ? await call("POST", `${REPO}/issues/${number}/labels`, token, { labels: [name] })
         : await call("DELETE", `${REPO}/issues/${number}/labels/${encodeURIComponent(name)}`, token);
       if (answer.status !== 200 && !(answer.status === 404 && !present)) throw new Error(`github_label_${answer.status}`);
+    },
+    async headFailed(pull) {
+      if (!SHA.test(pull.headSha)) throw new Error("github_head");
+      const body = record(await get(`${REPO}/actions/runs?head_sha=${pull.headSha}&event=pull_request&per_page=100`));
+      return ciAdmissionHeadFailed(list(body.workflow_runs), pull.number);
     },
     async updateBranch(pull) {
       // Only this write needs Contents write; every other token stays without it.

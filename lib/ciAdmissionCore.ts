@@ -63,6 +63,23 @@
  *   yet (up to ten minutes): what can overflow is one pull request's CI, as
  *   when a person marks one ready by hand.
  *
+ *
+ * Turns, not just runners (owner decision 2026-12-16): CI runs when a pull
+ * request's turn to be merged comes, not as soon as a runner is free.
+ * - A draft without the ci:queue label is work in progress: it keeps its
+ *   place in the line ("wip") but is never marked ready and holds nobody up.
+ *   Its author adds ci:queue when the work is finished; admission takes the
+ *   label off when it marks the draft ready, and puts it back when it sends a
+ *   pull request back to draft, so that one keeps its turn.
+ * - The merge window: at most `mergeWindow` pull requests into develop are
+ *   ready at once (CI running, or finished green and waiting for the merge
+ *   lane). One whose latest CI on its head failed leaves the window, since the
+ *   lane skips it anyway. A draft waits ("window") until a merge frees a
+ *   place; a pull request a bot made ready past the window is sent back to
+ *   draft like one past the budget. 0 turns the window off.
+ * - ci:hold stays the operator's alone: admission, the Decision Maker, the
+ *   merge lane and the merge train leave such a pull request untouched.
+ *
  * Pure: no clock, network or database. lib/ciAdmissionRound.ts passes what it
  * read and carries out the actions.
  */
@@ -88,6 +105,11 @@ export const CI_ADMISSION_HOLD_GRACE_MS = 10 * 60 * 1000;
 export const CI_ADMISSION_UPDATE_RETRY_MS = 10 * 60 * 1000;
 /** A pull request with this label is left out of the line: admission never marks it ready. */
 export const CI_ADMISSION_HOLD_LABEL = "ci:hold";
+/** A draft with this label is finished and waits for its turn; admission takes it off when it marks the draft ready. */
+export const CI_ADMISSION_QUEUE_LABEL = "ci:queue";
+/** How many pull requests into develop may be ready at once, waiting for CI or for the merge lane. */
+export const CI_ADMISSION_DEFAULT_MERGE_WINDOW = 2;
+export const CI_ADMISSION_MAX_MERGE_WINDOW = 20;
 /** The engineering agent's branch namespace (lib/engineeringAgentCore.ts BRANCH_NAMESPACE): never in the line. */
 export const CI_ADMISSION_AGENT_HEAD_PREFIX = "agent/engineering/";
 /**
@@ -213,11 +235,13 @@ export type CiAdmissionCheck = { conflict: boolean | null; behind: boolean | nul
  * being cancelled stop); waiting -- a draft the slots did not reach; conflict,
  * behind -- a draft the slots reached but passed over; updating -- one behind
  * whose branch update was asked for, waiting for its new head; checking -- GitHub
- * has not said yet whether it conflicts; held -- sent back to draft this round.
+ * has not said yet whether it conflicts; held -- sent back to draft this round;
+ * wip -- a draft without ci:queue, still being worked on; window -- a queued
+ * draft waiting for a place in the merge window.
  * hold is no longer given (ci:hold pull requests leave the line) but stays
  * readable in a stored state.
  */
-export const CI_ADMISSION_ENTRY_STATUSES = ["running", "done", "next", "waiting", "conflict", "behind", "updating", "hold", "checking", "held"] as const;
+export const CI_ADMISSION_ENTRY_STATUSES = ["running", "done", "next", "waiting", "conflict", "behind", "updating", "hold", "checking", "held", "wip", "window"] as const;
 export type CiAdmissionEntryStatus = (typeof CI_ADMISSION_ENTRY_STATUSES)[number];
 
 const queueEntrySchema = z
@@ -281,6 +305,8 @@ const stateSchema = z
     /** The budget, in runners. */
     capacity: z.number().int().min(1).max(CI_ADMISSION_MAX_CAPACITY),
     needs: needsSchema,
+    /** Pull requests into develop ready at once at most (CI_ADMISSION_DEFAULT_MERGE_WINDOW); 0 is no window. */
+    mergeWindow: z.number().int().min(0).max(CI_ADMISSION_MAX_MERGE_WINDOW).default(CI_ADMISSION_DEFAULT_MERGE_WINDOW),
     /** Every handled open pull request, in priority order. */
     queue: z.array(queueEntrySchema),
     /** Released pull requests whose runs GitHub has not shown yet, within the grace period. */
@@ -343,6 +369,7 @@ export const emptyCiAdmissionState = (): CiAdmissionState => ({
   version: 3,
   capacity: CI_ADMISSION_DEFAULT_CAPACITY,
   needs: { ...CI_ADMISSION_DEFAULT_NEEDS },
+  mergeWindow: CI_ADMISSION_DEFAULT_MERGE_WINDOW,
   queue: [],
   released: [],
   pendingStatus: [],
@@ -498,6 +525,8 @@ export function evaluateCiAdmission(input: {
   runners?: readonly CiRunnerOwner[] | null;
   /** Running pull requests a person last marked ready, never sent back; null when unread, and then none is. */
   personReady?: ReadonlySet<number> | null;
+  /** Ready pull requests whose latest CI on their head failed: out of the merge window. Unread, none is. */
+  failed?: ReadonlySet<number> | null;
   nowMs: number;
   shadow: boolean;
 }): CiAdmissionEvaluation {
@@ -577,6 +606,11 @@ export function evaluateCiAdmission(input: {
   for (const entry of state.events) if (entry.kind === "released" && !entry.shadow) releasedAt.set(entry.number, Date.parse(entry.at));
   for (const entry of state.released) releasedAt.set(entry.number, Math.max(releasedAt.get(entry.number) ?? 0, entry.atMs));
   const keepsRunning = (number: number) => input.runners == null || nowMs - (releasedAt.get(number) ?? -Infinity) < CI_ADMISSION_HOLD_GRACE_MS;
+  // The merge window: places taken, in line order, by ready pull requests into
+  // develop that are not known to have failed.
+  const mergeWindow = state.mergeWindow;
+  const windowed = (pull: CiAdmissionPull) => mergeWindow > 0 && pull.base === "develop";
+  let inWindow = 0;
   let allotted = 0;
   let draftsBlocked = false;
   let waitingOnRuns = false;
@@ -586,21 +620,40 @@ export function evaluateCiAdmission(input: {
     const units = Math.min(unitsOf(pull)!, state.capacity);
     if (!pull.draft) {
       const runners = Math.min(pullRunners.get(pull.number) ?? 0, state.capacity);
+      const takesPlace = windowed(pull) && !(input.failed?.has(pull.number) ?? false);
       if (!occupying(pull)) {
         status.set(pull.number, "done");
-      } else if (allotted + runners <= budget || keepsRunning(pull.number) || input.personReady === null || input.personReady?.has(pull.number)) {
+        if (takesPlace) inWindow += 1;
+        continue;
+      }
+      // A person's ready stands, and nothing is sent back on a round that
+      // could not read the jobs or within the grace after admission's ready.
+      const protectedRun = keepsRunning(pull.number) || input.personReady === null || (input.personReady?.has(pull.number) ?? false);
+      const overBudget = allotted + runners > budget;
+      const overWindow = takesPlace && inWindow >= mergeWindow;
+      if (protectedRun || (!overBudget && !overWindow)) {
         allotted += runners;
+        if (takesPlace) inWindow += 1;
         status.set(pull.number, "running");
       } else {
         actions.push({ kind: "hold", pull });
         status.set(pull.number, "held");
-        event("held", pull.number, "over_budget");
+        event("held", pull.number, overBudget ? "over_budget" : "merge_window");
       }
       continue;
     }
     if (runningNumbers.has(pull.number)) {
       actions.push({ kind: "cancel", pull });
       event("cancelled", pull.number, "draft_rerun");
+    }
+    // Work in progress keeps its place and holds nobody up.
+    if (!(pull.labels ?? []).includes(CI_ADMISSION_QUEUE_LABEL)) {
+      status.set(pull.number, "wip");
+      continue;
+    }
+    if (windowed(pull) && inWindow >= mergeWindow) {
+      status.set(pull.number, "window");
+      continue;
     }
     if (draftsBlocked || allotted + units > budget) {
       waitingOnRunners ||= !draftsBlocked;
@@ -638,6 +691,7 @@ export function evaluateCiAdmission(input: {
       continue;
     }
     used += units;
+    if (windowed(pull)) inWindow += 1;
     actions.push({ kind: "release", pull });
     released.push({ number: pull.number, headSha: pull.headSha, atMs: nowMs });
     event("released", pull.number, null);
@@ -684,6 +738,7 @@ export function evaluateCiAdmission(input: {
       version: 3,
       capacity: state.capacity,
       needs,
+      mergeWindow,
       queue,
       released,
       // Cleared entries are taken off by the round once their status is written.
@@ -738,4 +793,28 @@ export function moveCiAdmissionEntry(state: CiAdmissionState, number: number, to
   if (!entry) return null;
   const rest = state.queue.filter((queued) => queued.number !== number);
   return { ...state, queue: to === "top" ? [entry, ...rest] : [...rest, entry] };
+}
+
+/**
+ * Why a draft judged for release must not be marked ready after all, read
+ * fresh from GitHub just before the write; null when it may. A round judges
+ * from a list read seconds earlier, and a ci:hold put on meanwhile (#4110,
+ * #4298), a ci:queue taken off, a new head or a person's ready all win.
+ */
+export function ciAdmissionReleaseRefusal(
+  fresh: { pull: Pick<CiAdmissionPull, "draft" | "headSha" | "labels">; open: boolean } | null,
+  judged: Pick<CiAdmissionPull, "headSha">,
+): string | null {
+  if (!fresh || !fresh.open) return "closed";
+  if (!fresh.pull.draft) return "already_ready";
+  const labels = fresh.pull.labels ?? [];
+  if (labels.includes(CI_ADMISSION_HOLD_LABEL)) return "ci_hold";
+  if (!labels.includes(CI_ADMISSION_QUEUE_LABEL)) return "not_queued";
+  if (fresh.pull.headSha !== judged.headSha) return "head_moved";
+  return null;
+}
+
+/** The merge window an operator sets in Admin, or null when out of range. */
+export function setCiAdmissionMergeWindow(state: CiAdmissionState, mergeWindow: number): CiAdmissionState | null {
+  return Number.isInteger(mergeWindow) && mergeWindow >= 0 && mergeWindow <= CI_ADMISSION_MAX_MERGE_WINDOW ? { ...state, mergeWindow } : null;
 }
