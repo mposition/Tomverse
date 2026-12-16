@@ -411,7 +411,7 @@ test("a published draft has a verified ci:hold label, including an unanswered la
   assert.equal((await handleRequest(deps, publishHeader(), BUNDLE)).status, "published");
   const calls = fetchCalls.filter((call) => call.url.endsWith("/labels"));
   assert.deepEqual(calls.map((call) => call.init.method), ["POST", "GET"]);
-  assert.deepEqual(JSON.parse(calls[0].init.body), { labels: ["ci:hold"] });
+  assert.deepEqual(JSON.parse(calls[0].init.body), { labels: ["ci:hold", "ci:queue"] });
 });
 
 test("missing CI hold or an already-ready PR is an unknown outcome, never published success", async () => {

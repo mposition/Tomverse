@@ -79,7 +79,9 @@ Report implemented and tested behavior separately from documentation, review, me
   시작합니다. ready가 된 뒤 push하면 CI가 다시 돌므로 라벨은 마지막에 붙입니다. develop은 dev 환경에, Test는
   `test` 브랜치에 배포됩니다(`docs/ops/dev-test-lanes.md`).
 - **`ci:hold`는 운영자 전용입니다**: CI 입장 관리, DM, 병합 레인, merge train 모두 그 PR을 건드리지 않습니다.
-  세션과 자동화는 이 라벨을 붙이거나 떼지 않습니다(운영자가 지시한 경우만 예외).
+  세션과 자동화는 이 라벨을 붙이거나 떼지 않습니다(운영자가 지시한 경우만 예외). 운영자 승인 게이트로 정해진
+  자동화(autorec, CI advice 작업)는 PR을 열 때 `ci:hold`와 `ci:queue`를 함께 붙이므로, 운영자가 `ci:hold`만 떼면
+  차례가 올 때 CI가 시작됩니다.
 - **CI 입장 관리**: head 커밋의 `CI admission` 상태가 pending인 PR, 그리고 Admin에서 "병합 차례 대기"로 보이는
   PR은 차례를 기다리는 중입니다. ready로 바꾸거나 CI를 re-run하지 않습니다. 순서는 운영자가 Admin › QA·릴리스 ›
   CI 입장 탭에서 정하고, develop PR을 동시에 몇 개까지 ready로 둘지(병합 차례 창, 기본 2)도 같은 곳에서 정합니다.

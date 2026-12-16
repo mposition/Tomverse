@@ -139,8 +139,14 @@ jobs:
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # The marketing SEO agent pushes only a validated, finished commit: its PR
+          # joins CI admission's line at once. Any other branch is work in progress
+          # until its author adds ci:queue.
+          queue=()
+          case "$BRANCH" in marketing-agent/to-develop/*) queue=(--label ci:queue) ;; esac
           if ! gh pr create \
             --draft \
+            "${queue[@]}" \
             --head "$BRANCH" \
             --base develop \
             --title "$BRANCH -> develop" \
