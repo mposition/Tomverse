@@ -84,6 +84,12 @@ export type ImageRoutingReport = {
     models: ImageModelReport[];
     /** wanted_text signals: images people said should have been text answers. */
     wantedText: number;
+    /**
+     * Succeeded images and how many got any signal (download, choice,
+     * rating): empty per-model signals with succeeded > 0 means nobody
+     * reacted, not that signals went unrecorded.
+     */
+    reactions: { succeeded: number; withSignal: number; withSignalShare: number };
 };
 
 const share = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 1000) / 1000 : 0);
@@ -163,6 +169,8 @@ export const summarizeImageRouting = (
         };
     });
     reports.sort((a, b) => b.generations - a.generations || a.modelId.localeCompare(b.modelId));
+    const succeededImages = generations.filter((row) => row.status === "succeeded");
+    const withSignal = succeededImages.filter((row) => row.signals.length > 0).length;
 
     return {
         window: { since: window.since.toISOString(), until: window.until.toISOString() },
@@ -189,5 +197,6 @@ export const summarizeImageRouting = (
         },
         models: reports,
         wantedText,
+        reactions: { succeeded: succeededImages.length, withSignal, withSignalShare: share(withSignal, succeededImages.length) },
     };
 };
