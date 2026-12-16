@@ -15,6 +15,7 @@ import { GooglePlayBadge } from "./GooglePlayBadge";
 import { MarketingFooter, MarketingHeader } from "./MarketingChrome";
 import { useMarketingChatEntry } from "./MarketingChatAvailability";
 import { homeV2Content, type HomeV2Copy } from "./home/homeV2Content";
+import { MotionToggleIcon } from "./v2/MotionToggleIcon";
 import type { LandingSurfaceCopy } from "./landingExperimentBundles";
 import "./home/home-v2.css";
 
@@ -493,7 +494,7 @@ export default function LaunchHomepage({ reviewInfoHref, variantCopy }: LaunchHo
           {!isAuthenticated && <p className="hero-note" data-testid="landing-hero-signup-note">{t.hero.note}</p>}
           {!prefersReducedMotion && <button type="button" className="motion-toggle" data-testid="launch-motion-toggle" aria-pressed={motionPaused}
             onClick={() => setMotionPaused((paused) => !paused)}>
-            <span className="icon" aria-hidden="true">{motionPaused ? "▶" : "❚❚"}</span>{motionPaused ? t.hero.motionOn : t.hero.motionOff}
+            <MotionToggleIcon paused={motionPaused} />{motionPaused ? t.hero.motionOn : t.hero.motionOff}
           </button>}
         </div>
         <ThreadsBand many={t.hero.threadsMany} one={t.hero.threadsOne} reduce={reduce} />
