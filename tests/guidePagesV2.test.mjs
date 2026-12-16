@@ -110,6 +110,16 @@ test("the file analysis result cards stay visible before the scroll reveal fires
   assert.ok(found, ".fx-item rules exist");
 });
 
+test("the file analysis source quote keeps the result's text size and a brighter ink", () => {
+  // The browser default for <small> shrank the quote to about 11px in a dim grey on phones,
+  // which made checking a value against its source hard.
+  const shared = postcss.parse(read("components/marketing/v2/v2-pages.css"));
+  const decls = {};
+  shared.walkRules(".tv-page .fx-item dd small", (rule) => rule.walkDecls((decl) => { decls[decl.prop] = decl.value; }));
+  assert.equal(decls["font-size"], "inherit");
+  assert.equal(decls.color, "var(--ink-2)");
+});
+
 test("the example answer highlights add no gap before the punctuation that follows them", () => {
   // The highlight bleeds past the phrase with padding; a matching negative margin keeps the
   // inline advance at zero so "2 pm;" does not read as "2 pm ;".
