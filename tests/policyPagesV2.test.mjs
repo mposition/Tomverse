@@ -226,6 +226,25 @@ test("desktop safety pillar cards size to their own content instead of the talle
   assert.match(css, /\.sf-pillars \{[^}]*grid-template-columns: repeat\(3,[^}]*align-items: start;/);
 });
 
+test("safety flow step labels and guard chips are no smaller than the node note text", () => {
+  const sizePx = (selector) => {
+    let px;
+    root.walkRules((rule) => {
+      if (rule.selector !== `.tv-page.tv-policy ${selector}`) return;
+      rule.walkDecls(/^font(-size)?$/, (decl) => {
+        const match = decl.value.match(/(\d*\.?\d+)rem/);
+        if (match) px = Number(match[1]) * 16;
+      });
+    });
+    return px;
+  };
+  const note = sizePx(".sf-node small");
+  assert.ok(note, "node note size not found");
+  assert.ok(sizePx(".sf-node .k") >= note, "step label is smaller than the note");
+  assert.ok(sizePx(".sf-chips span") >= note, "guard chip is smaller than the note");
+  assert.match(css, /\.sf-node \.k \{[^}]*color: var\(--ink-2\)/);
+});
+
 test("the safety page tells where a share link's expiry date is shown, and the shared page shows it", () => {
   assert.match(policyPageContent.en.safety.share.note, /expiry date/);
   // The period itself is a deployment setting, so the copy names no number of days.
