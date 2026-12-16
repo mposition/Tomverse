@@ -635,6 +635,9 @@ export function DesktopChatShell({
     models: AVAILABLE_MODELS,
     enabledModels: ENABLED_MODELS,
   } = useModelCatalog();
+  // Providers the Review welcome illustration shows, matching the composer's participants.
+  const studioWelcomeProviders = review?.mode === "easy" && review.providers.length ? review.providers
+    : [...new Set(selectedModels.map(id => AVAILABLE_MODELS.find(model => model.id === id)?.provider).filter((p): p is NonNullable<typeof p> => Boolean(p)))];
   const { t, lang } = useLanguage();
   const autoCopy = autoRoutingCopy[lang];
   const isAutoMode = singleTranscript && selectionMode === "auto";
@@ -1261,7 +1264,7 @@ export function DesktopChatShell({
             // No recent-conversation cards here: the sidebar next to this
             // screen already lists the same conversations.
             <div className="absolute inset-0 z-10 overflow-y-auto bg-zinc-100/80 dark:bg-zinc-950/80">
-              {studio && !singleTranscript ? <ReviewStudioWelcome cards={studioStarterCards} onStarter={onStudioStarter} starterGallery={starterGallery} onSeed={text => setInputValue(inputValue.trim() ? `${inputValue}\n\n${text}` : text)} /> : <ChatWelcomeScreen product={currentProduct === "chat" ? "chat" : "review"} starterGallery={starterGallery} />}
+              {studio && !singleTranscript ? <ReviewStudioWelcome providers={studioWelcomeProviders} cards={studioStarterCards} onStarter={onStudioStarter} starterGallery={starterGallery} onSeed={text => setInputValue(inputValue.trim() ? `${inputValue}\n\n${text}` : text)} /> : <ChatWelcomeScreen product={currentProduct === "chat" ? "chat" : "review"} starterGallery={starterGallery} />}
             </div>
           )}
           {selectedModels.length === 0 && (
