@@ -1017,9 +1017,9 @@ export const infoPages = {
         "title": "Security and data handling",
         "body": "Who processes your conversation, what a lock does and how share links work. Read the privacy policy for providers, countries, retention and deletion.",
         "bullets": [
-          "AI providers: the provider that writes an answer processes the question and material needed for it. With Auto, Tomverse chooses that provider, and some helper steps such as conversation titles use a provider Tomverse chooses.",
-          "Conversation lock: its password is needed to open, share or download a locked conversation. Locking does not encrypt it or close a share link that already exists.",
-          "Share links: a share link shows the conversation's text as it was when you created it, expires automatically on the expiry date shown on the shared page and is deleted when you turn sharing off."
+          "AI providers: The provider that writes an answer processes the question and material needed for it. With Auto, Tomverse chooses that provider, and some helper steps such as conversation titles use a provider Tomverse chooses.",
+          "Conversation lock: Its password is needed to open, share or download a locked conversation. Locking does not encrypt it or close a share link that already exists.",
+          "Share links: A share link shows the conversation's text as it was when you created it, expires automatically on the expiry date shown on the shared page and is deleted when you turn sharing off."
         ],
         "link": { "label": "Read the privacy policy", "href": "/privacy" }
       },
