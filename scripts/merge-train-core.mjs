@@ -142,10 +142,21 @@ export function latestChecks(rollup) {
   });
 }
 
+/** The operator's "leave it alone" label (lib/ciAdmissionCore.ts CI_ADMISSION_HOLD_LABEL). */
+export const HOLD_LABEL = "ci:hold";
+
+/** Whether `pr.labels` (gh's `[{ name }]` or plain names) carries the operator's hold. */
+export function hasHoldLabel(pr) {
+  const labels = Array.isArray(pr.labels) ? pr.labels : [];
+  return labels.some((label) => (typeof label === "string" ? label : label?.name) === HOLD_LABEL);
+}
+
 /** Why `pr` may not be merged into `branch` right now, or null if it may. */
 export function refusalReason(pr, branch) {
   if (pr.state !== undefined && pr.state !== "OPEN") return `state_${String(pr.state).toLowerCase()}`;
   if (pr.baseRefName !== branch) return "base_changed";
+  // The operator's hold (owner decision 2026-12-16): nothing automatic merges past it.
+  if (hasHoldLabel(pr)) return "ci_hold";
   if (pr.isDraft) return "draft";
   if (!SHA_PATTERN.test(String(pr.headRefOid))) return "head_unreadable";
   const verdict = checksVerdict(pr.statusCheckRollup);

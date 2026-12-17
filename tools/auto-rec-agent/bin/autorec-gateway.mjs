@@ -350,7 +350,9 @@ async function ensurePullRequest(deps, branch, text, expectedHead) {
   // Never adopt an already-ready PR or report success without the owner's CI hold.
   if (found.pr.draft !== true) return { status: "unknown", step: "pr_not_draft", branch };
   const labelsPath = `/repos/${REPO_SLUG}/issues/${found.pr.number}/labels`;
-  await githubRequest(deps, "POST", labelsPath, { labels: ["ci:hold"] });
+  // ci:hold is the owner's gate; ci:queue under it marks the work finished, so
+  // removing the hold alone lets CI start when its merge turn comes.
+  await githubRequest(deps, "POST", labelsPath, { labels: ["ci:hold", "ci:queue"] });
   // Even an unanswered label write is read back once; never blindly replay it.
   const labels = await githubRequest(deps, "GET", labelsPath);
   if (!labels.ok || labels.status !== 200 || !Array.isArray(labels.json) || !labels.json.some((label) => label?.name === "ci:hold")) {

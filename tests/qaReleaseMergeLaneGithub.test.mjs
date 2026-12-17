@@ -360,3 +360,16 @@ test("exclusion inputs vouch for Dependabot only for its own signed commits on i
   // Another head prefix is never asked about.
   assert.equal(await read(restPull(), json(200, [signed(HEAD)]), { number: 12, headRefName: "claude/to-develop/x", headRefOid: HEAD }), false);
 });
+
+test("an open pull request's labels come back by name, so the lane can see the operator's ci:hold", async () => {
+  const { github, calls } = ports([
+    [is("POST", `${API}/graphql`), json(200, { data: { repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
+      graphqlPull({ labels: { nodes: [{ name: "ci:hold" }, { name: "dependencies" }] } }),
+      graphqlPull({ number: 13 }),
+    ] } } } })],
+  ]);
+  const [held, plain] = await github.listOpenDevelopPulls();
+  assert.deepEqual(held.labels, ["ci:hold", "dependencies"]);
+  assert.deepEqual(plain.labels, []);
+  assert.match(JSON.parse(calls[0].body).query, /labels\(first: 50\) \{ nodes \{ name \} \}/);
+});

@@ -2,8 +2,10 @@ import type { Prisma } from "@prisma/client";
 
 import {
   CI_ADMISSION_MAX_EVENTS,
+  CI_ADMISSION_QUEUE_LABEL,
   CI_ADMISSION_STATE_SETTING_KEY,
   ciAdmissionDraftsToCheck,
+  ciAdmissionReleaseRefusal,
   evaluateCiAdmission,
   parseCiAdmissionMode,
   parseCiAdmissionState,
@@ -170,17 +172,25 @@ async function round(deps: RoundDeps): Promise<CiAdmissionRoundOutcome> {
   const checks = new Map<number, CiAdmissionCheck>();
   let runners: CiRunnerOwner[] | null = null;
   let personReady: ReadonlySet<number> | null = null;
+  const failed = new Set<number>();
   try {
     openPulls = await github.openPulls();
     ({ keys: running, bases: runningBases, deploys } = await github.runningPulls());
-    const toCheck = ciAdmissionDraftsToCheck({ state: await readState(prisma), openPulls, running, runningBases, deploys, nowMs: now() });
+    const runningNumbers = new Set([...running].map((key) => Number(key.split("@")[0])));
+    // Ready pull requests into develop whose CI finished red leave the merge
+    // window; unread, a pull request keeps its place (the next round reads again).
+    if (github.headFailed) {
+      for (const pull of openPulls.filter((p) => !p.draft && p.base === "develop" && !runningNumbers.has(p.number))) {
+        if (await github.headFailed(pull).catch(() => false)) failed.add(pull.number);
+      }
+    }
+    const toCheck = ciAdmissionDraftsToCheck({ state: await readState(prisma), openPulls, running, runningBases, deploys, failed, nowMs: now() });
     for (const pull of toCheck) {
       checks.set(pull.number, await github.check(pull));
     }
     // Who holds runners now, per pull request; unread, every CI counts at its need.
     runners = await github.runnerUsage().catch(() => null);
     // Who marked the running ones ready; unread, nothing is sent back this round.
-    const runningNumbers = new Set([...running].map((key) => Number(key.split("@")[0])));
     personReady = await github
       .personReady(openPulls.filter((pull) => !pull.draft && runningNumbers.has(pull.number)).map((pull) => pull.number))
       .catch(() => null);
@@ -195,7 +205,7 @@ async function round(deps: RoundDeps): Promise<CiAdmissionRoundOutcome> {
     async (tx) => {
       await takeLock(tx);
       const state = await readState(tx);
-      const judged = evaluateCiAdmission({ state, openPulls, running, runningBases, deploys, checks, runners, personReady, nowMs: now(), shadow: mode === "shadow" });
+      const judged = evaluateCiAdmission({ state, openPulls, running, runningBases, deploys, checks, runners, personReady, failed, nowMs: now(), shadow: mode === "shadow" });
       // Shadow keeps what it would have done out of the reservations and statuses.
       await writeState(
         tx,
@@ -231,12 +241,28 @@ async function round(deps: RoundDeps): Promise<CiAdmissionRoundOutcome> {
         const cancelled = await github.cancelRuns(action.pull);
         if (cancelled > 0) extra.push({ at, kind: "held", number, shadow: false, detail: `cancelled_runs:${cancelled}` });
         await github.setStatus(action.pull.headSha, "pending", STATUS.waiting);
+        // Sent back, it keeps its turn: queued again, not work in progress.
+        // A failure leaves it "wip" for a person to queue again; it is said.
+        await github.setLabel?.(number, CI_ADMISSION_QUEUE_LABEL, true).catch((error: unknown) => {
+          extra.push({ at, kind: "failed", number, shadow: false, detail: `requeue:${code(error)}`.slice(0, 120) });
+        });
       } else if (action.kind === "cancel") {
         await github.cancelRuns(action.pull);
       } else if (action.kind === "update_branch") {
         await github.updateBranch(action.pull);
       } else if (action.kind === "release") {
+        // Read again just before the write: the list this round judged is seconds old.
+        const refusal = ciAdmissionReleaseRefusal(await github.pull(number), action.pull);
+        if (refusal !== null) {
+          extra.push({ at, kind: "failed", number, shadow: false, detail: `release_skipped:${refusal}` });
+          failedReleases.add(number);
+          continue;
+        }
         await github.markReady(action.pull);
+        // Its turn came: the queue label has done its work. A failure only leaves the label.
+        await github.setLabel?.(number, CI_ADMISSION_QUEUE_LABEL, false).catch((error: unknown) => {
+          extra.push({ at, kind: "failed", number, shadow: false, detail: `unlabel:${code(error)}`.slice(0, 120) });
+        });
         await github.setStatus(action.pull.headSha, "success", STATUS.granted);
       } else {
         await github.setStatus(action.headSha, "success", STATUS.granted);

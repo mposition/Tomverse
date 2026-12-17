@@ -185,3 +185,9 @@ test("a round that stops before listing still shows the pull requests as GitHub 
   await runQaReleaseMergeLaneRound(ENV, quiet.ports);
   assert.equal(quiet.calls.some((c) => c[0] === "list"), false);
 });
+
+test("a pull request on the operator's ci:hold is shown as a person's, not as one to fix", () => {
+  const verdicts = qaReleaseLaneVerdicts({ pulls: [pull(1, { labels: ["ci:hold"] })], exclusions: new Map([[1, { excluded: false }]]), excludingFiles: new Map(), pickNumber: null });
+  assert.equal(verdicts[0].status, "human");
+  assert.deepEqual(verdicts[0].reasons, ["ci_hold"]);
+});
