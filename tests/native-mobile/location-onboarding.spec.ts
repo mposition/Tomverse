@@ -10,8 +10,9 @@ test.beforeEach(async ({ page }) => {
       checkPermissions: async () => ({coarseLocation:sessionStorage.getItem('fixture-os-location') || 'prompt'}),
       requestPermissions: async options => {
         window.fixturePermissionOptions = options;
-        sessionStorage.setItem('fixture-os-location','granted');
-        return {coarseLocation:'granted'};
+        const decision = sessionStorage.getItem('fixture-os-decision') || 'granted';
+        sessionStorage.setItem('fixture-os-location', decision);
+        return {coarseLocation:decision};
       },
       getCurrentPosition: async () => ({coords:{latitude:-27.469,longitude:153.025,accuracy:500},timestamp:Date.now()})
     };`;
@@ -33,10 +34,14 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("first-launch disclosure enables current location after permission and sign-in", async ({ page }) => {
-  const disclosure = page.getByRole("dialog", { name: "현재 위치를 사용할까요?", exact: true });
+  const disclosure = page.getByRole("dialog", { name: "현재 위치", exact: true });
   await expect(disclosure).toContainText("AI 제공자에게 전달");
   await page.screenshot({ path: test.info().outputPath("location-consent-light.png") });
-  await disclosure.getByRole("button", { name: "위치 사용 허용", exact: true }).click();
+  // App Review 5.1.1(iv): one neutral action, nothing that postpones the OS request.
+  await expect(disclosure.getByRole("button")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(disclosure).toBeVisible();
+  await disclosure.getByRole("button", { name: "계속", exact: true }).click();
   await expect(disclosure).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { fixturePermissionOptions: unknown }).fixturePermissionOptions)).toEqual({ permissions: ["coarseLocation"] });
   await page.getByRole("button", { name: "Tomverse로 계속", exact: true }).click();
@@ -53,10 +58,14 @@ test("first-launch disclosure enables current location after permission and sign
   await expect(toggle).not.toBeChecked();
 });
 
-test("not now closes first-launch consent without requesting OS location", async ({ page }) => {
-  await page.getByRole("dialog").getByRole("button", { name: "나중에", exact: true }).click();
-  expect(await page.evaluate(() => sessionStorage.getItem("fixture-os-location"))).toBeNull();
+test("denying the OS request after Continue closes the disclosure and leaves location off", async ({ page }) => {
+  await page.evaluate(() => sessionStorage.setItem("fixture-os-decision", "denied"));
+  await page.getByRole("dialog", { name: "현재 위치", exact: true }).getByRole("button", { name: "계속", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "현재 위치", exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { fixturePermissionOptions: unknown }).fixturePermissionOptions)).toEqual({ permissions: ["coarseLocation"] });
   await page.getByRole("button", { name: "Tomverse로 계속", exact: true }).click();
   await page.getByRole("button", { name: "파일 첨부", exact: true }).click();
   await expect(page.getByRole("switch", { name: "현재 위치", exact: true })).not.toBeChecked();
+  await page.reload();
+  await expect(page.getByRole("dialog", { name: "현재 위치", exact: true })).toHaveCount(0);
 });
