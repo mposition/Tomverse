@@ -82,6 +82,8 @@ export function qaReleaseLaneVerdicts(input: {
       if (pull.isDraft) return { ...base, status: "draft" };
       const notReady = refusalReason(pull, "develop") as string | null;
       if (notReady !== null) {
+        // The operator's ci:hold: left to a person, like a gate path.
+        if (notReady === "ci_hold") return { ...base, status: "human", reasons: [notReady] };
         if (SETTLES.has(notReady)) return { ...base, status: "waiting", reasons: [notReady] };
         return { ...base, status: "fix", reasons: [notReady], failedChecks: notReady === "checks_failed" ? failedChecksOf(pull) : [] };
       }

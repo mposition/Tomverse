@@ -92,7 +92,8 @@ export async function checkIosPrebuild(root = repositoryRoot) {
   const packagePath = `${mobile}/ios/App/CapApp-SPM/Package.swift`;
   const packageSource = read(root, packagePath);
   const iosVersion = mobileRequire("@capacitor/ios/package.json").version;
-  assert.ok(packageSource.includes(`exact: "${iosVersion}"`), "Run cap:sync:ios with the installed iOS runtime.");
+  // Capacitor 9.1.1+ depends on the installed @capacitor/ios through a `capacitor-ios` symlink, so the runtime version is the installed one.
+  assert.ok(packageSource.includes('.package(name: "capacitor-ios", path: "symlinks/capacitor-ios")'), "Run cap:sync:ios with the installed iOS runtime.");
   const packages = [...packageSource.matchAll(/\.package\(name:\s*"([^"]+)",\s*path:\s*"([^"]+)"\)/g)];
   for (const [, name, relativePath] of packages) {
     assert.ok(existsSync(resolve(root, dirname(packagePath), relativePath, "Package.swift")), `SPM dependency ${name} cannot be resolved. Run npm ci and cap:sync:ios on this host.`);

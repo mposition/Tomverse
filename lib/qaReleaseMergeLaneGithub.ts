@@ -143,6 +143,7 @@ export function qaReleaseInstallationToken(
 
 const PULL_FIELDS = `
   number title createdAt baseRefName headRefName headRefOid isDraft isCrossRepository mergeable state
+  labels(first: 50) { nodes { name } }
   commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
     pageInfo { hasNextPage }
     nodes {
@@ -215,6 +216,16 @@ function rollupOf(pull: Record<string, unknown>): unknown[] {
   });
 }
 
+/** Label names from GraphQL's `labels { nodes { name } }`; none when GitHub gave none. */
+function labelsOf(raw: unknown): string[] {
+  const nodes = typeof raw === "object" && raw !== null ? (raw as { nodes?: unknown }).nodes : undefined;
+  if (!Array.isArray(nodes)) return [];
+  return nodes.flatMap((node) => {
+    const name = typeof node === "object" && node !== null ? (node as { name?: unknown }).name : undefined;
+    return typeof name === "string" ? [name] : [];
+  });
+}
+
 function pullOf(raw: unknown): QaReleaseLanePullRequest {
   const pull = record(raw);
   const number = pull.number;
@@ -231,6 +242,7 @@ function pullOf(raw: unknown): QaReleaseLanePullRequest {
     ...(typeof pull.isCrossRepository === "boolean" ? { isCrossRepository: pull.isCrossRepository } : {}),
     mergeable: str(pull.mergeable),
     state: str(pull.state),
+    labels: labelsOf(pull.labels),
     statusCheckRollup: rollupOf(pull),
   };
 }

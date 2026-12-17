@@ -171,7 +171,7 @@ export function HelpCentreHub({ lang, copy }: { lang: Language; copy: HelpLocale
                 <span className="min-w-0">
                   <span className="block font-bold">{words.title}</span>
                   {/* Phones keep title and steps only, so the by-feature guides start sooner. */}
-                  <span className="mt-1 hidden text-sm leading-6 text-zinc-600 dark:text-zinc-400 sm:block">{words.summary}</span>
+                  <span className="mt-0.5 line-clamp-1 text-xs leading-5 text-zinc-600 dark:text-zinc-400 sm:mt-1 sm:line-clamp-none sm:text-sm sm:leading-6">{words.summary}</span>
                   <span className="mt-1 block text-xs sm:mt-2 font-medium text-zinc-700 dark:text-zinc-300">{fill(ui.stepsAndMinutes, { steps: meta.steps.length, minutes: meta.minutes })}</span>
                 </span>
               </Link>

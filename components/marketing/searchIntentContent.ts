@@ -10,6 +10,13 @@ const attachmentGroupLabels: Record<ChatAttachmentUiGroup, string> = {
 const attachmentFormatGroups = Object.entries(chatAttachmentExtensionsByGroup())
   .filter(([, extensions]) => extensions.length > 0)
   .map(([group, extensions]) => ({ label: attachmentGroupLabels[group as ChatAttachmentUiGroup], extensions: extensions.map(extension => `.${extension}`) }));
+const guestAttachmentExtensions = new Set(Object.values(chatAttachmentExtensionsByGroup({ guest: true })).flat());
+const signedInOnlyExtensions = Object.values(chatAttachmentExtensionsByGroup()).flat()
+  .filter(extension => !guestAttachmentExtensions.has(extension)).map(extension => `.${extension}`);
+const listEn = (items: string[]) => items.length < 3 ? items.join(" and ") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+const guestFormatsEn = signedInOnlyExtensions.length
+  ? `any format listed above except ${listEn(signedInOnlyExtensions)}`
+  : "any format listed above";
 
 export const SEARCH_INTENT_SLUGS = [
   "compare-ai-models",
@@ -1014,7 +1021,7 @@ export const searchIntentPages: Record<SearchIntentSlug, Record<Language, Search
           "title": "Upload limits",
           "body": "Limits apply where attachments are available for your account or guest session.",
           "bullets": [
-            "Guest: 1 supported file per message, up to 5 MiB per file and 5 MiB total.",
+            `Guest: 1 file per message (${guestFormatsEn}), up to 5 MiB per file and 5 MiB total.`,
             "Signed-in account with attachment access: up to 10 files per message, 50 MiB per file and 100 MiB total."
           ]
         },

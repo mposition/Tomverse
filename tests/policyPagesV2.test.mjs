@@ -143,25 +143,27 @@ test("on a phone the effective date sits above the title, clear of the consent b
   assert.match(frame, /<div className="legal-meta">\s*\{date \? <span className="live"/);
 });
 
-test("on a phone the document tabs stay on one scrolling line and show the current tab", () => {
+test("on a phone the document tabs sit in a two-by-two grid and show every full name", () => {
   const phone = {};
   root.walkAtRules("media", (at) => {
     if (!/max-width:\s*640px/.test(at.params)) return;
     at.walkRules((rule) => rule.walkDecls((decl) => { (phone[rule.selector] ??= {})[decl.prop] = decl.value; }));
   });
-  // One line that scrolls sideways, instead of three wrapped rows above the title.
+  // Two columns, no sideways scroll that would cut a tab name at either edge.
   const strip = phone[".tv-page.tv-policy .pol-tabs"];
-  assert.equal(strip?.["flex-wrap"], "nowrap");
-  assert.equal(strip?.["overflow-x"], "auto");
+  assert.equal(strip?.display, "grid");
+  assert.equal(strip?.["grid-template-columns"], "repeat(2, minmax(0, 1fr))");
+  assert.equal(strip?.["overflow-x"], undefined);
+  assert.equal(phone[".tv-page.tv-policy .pol-tabs::-webkit-scrollbar"], undefined);
+  // A long name wraps inside its own tab instead of being clipped.
   const tab = phone[".tv-page.tv-policy .pol-tabs a"];
-  assert.equal(tab?.["flex-shrink"], "0");
-  assert.equal(tab?.["white-space"], "nowrap");
+  assert.equal(tab?.["white-space"], "normal");
+  assert.equal(tab?.["text-align"], "center");
   // The 44px touch height is kept.
   assert.equal(tab?.["min-height"], "44px");
-  // The current tab is brought into view by moving the strip, never the page.
+  // Nothing scrolls the strip any more.
   const chrome = source("components/marketing/v2/policy/PolicyChrome.tsx");
-  assert.match(chrome, /strip\.scrollLeft \+= activeBox\.left - stripBox\.left/);
-  assert.doesNotMatch(chrome, /scrollIntoView/);
+  assert.doesNotMatch(chrome, /scrollLeft|scrollIntoView/);
 });
 
 test("only the contents list scrolls, so the support card under it is never clipped", () => {
@@ -213,6 +215,8 @@ test("phone point titles are set as readable sentences, not as small uppercase t
 test("the English security card splits providers, lock and share links into labelled topics", () => {
   const section = infoPages.safety.en.sections.find((item) => item.title === "Security and data handling");
   assert.deepEqual(section.bullets.map((bullet) => bullet.split(": ")[0]), ["AI providers", "Conversation lock", "Share links"]);
+  // Each detail renders after its bold topic as its own sentence, so it starts with a capital.
+  for (const bullet of section.bullets) assert.match(bullet.split(": ")[1], /^[A-Z]/, bullet.split(": ")[0]);
   assert.match(section.body, /privacy policy/);
   assert.match(source("components/marketing/v2/policy/SafetyPage.tsx"), /section\.bullets \? <ul className="sf-topics">/);
   assert.match(source("components/marketing/v2/policy/policy-page.css"), /\.sf-topics \{/);
@@ -220,6 +224,25 @@ test("the English security card splits providers, lock and share links into labe
 
 test("desktop safety pillar cards size to their own content instead of the tallest card", () => {
   assert.match(css, /\.sf-pillars \{[^}]*grid-template-columns: repeat\(3,[^}]*align-items: start;/);
+});
+
+test("safety flow step labels and guard chips are no smaller than the node note text", () => {
+  const sizePx = (selector) => {
+    let px;
+    root.walkRules((rule) => {
+      if (rule.selector !== `.tv-page.tv-policy ${selector}`) return;
+      rule.walkDecls(/^font(-size)?$/, (decl) => {
+        const match = decl.value.match(/(\d*\.?\d+)rem/);
+        if (match) px = Number(match[1]) * 16;
+      });
+    });
+    return px;
+  };
+  const note = sizePx(".sf-node small");
+  assert.ok(note, "node note size not found");
+  assert.ok(sizePx(".sf-node .k") >= note, "step label is smaller than the note");
+  assert.ok(sizePx(".sf-chips span") >= note, "guard chip is smaller than the note");
+  assert.match(css, /\.sf-node \.k \{[^}]*color: var\(--ink-2\)/);
 });
 
 test("the safety page tells where a share link's expiry date is shown, and the shared page shows it", () => {

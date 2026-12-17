@@ -699,6 +699,14 @@ if (process.argv[1] && self === resolve(process.argv[1]) && (phase === "publish"
       if (created.status !== 201 || typeof created.body?.html_url !== "string") {
         throw new Error(`pull request was not created (HTTP ${created.status})`);
       }
+      // Finished, validated work: ci:queue lets CI admission start its CI when its merge turn
+      // comes. Without the label it waits as work in progress, so a refusal is said, not hidden.
+      if (Number.isSafeInteger(created.body?.number)) {
+        const labelled = await github("POST", `/issues/${created.body.number}/labels`, { labels: ["ci:queue"] }).catch(() => null);
+        if (labelled?.status !== 200) {
+          console.error(`The pull request ${created.body.html_url} was opened without ci:queue (HTTP ${labelled?.status ?? "unknown"}); add the label so its CI can start.`);
+        }
+      }
       return { url: created.body.html_url };
     },
   };

@@ -194,11 +194,11 @@ export const AMUX_DB_BOUNDARIES = {
     isolation: "read",
   },
   // A chunk of a resumed run's context file (docs/policy/amux-v22-result-transfer.md
-  // 10.1): setup + the attempt's binding + the file's rows (3 at most, the
-  // owner's answer with its two result rows or the prerequisites' results) + fence.
+  // 10.1): setup + the attempt's binding + the file's rows (7 at most: the
+  // prerequisites' results with their patches and settlement notes) + fence.
   v22ContextRead: {
     operation: "v22_context_read",
-    prismaCallCeiling: 6,
+    prismaCallCeiling: 10,
     isolation: "read",
   },
   deliveryAck: {

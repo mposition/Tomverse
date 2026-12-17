@@ -90,3 +90,9 @@ test("the operator's priority comes first, then the oldest; without one, the old
   // A number no longer open changes nothing.
   assert.deepEqual(order([99, 3]), [3, 1, 2, 4]);
 });
+
+test("a pull request the operator put on ci:hold is skipped, never merged, and holds nobody up", () => {
+  const result = pickQaReleaseLaneCandidate([pr(1, { labels: ["ci:hold"] }), pr(2)], judged([[1, CLEAR], [2, CLEAR]]));
+  assert.equal(result.pick?.number, 2);
+  assert.deepEqual(result.skipped, [{ number: 1, kind: "not_ready", reason: "ci_hold" }]);
+});

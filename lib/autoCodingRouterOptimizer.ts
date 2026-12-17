@@ -13,6 +13,7 @@ import {
     CODING_TASK_EVAL_BUDGET_SHARE,
     CODING_TASK_EVAL_DEADLINE_MS,
     codingGeneratorEvidence,
+    codingReplayedRoute,
     codingTaskEvalRunnerIsolated,
     withTaskEvaluationCost,
     type CodingTaskEvidence,
@@ -513,7 +514,7 @@ async function runCodingCycle(input: {
                 },
                 route: async (guidance, decision) => {
                     const routed = await routeWith(guidance, decision.routerInput, decision.id);
-                    return { value: routed.pick?.modelId ?? null, ...cost(input.routerPrices, routed.usage), provider: input.routerModel.provider };
+                    return { ...codingReplayedRoute(routed.pick), ...cost(input.routerPrices, routed.usage), provider: input.routerModel.provider };
                 },
                 answer: async (modelId, turn) => {
                     const model = answerModels.get(modelId);

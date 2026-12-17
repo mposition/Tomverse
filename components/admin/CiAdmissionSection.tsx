@@ -13,6 +13,7 @@ import { adminCiAdmissionMessages } from "@/lib/adminMessages/ciAdmission";
 import type { CiRunnerUsage } from "@/lib/ciRunnerUsage";
 import {
   CI_ADMISSION_MAX_CAPACITY,
+  CI_ADMISSION_MAX_MERGE_WINDOW,
   ciRunnerCount,
   type CiAdmissionEntryStatus,
   type CiAdmissionEvent,
@@ -148,6 +149,8 @@ const STATUS_BADGE: Record<CiAdmissionEntryStatus, string> = {
   updating: "bg-sky-400/15 text-sky-300",
   hold: "bg-amber-300/15 text-amber-300",
   held: "bg-rose-400/15 text-rose-300",
+  wip: "bg-zinc-800 text-zinc-500",
+  window: "bg-sky-400/15 text-sky-300",
 };
 
 /** One holder of runners in the running panel; `live` when its jobs were read from GitHub just now. */
@@ -520,6 +523,8 @@ export function CiAdmissionSection({ initial, canWrite }: { initial: View; canWr
     hold: m.statusHold,
     checking: m.statusChecking,
     held: m.statusHeld,
+    wip: m.statusWip,
+    window: m.statusWindow,
   };
 
   // A draft "next" in line whose latest release GitHub refused: each round
@@ -696,6 +701,30 @@ export function CiAdmissionSection({ initial, canWrite }: { initial: View; canWr
               aria-label={m.increase}
               disabled={!canWrite || busy || state.capacity >= CI_ADMISSION_MAX_CAPACITY}
               onClick={() => void send({ action: "set_capacity", capacity: state.capacity + 1 })}
+            >
+              +
+            </button>
+          </div>
+          <span className="text-xs text-zinc-400" title={m.mergeWindowHint}>{m.mergeWindow}</span>
+          <div className="inline-flex items-center rounded-lg border border-zinc-700">
+            <button
+              type="button"
+              className="h-8 w-8 text-zinc-400 hover:text-zinc-100 disabled:opacity-40"
+              aria-label={m.decreaseWindow}
+              disabled={!canWrite || busy || state.mergeWindow <= 0}
+              onClick={() => void send({ action: "set_merge_window", mergeWindow: state.mergeWindow - 1 })}
+            >
+              −
+            </button>
+            <span className="w-10 text-center font-mono text-sm text-zinc-100" data-testid="ci-admission-merge-window" title={m.mergeWindowHint}>
+              {state.mergeWindow}
+            </span>
+            <button
+              type="button"
+              className="h-8 w-8 text-zinc-400 hover:text-zinc-100 disabled:opacity-40"
+              aria-label={m.increaseWindow}
+              disabled={!canWrite || busy || state.mergeWindow >= CI_ADMISSION_MAX_MERGE_WINDOW}
+              onClick={() => void send({ action: "set_merge_window", mergeWindow: state.mergeWindow + 1 })}
             >
               +
             </button>

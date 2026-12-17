@@ -9,6 +9,15 @@
 
 ## 1. 켜기 전에 끝나 있어야 하는 것
 
+**상태 (2026-12-09):** 1~4는 끝났습니다. 운영자가 DPA에 서명했고, 처리 국가(미국)·학습 거부·30일 보관을
+고지에 채운 뒤 `SEMANTIC_SEARCH_PRIVACY_NOTICE_CONFIRMED = true`로 바꿨습니다. 대시보드 키는 둘 다 Production 키이고,
+의미 검색은 채팅과 같은 `COHERE_API_KEY`를 씁니다. rerank는 운영자가 보여 준 공식 단가가 있는 Rerank 5를 씁니다
+(Pro US$0.05, Fast US$0.02 / 1M tokens, 토큰 과금): `COHERE_RERANK_MODEL=rerank-v5.0-pro`,
+`COHERE_RERANK_MICROUSD_PER_MILLION_TOKENS=50000`, search unit 단가 변수는 빈 값입니다. embed도 공식 단가가 있는
+Embed 5 Pro(US$0.12 / 1M tokens, 텍스트·이미지 한 가격, 1024 차원 지원)를 씁니다: `COHERE_EMBED_MODEL=embed-v5.0-pro`, 텍스트·이미지
+단가 모두 `120000`, `COHERE_EMBED_DIMENSION=1024`. 예산은 일 `2000000`, 월 `20000000`. 2026-12-09 dev와 production Tomverse 서비스에 재배포 없이
+넣었습니다. 지연이 문제면 `rerank-v5.0-fast`와 `20000`으로 바꿉니다.
+
 | # | 할 일 | 누가 | 어디서 | 끝났다는 증거 |
 |---|---|---|---|---|
 | 1 | Cohere 계정에서 학습 사용 거부(opt-out) 설정 | 운영자 | Cohere 대시보드 › Settings | 설정 화면 캡처 또는 날짜 기록 |

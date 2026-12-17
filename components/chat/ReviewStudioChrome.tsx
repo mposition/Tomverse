@@ -264,8 +264,10 @@ export function ReviewUnsupportedProviders({ providers }: { providers: string[] 
   return <div className="review-unsupported-providers">{providers.map(provider => <div key={provider} role="status" data-testid="review-image-unsupported"><strong>{reviewProviderName(provider)}</strong><p>{c.unsupported}</p></div>)}</div>;
 }
 
-export function ReviewStudioWelcome({ starterGallery, onSeed, onHistory, cards, onStarter }: {
+export function ReviewStudioWelcome({ starterGallery, onSeed, onHistory, cards, onStarter, providers }: {
   starterGallery?: ReactNode; onSeed: (text: string) => void; onHistory?: () => void;
+  /** Providers taking part in the review; the illustration shows these rather than a fixed trio. */
+  providers?: readonly string[];
   cards?: readonly VisibleStarterCard[]; onStarter?: (id: string) => void;
 }) {
   const { lang, t } = useLanguage(); const c = reviewWorkspaceCopy[lang];
@@ -280,7 +282,7 @@ export function ReviewStudioWelcome({ starterGallery, onSeed, onHistory, cards, 
   return <div className="review-studio-welcome" data-testid="review-studio-welcome">
     <div className="review-canvas-intro"><span>{c.newReview}</span><small>{c.automatic}</small></div>
     <div className="review-editorial-intro"><div><h1>{c.welcome}</h1><p>{c.intro}</p></div>
-      <div className="review-perspectives" aria-hidden="true">{["openai", "anthropic", "google"].map((provider, index) => <div className={`review-perspective review-perspective-${index}`} key={provider}><div><Image loading="eager" unoptimized src={`/model-icons/${["chatgpt", "claude", "gemini"][index]}.png`} width={24} height={24} alt="" /><span>{reviewProviderName(provider)}</span><Check size={14} /></div><strong>{[c.documents.split("\n")[0], c.focus, c.results][index]}</strong><i /><i /></div>)}</div>
+      <div className="review-perspectives" aria-hidden="true" data-testid="review-perspectives">{(providers?.length ? providers : ["openai", "anthropic", "google"]).slice(0, 3).map((provider, index) => <div className={`review-perspective review-perspective-${index}`} key={provider} data-provider={provider}><div><ModelLogo provider={provider} size="sm" /><span>{reviewProviderName(provider)}</span><Check size={14} /></div><strong>{[c.documents.split("\n")[0], c.focus, c.results][index]}</strong><i /><i /></div>)}</div>
     </div>
     <div className="review-starter-heading"><strong>{c.start}</strong><small>{c.seedHint}</small></div>
     <div className="review-starter-grid">

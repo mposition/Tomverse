@@ -457,7 +457,9 @@ jobs:
               commit -q -m "$title"
           git -c core.hooksPath=/dev/null push \
             "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${BRANCH}"
-          url=$(gh pr create --draft --base develop --head "$BRANCH" --title "$title" --body-file "$body")
+          # The lane opens the PR only after the session finished: ci:queue lets CI
+          # admission start its CI when its merge turn comes.
+          url=$(gh pr create --draft --label ci:queue --base develop --head "$BRANCH" --title "$title" --body-file "$body")
           echo "number=$(gh pr view "$url" --json number -q .number)" >> "$GITHUB_OUTPUT"
 
   report:

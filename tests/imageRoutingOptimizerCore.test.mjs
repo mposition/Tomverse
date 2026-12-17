@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    IMAGE_CRITERIA_GENERATOR_SYSTEM,
     IMAGE_INTENT_MIN_EVAL_CASES,
     admitImageCriteria,
     admitImageCriteriaReport,
@@ -181,6 +182,23 @@ test("the image routing report counts decisions, outcomes per model and what peo
     assert.equal(report.models[0].modelId, "gpt-image-2", "most generations first");
 });
 
+test("fallbackShare counts router defaults, not provider failures, and the generator is told so", () => {
+    const at = (seconds) => new Date(Date.UTC(2026, 11, 13, 0, 0, seconds));
+    const report = summarizeImageRouting(
+        [{ source: "auto_chat", outcome: "image", imageModelId: "gemini-3.1-flash-image", preset: "standard", edit: false, followUp: false, modelFallback: false, linked: true }],
+        [
+            { modelId: "gemini-3.1-flash-image", preset: "standard", status: "failed", failurePhase: "provider_failed", attemptNumber: 1, startedAt: at(0), completedAt: null, costMicroUsd: null, signals: [] },
+            { modelId: "gemini-3.1-flash-image", preset: "standard", status: "failed", failurePhase: "provider_failed", attemptNumber: 2, startedAt: at(0), completedAt: null, costMicroUsd: null, signals: [] },
+        ],
+        { since: at(0), until: at(60) }
+    );
+    assert.equal(report.models[0].failed, 2);
+    assert.equal(report.models[0].retries, 1);
+    assert.equal(report.decisions.fallbackShare, 0, "provider failures are not router fallbacks");
+    assert.match(IMAGE_CRITERIA_GENERATOR_SYSTEM, /fallbackShare[^\n]*does not count provider failures/);
+    assert.match(IMAGE_CRITERIA_GENERATOR_SYSTEM, /never moved to another model automatically/);
+});
+
 test("the image routing report joins each linked decision to the models its group generated", () => {
     const at = (seconds) => new Date(Date.UTC(2026, 10, 20, 0, 0, seconds));
     const image = (imageModelId, linked, generatedModelIds) => ({
@@ -213,6 +231,21 @@ test("the image routing report joins each linked decision to the models its grou
         modelMatched: 1,
         mismatches: [{ decided: "dola-seedream", generated: "flux-3-image", count: 2 }],
     });
+});
+
+test("the image routing report says how many succeeded images got any signal", () => {
+    const at = (seconds) => new Date(Date.UTC(2026, 11, 13, 0, 0, seconds));
+    const row = (status, signals) => ({ modelId: "grok-image", preset: "standard", status, failurePhase: null, attemptNumber: 1, startedAt: at(0), completedAt: at(9), costMicroUsd: 30_000, signals });
+    const report = summarizeImageRouting(
+        [],
+        [row("succeeded", ["download"]), row("succeeded", []), row("succeeded", ["selected", "helpful"]), row("failed", [])],
+        { since: at(0), until: at(60) }
+    );
+    assert.deepEqual(report.reactions, { succeeded: 3, withSignal: 2, withSignalShare: 0.667 });
+    const quiet = summarizeImageRouting([], [row("succeeded", []), row("failed", [])], { since: at(0), until: at(60) });
+    assert.deepEqual(quiet.reactions, { succeeded: 1, withSignal: 0, withSignalShare: 0 }, "no reaction is reported as zero of N, not as missing");
+    const empty = summarizeImageRouting([], [], { since: at(0), until: at(60) });
+    assert.deepEqual(empty.reactions, { succeeded: 0, withSignal: 0, withSignalShare: 0 });
 });
 
 test("a target that cannot start hands the day to the next one in turn", async () => {

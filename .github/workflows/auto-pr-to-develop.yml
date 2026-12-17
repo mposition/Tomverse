@@ -139,11 +139,18 @@ jobs:
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # The marketing SEO agent pushes only a validated, finished commit: its PR
+          # joins CI admission's line at once. Any other branch is work in progress
+          # until its author adds ci:queue.
+          queue=()
+          case "$BRANCH" in marketing-agent/to-develop/*) queue=(--label ci:queue) ;; esac
           if ! gh pr create \
+            --draft \
+            "${queue[@]}" \
             --head "$BRANCH" \
             --base develop \
             --title "$BRANCH -> develop" \
-            --body "Auto-created by the Auto PR to Develop workflow. Auto-merge is not armed: green PRs are merged one at a time by the QA-release merge lane; one it leaves to a person is listed in Admin with the reason."; then
+            --body "Auto-created by the Auto PR to Develop workflow, as a draft: pull-request CI runs nothing on a draft. Add the ci:queue label (gh pr edit <number> --add-label ci:queue) when the branch is complete; CI admission marks it ready and CI starts when its merge turn comes. Do not mark it ready yourself. Auto-merge is not armed: green, non-draft PRs are merged one at a time by the QA-release merge lane; one it leaves to a person is listed in Admin with the reason."; then
             echo "::error::gh pr create failed for $BRANCH -> develop."
             exit 1
           fi

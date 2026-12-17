@@ -804,7 +804,8 @@ test("without a published privacy notice nothing is sent, whatever is configured
     const { user, fileIds } = await seedTwoFiles(RETURNS_DOC, SHIPPING_DOC);
     await turnOn("knowledgeEmbed");
     await turnOn("knowledgeRerank");
-    delete process.env.SEMANTIC_RETRIEVAL_TEST_NOTICE;
+    // The shipped notice is published, so the test withdraws it.
+    process.env.SEMANTIC_RETRIEVAL_TEST_NOTICE = "unpublished";
 
     assert.deepEqual(await embedKnowledgeChunks(), { considered: 0, embedded: 0 });
     const selection = await retrieveKnowledgeContext({ userId: user.id, fileIds, query: REFUND_QUESTION });

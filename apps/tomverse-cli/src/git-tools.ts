@@ -8,7 +8,7 @@ import { z } from "zod";
  */
 export type GitToolAction =
     | { kind: "commit"; message: string; paths: string[] }
-    | { kind: "publish"; remote?: string; remoteBranch?: string; pullRequest?: { title: string; body: string; base: string; draft: boolean; labels?: "ci:hold"[] } }
+    | { kind: "publish"; remote?: string; remoteBranch?: string; pullRequest?: { title: string; body: string; base: string; draft: boolean; labels?: ("ci:queue" | "ci:hold")[] } }
     /** Desktop's provider CLIs only (a tomverse-git block): a new branch from the fetched base with only these commits replayed. */
     | { kind: "branch"; name: string; base: string; remote?: string; commits: string[] };
 
@@ -34,7 +34,7 @@ const publishInput = z.object({
         body: z.string().max(8000),
         base: branch.describe("The branch the pull request merges into."),
         draft: z.boolean(),
-        labels: z.array(z.literal("ci:hold")).length(1).optional().describe("Include ci:hold when required by the repository."),
+        labels: z.array(z.enum(["ci:queue", "ci:hold"])).length(1).optional().describe("Include the label the repository requires for a finished pull request (ci:queue, or ci:hold)."),
     }).strict().optional().describe("Also open a pull request after the push (GitHub remotes only, through the person's signed-in gh)."),
 }).strict();
 

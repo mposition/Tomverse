@@ -21,6 +21,7 @@ import { useMarketingChatEntry } from "../../MarketingChatAvailability";
 import { PROVIDER_LABELS } from "../../ModelCatalogueSection";
 import { statusLinkLabel, statusNewTabCopy } from "../../statusLinkCopy";
 import { modelsPageContent } from "./modelsPageContent";
+import { localizedModelName } from "./modelName";
 import "../v2-pages.css";
 import "./models-page.css";
 
@@ -256,7 +257,7 @@ export function ModelsPage() {
               {shown.map((row) => <article key={row.model.id} className="m-card" data-model-id={row.model.id}>
                 <ProviderTile provider={row.model.provider} />
                 <div className="m-main">
-                  <h3>{row.model.name}</h3>
+                  <h3>{localizedModelName(row.model.name, lang)}</h3>
                   <p className="m-sub"><span>{row.providerLabel}</span></p>
                   <div className="m-tags">
                     <span className={`chip${row.model.minimumPlan === "Guest" ? " green" : row.model.minimumPlan === "Pro" ? " amber" : ""}`}>{copy.list.plans[row.model.minimumPlan]}</span>

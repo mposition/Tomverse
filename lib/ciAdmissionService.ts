@@ -10,6 +10,7 @@ import {
   ciAdmissionUnits,
   moveCiAdmissionEntry,
   reorderCiAdmissionQueue,
+  setCiAdmissionMergeWindow,
   type CiAdmissionMode,
   type CiAdmissionState,
 } from "@/lib/ciAdmissionCore";
@@ -55,7 +56,8 @@ export type CiAdmissionAdminChange =
   | { action: "reorder"; order: number[] }
   | { action: "move_top"; number: number }
   | { action: "move_bottom"; number: number }
-  | { action: "set_capacity"; capacity: number };
+  | { action: "set_capacity"; capacity: number }
+  | { action: "set_merge_window"; mergeWindow: number };
 
 /** Applies an operator's change under the admission lock and audits it; null when it no longer applies. */
 export async function changeCiAdmission(actor: AdminActor, change: CiAdmissionAdminChange): Promise<CiAdmissionState | null> {
@@ -78,6 +80,9 @@ async function applyCiAdmissionChange(actor: AdminActor, change: CiAdmissionAdmi
       const to = change.action === "move_top" ? "top" : "bottom";
       after = moveCiAdmissionEntry(before, change.number, to);
       summary = `Moved #${change.number} to the ${to} of the CI admission line.`;
+    } else if (change.action === "set_merge_window") {
+      after = setCiAdmissionMergeWindow(before, change.mergeWindow);
+      summary = `Set the CI admission merge window to ${change.mergeWindow} pull requests into develop.`;
     } else {
       after =
         Number.isInteger(change.capacity) && change.capacity >= 1 && change.capacity <= CI_ADMISSION_MAX_CAPACITY
@@ -96,8 +101,8 @@ async function applyCiAdmissionChange(actor: AdminActor, change: CiAdmissionAdmi
       summary,
       metadata: {
         change: change.action,
-        before: { capacity: before.capacity, queue: before.queue.map((entry) => entry.number) },
-        after: { capacity: after.capacity, queue: after.queue.map((entry) => entry.number) },
+        before: { capacity: before.capacity, mergeWindow: before.mergeWindow, queue: before.queue.map((entry) => entry.number) },
+        after: { capacity: after.capacity, mergeWindow: after.mergeWindow, queue: after.queue.map((entry) => entry.number) },
       },
     });
     return after;

@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { Language } from "@/lib/language";
 import { LOCALIZED_SEO_PATHS, localizedPath } from "@/lib/seo";
+import { MotionToggleIcon } from "../MotionToggleIcon";
 import type { PolicyDocument, PolicyPageCopy } from "./policyPageContent";
 
 // Pieces the four V2 policy pages share: the document tabs, the motion switch and
@@ -43,7 +44,7 @@ export function usePolicyMotion() {
 export function MotionToggle({ motion, copy }: { motion: ReturnType<typeof usePolicyMotion>; copy: PolicyPageCopy }) {
   if (motion.prefersReduced) return null;
   return <button type="button" className="policy-motion" data-testid="policy-motion-toggle" aria-pressed={motion.paused} onClick={motion.togglePaused}>
-    <span className="icon" aria-hidden="true">{motion.paused ? "▶" : "❚❚"}</span>{motion.paused ? copy.motionOn : copy.motionOff}
+    <MotionToggleIcon paused={motion.paused} />{motion.paused ? copy.motionOn : copy.motionOff}
   </button>;
 }
 
@@ -54,19 +55,7 @@ export function PolicyCrumb({ lang, copy, current }: { lang: Language; copy: Pol
 }
 
 export function PolicyTabs({ lang, copy, current }: { lang: Language; copy: PolicyPageCopy; current: PolicyDocument }) {
-  const nav = useRef<HTMLElement>(null);
-  // On a phone the tabs scroll sideways, so the current one may start off-screen (Refund is last).
-  // Centre it by moving the strip only, so the page itself never scrolls.
-  useEffect(() => {
-    const strip = nav.current;
-    const active = strip?.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!strip || !active || strip.scrollWidth <= strip.clientWidth) return;
-    // Rects, not offsetLeft: the strip is not positioned, so offsetLeft would count the page gutter too.
-    const stripBox = strip.getBoundingClientRect();
-    const activeBox = active.getBoundingClientRect();
-    strip.scrollLeft += activeBox.left - stripBox.left - (stripBox.width - activeBox.width) / 2;
-  }, [current]);
-  return <nav ref={nav} className="pol-tabs" aria-label={copy.tabsLabel}>
+  return <nav className="pol-tabs" aria-label={copy.tabsLabel}>
     {(Object.keys(DOCUMENT_PATHS) as PolicyDocument[]).map((document) => <Link key={document} href={documentHref(lang, document)}
       aria-current={document === current ? "page" : undefined}>{copy.tabs[document]}</Link>)}
   </nav>;
