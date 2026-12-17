@@ -9,7 +9,7 @@ import { adminApprovalErrorResponse } from "@/lib/adminApproval";
 import { assertRecentAdminAuthentication } from "@/lib/adminReauthentication";
 import { apiSecurityResponse, consumeApiRateLimit, readLimitedJson } from "@/lib/apiSecurity";
 import { authOptions } from "@/lib/auth";
-import { CI_ADMISSION_MAX_CAPACITY } from "@/lib/ciAdmissionCore";
+import { CI_ADMISSION_MAX_CAPACITY, CI_ADMISSION_MAX_MERGE_WINDOW } from "@/lib/ciAdmissionCore";
 import {
   changeCiAdmission,
   readCiAdmissionAdminView,
@@ -35,6 +35,7 @@ const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("move_top"), number: prNumber }).strict(),
   z.object({ action: z.literal("move_bottom"), number: prNumber }).strict(),
   z.object({ action: z.literal("set_capacity"), capacity: z.number().int().min(1).max(CI_ADMISSION_MAX_CAPACITY) }).strict(),
+  z.object({ action: z.literal("set_merge_window"), mergeWindow: z.number().int().min(0).max(CI_ADMISSION_MAX_MERGE_WINDOW) }).strict(),
   z.object({ action: z.literal("evaluate") }).strict(),
   // The operator's stop: back to draft and every run force-cancelled.
   z.object({ action: z.literal("stop"), number: prNumber }).strict(),

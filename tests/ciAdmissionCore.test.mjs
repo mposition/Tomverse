@@ -3,12 +3,15 @@ import test from "node:test";
 
 import {
   CI_ADMISSION_HOLD_LABEL,
+  CI_ADMISSION_QUEUE_LABEL,
+  CI_ADMISSION_DEFAULT_MERGE_WINDOW,
   CI_ADMISSION_RAMP_MS,
   CI_ADMISSION_WAIT_RECHECK_MS,
   CI_ADMISSION_RELEASE_GRACE_MS,
   CI_ADMISSION_UPDATE_RETRY_MS,
   ciAdmissionDraftsToCheck,
   ciAdmissionOrder,
+  ciAdmissionReleaseRefusal,
   ciAdmissionUnits,
   ciAdmissionReleasesBehind,
   ciAdmissionUpdatesBranchOf,
@@ -22,6 +25,7 @@ import {
   parseCiAdmissionMode,
   parseCiAdmissionState,
   reorderCiAdmissionQueue,
+  setCiAdmissionMergeWindow,
 } from "../lib/ciAdmissionCore.ts";
 
 const T0 = Date.parse("2026-10-21T02:00:00Z");
@@ -35,14 +39,16 @@ const pull = (number, overrides = {}) => ({
   headSha: sha(number),
   draft: true,
   fork: false,
-  labels: [],
+  // Finished work by default: the scenarios below were written before work in progress existed.
+  labels: [CI_ADMISSION_QUEUE_LABEL],
   ...overrides,
 });
 const clean = { conflict: false, behind: false };
 const checksFor = (pulls, check = clean) => new Map(pulls.map((p) => [p.number, check]));
 // The scenarios below were written in slots; the same proportions in runners keep their meaning.
 const SLOT_NEEDS = { develop: 1, main: 2, developPush: 1, mainPush: 2 };
-const state = (overrides = {}) => ({ ...emptyCiAdmissionState(), capacity: 3, needs: SLOT_NEEDS, ...overrides });
+// The merge window is off unless a scenario turns it on: the older ones judge runners alone.
+const state = (overrides = {}) => ({ ...emptyCiAdmissionState(), capacity: 3, needs: SLOT_NEEDS, mergeWindow: 0, ...overrides });
 const lineOf = (...numbers) => numbers.map((number) => ({ number, title: "", base: "develop", head: "", headSha: "", queuedAt: "2026-10-21T01:00:00.000Z", draft: true, status: "waiting" }));
 // Running pull_request runs of these pull requests, on their heads.
 const runs = (...pulls) => new Set(pulls.map((p) => ciRunKey(p.number, p.headSha)));
@@ -288,13 +294,13 @@ test("a stored slot state (version 2) becomes runners: order and events kept, bu
 
 test("in runners: two develop pull requests fit 40, a third waits; a develop deploy leaves room for one", () => {
   const open = [pull(1), pull(2), pull(3)];
-  const free = judge({ state: { ...emptyCiAdmissionState(), queue: lineOf(1, 2, 3) }, openPulls: open, checks: checksFor(open) });
+  const free = judge({ state: { ...emptyCiAdmissionState(), mergeWindow: 0, queue: lineOf(1, 2, 3) }, openPulls: open, checks: checksFor(open) });
   assert.deepEqual(kinds(free), ["release:1", "release:2"]);
   assert.equal(statuses(free)[3], "waiting");
   assert.equal(free.used, 30);
 
   const deploying = judge({
-    state: { ...emptyCiAdmissionState(), queue: lineOf(1, 2, 3) },
+    state: { ...emptyCiAdmissionState(), mergeWindow: 0, queue: lineOf(1, 2, 3) },
     openPulls: open,
     checks: checksFor(open),
     deploys: [{ branch: "develop", sha: "d".repeat(40), title: "Merge" }],
@@ -507,4 +513,107 @@ test("a round records the runners it read, and a stored state without a record s
 test("the line keeps every open pull request it handles, past the old 300", () => {
   const open = Array.from({ length: 350 }, (_, i) => pull(i + 1));
   assert.equal(ciAdmissionOrder([], open).length, 350);
+});
+
+// ---------------------------------------------------------------------------
+// Turns, not just runners (owner decision 2026-12-16): ci:queue and the merge window.
+// ---------------------------------------------------------------------------
+
+const roomy = (overrides = {}) => state({ capacity: 10, ...overrides });
+const wip = (number, overrides = {}) => pull(number, { labels: [], ...overrides });
+
+test("a draft without ci:queue is work in progress: it keeps its place, is never released, and holds nobody up", () => {
+  const pulls = [wip(1), pull(2)];
+  const judged = judge({ state: roomy(), openPulls: pulls, checks: checksFor(pulls) });
+  assert.deepEqual(kinds(judged), ["release:2"]);
+  assert.deepEqual(statuses(judged), { 1: "wip", 2: "next" });
+  assert.deepEqual(judged.state.queue.map((e) => e.number), [1, 2]);
+  // GitHub is not asked about it either.
+  assert.deepEqual(ciAdmissionDraftsToCheck({ state: roomy(), openPulls: pulls, running: new Set(), nowMs: T0 }).map((p) => p.number), [2]);
+});
+
+test("a work-in-progress draft's replayed run is still cancelled", () => {
+  const draft = wip(1);
+  const judged = judge({ state: roomy(), openPulls: [draft], running: runs(draft) });
+  assert.deepEqual(kinds(judged), ["cancel:1"]);
+  assert.equal(statuses(judged)[1], "wip");
+});
+
+test("the merge window: queued drafts into develop wait while it is full of ready pull requests", () => {
+  const ready = [pull(1, { draft: false }), pull(2, { draft: false })];
+  const drafts = [pull(3), pull(4)];
+  const judged = judge({ state: roomy({ mergeWindow: 2 }), openPulls: [...ready, ...drafts], checks: checksFor(drafts) });
+  assert.deepEqual(kinds(judged), []);
+  assert.deepEqual(statuses(judged), { 1: "done", 2: "done", 3: "window", 4: "window" });
+});
+
+test("the merge window: a ready pull request whose CI failed gives its place to the next draft", () => {
+  const ready = [pull(1, { draft: false }), pull(2, { draft: false })];
+  const drafts = [pull(3), pull(4)];
+  const judged = judge({ state: roomy({ mergeWindow: 2 }), openPulls: [...ready, ...drafts], checks: checksFor(drafts), failed: new Set([1]) });
+  assert.deepEqual(kinds(judged), ["release:3"]);
+  assert.deepEqual(statuses(judged), { 1: "done", 2: "done", 3: "next", 4: "window" });
+});
+
+test("the merge window fills with the drafts released in the same round, in line order", () => {
+  const drafts = [pull(1), pull(2), pull(3)];
+  const judged = judge({ state: roomy({ mergeWindow: 2 }), openPulls: drafts, checks: checksFor(drafts) });
+  assert.deepEqual(kinds(judged), ["release:1", "release:2"]);
+  assert.equal(statuses(judged)[3], "window");
+});
+
+test("the merge window is develop's: a release into main is not held by it", () => {
+  const ready = pull(1, { draft: false });
+  const release = pull(2, { base: "main", head: "release/train-20261216-0800" });
+  const judged = judge({ state: roomy({ mergeWindow: 1 }), openPulls: [ready, release], checks: checksFor([release]) });
+  assert.deepEqual(kinds(judged), ["release:2"]);
+});
+
+test("a window of 0 is no window: runners alone decide, as before", () => {
+  const ready = [pull(1, { draft: false }), pull(2, { draft: false }), pull(3, { draft: false })];
+  const draft = pull(4);
+  const judged = judge({ state: roomy({ mergeWindow: 0 }), openPulls: [...ready, draft], checks: checksFor([draft]) });
+  assert.deepEqual(kinds(judged), ["release:4"]);
+});
+
+test("a ready pull request a bot made ready past the window goes back to draft; a person's ready stands", () => {
+  const first = pull(1, { draft: false });
+  const second = pull(2, { draft: false });
+  const input = { state: roomy({ mergeWindow: 1 }), openPulls: [first, second], running: runs(second), runners: [] };
+  const byBot = judge({ ...input, personReady: new Set() });
+  assert.deepEqual(kinds(byBot), ["hold:2"]);
+  assert.equal(byBot.state.events.at(-1).detail, "merge_window");
+  const byPerson = judge({ ...input, personReady: new Set([2]) });
+  assert.deepEqual(kinds(byPerson), []);
+  assert.equal(statuses(byPerson)[2], "running");
+  // Unread runners or readiness: nothing is sent back.
+  assert.deepEqual(kinds(judge({ ...input, runners: null, personReady: new Set() })), []);
+  assert.deepEqual(kinds(judge({ ...input, personReady: null })), []);
+});
+
+test("the stored state keeps the merge window; one stored before it gets the default", () => {
+  const judged = judge({ state: roomy({ mergeWindow: 3 }), openPulls: [] });
+  assert.equal(judged.state.mergeWindow, 3);
+  const { mergeWindow, ...older } = emptyCiAdmissionState();
+  assert.equal(mergeWindow, CI_ADMISSION_DEFAULT_MERGE_WINDOW);
+  assert.equal(parseCiAdmissionState(JSON.stringify(older)).mergeWindow, CI_ADMISSION_DEFAULT_MERGE_WINDOW);
+  assert.equal(CI_ADMISSION_DEFAULT_MERGE_WINDOW, 2);
+});
+
+test("the operator sets the merge window within 0..20", () => {
+  assert.equal(setCiAdmissionMergeWindow(emptyCiAdmissionState(), 0).mergeWindow, 0);
+  assert.equal(setCiAdmissionMergeWindow(emptyCiAdmissionState(), 5).mergeWindow, 5);
+  for (const bad of [-1, 21, 1.5]) assert.equal(setCiAdmissionMergeWindow(emptyCiAdmissionState(), bad), null);
+});
+
+test("read again just before the ready: a hold, a lost ci:queue, a new head, a ready or a close wins", () => {
+  const judged = pull(7);
+  const fresh = (overrides) => ({ pull: { ...judged, ...overrides }, open: true });
+  assert.equal(ciAdmissionReleaseRefusal(fresh({}), judged), null);
+  assert.equal(ciAdmissionReleaseRefusal(null, judged), "closed");
+  assert.equal(ciAdmissionReleaseRefusal({ ...fresh({}), open: false }, judged), "closed");
+  assert.equal(ciAdmissionReleaseRefusal(fresh({ draft: false }), judged), "already_ready");
+  assert.equal(ciAdmissionReleaseRefusal(fresh({ labels: [CI_ADMISSION_QUEUE_LABEL, CI_ADMISSION_HOLD_LABEL] }), judged), "ci_hold");
+  assert.equal(ciAdmissionReleaseRefusal(fresh({ labels: [] }), judged), "not_queued");
+  assert.equal(ciAdmissionReleaseRefusal(fresh({ headSha: "f".repeat(40) }), judged), "head_moved");
 });

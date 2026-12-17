@@ -32,6 +32,8 @@ export type QaReleaseLanePullRequest = {
   isCrossRepository?: boolean;
   mergeable: string;
   state?: string;
+  /** Label names; a pull request carrying ci:hold is the operator's and never merged (refusalReason). */
+  labels?: string[];
   statusCheckRollup: unknown[];
 };
 

@@ -15,7 +15,7 @@ export const pullRequestDraft = z.object({
   body: z.string().max(8_000).refine((text) => !text.includes("\0"), "Invalid body"),
   base: gitBranchName,
   draft: z.boolean(),
-  labels: z.array(z.literal("ci:hold")).length(1).optional(),
+  labels: z.array(z.enum(["ci:queue", "ci:hold"])).length(1).optional(),
 }).strict();
 export type PullRequestDraft = z.infer<typeof pullRequestDraft>;
 

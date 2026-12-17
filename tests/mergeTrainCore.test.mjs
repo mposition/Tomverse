@@ -4,6 +4,8 @@ import { test } from "node:test";
 import {
   checksVerdict,
   deploymentOutcome,
+  hasHoldLabel,
+  HOLD_LABEL,
   inFlightDeployments,
   laneState,
   parseTrainState,
@@ -373,4 +375,17 @@ test("lane updates keep the other lane and the untouched fields", () => {
   assert.deepEqual(laneState({ lanes: {} }, "develop"), { awaiting: null, latch: null, merging: null });
   // What is written must read back through the same validation.
   assert.deepEqual(parseTrainState(JSON.stringify(state)), state);
+});
+
+test("the operator's ci:hold keeps the merge train and the lane off a pull request, in either label shape", () => {
+  assert.equal(HOLD_LABEL, "ci:hold");
+  assert.equal(hasHoldLabel({ labels: [{ name: "ci:hold" }] }), true);
+  assert.equal(hasHoldLabel({ labels: ["dependencies", "ci:hold"] }), true);
+  assert.equal(hasHoldLabel({ labels: [{ name: "ci:queue" }] }), false);
+  assert.equal(hasHoldLabel({}), false);
+  const held = pr(1, "2026-10-01T00:00:00Z", { labels: [{ name: "ci:hold" }] });
+  assert.equal(refusalReason(held, "develop"), "ci_hold");
+  const picked = pickNextPullRequest([held, pr(2, "2026-10-02T00:00:00Z")], "develop");
+  assert.equal(picked.pick?.number, 2);
+  assert.deepEqual(picked.skipped, [{ number: 1, reason: "ci_hold" }]);
 });

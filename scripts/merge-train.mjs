@@ -243,7 +243,7 @@ function environmentDeployments(environment) {
   });
 }
 
-const PR_FIELDS = "number,title,state,isDraft,createdAt,baseRefName,headRefOid,mergeable,statusCheckRollup";
+const PR_FIELDS = "number,title,state,isDraft,createdAt,baseRefName,headRefOid,mergeable,statusCheckRollup,labels";
 
 function openPullRequests(branch) {
   const pullRequests = runJson("gh", [
