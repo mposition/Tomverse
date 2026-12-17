@@ -7,7 +7,7 @@ workflows:
     max_build_duration: 45
     environment:
       node: "24.11.0"
-      xcode: "26.6"
+      xcode: "27.1"
     scripts:
       - &ios_install
         name: Install locked dependencies
@@ -52,7 +52,7 @@ workflows:
       app_store_connect: Tomverse Codemagic Signing
     environment: &ios_testflight_environment
       node: "24.11.0"
-      xcode: "26.6"
+      xcode: "27.1"
       ios_signing:
         provisioning_profiles:
           - tomverse-app-store-apple-signin
