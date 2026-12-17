@@ -44,3 +44,17 @@ test("support info card labels stay readable on a 320px screen in every language
   assert.match(label[1], /\btext-zinc-700\b/);
   assert.match(label[1], /\bdark:text-zinc-200\b/);
 });
+
+test("support form marks the email and message fields as required in every language", () => {
+  const markers = supportSource.match(/"requiredMarker": "[^"]+"/g) ?? [];
+  const traceLabels = supportSource.match(/"traceInput": "[^"]+"/g) ?? [];
+  assert.ok(traceLabels.length > 0);
+  assert.equal(markers.length, traceLabels.length, "every language has a required marker");
+  assert.match(koBlock(), /"requiredMarker": "필수"/);
+
+  const visibleMarker = /\{page\.(emailInput|messageInput)\}\n\s+<span data-testid="support-required-marker"[^>]*>\(\{page\.requiredMarker\}\)<\/span>/g;
+  assert.deepEqual([...supportSource.matchAll(visibleMarker)].map((m) => m[1]), ["emailInput", "messageInput"]);
+  // The native attribute is what announces the requirement to assistive technology.
+  assert.match(supportSource, /type="email"\n\s+required\n/);
+  assert.match(supportSource, /<textarea\n\s+required\n/);
+});
