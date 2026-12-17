@@ -11,8 +11,10 @@ const input = { email: credential.email, code: "654321", platform: "android", ap
 
 test("store credential is disabled by default and invalid/expired configuration fails closed", () => {
   assert.equal(readMobileStoreReviewCredential({}, now), null);
-  for (const value of [null, {}, { ...credential, codeHash: "plain-secret" }, { ...credential, validUntil: new Date(now).toISOString() }, { ...credential, validUntil: new Date(now + 32 * 86400000).toISOString() }]) assert.equal(readMobileStoreReviewCredential(env(value), now), null);
+  for (const value of [null, {}, { ...credential, codeHash: "plain-secret" }, { ...credential, validUntil: new Date(now).toISOString() }, { ...credential, validUntil: new Date(now + 63 * 86400000).toISOString() }]) assert.equal(readMobileStoreReviewCredential(env(value), now), null);
   assert.ok(readMobileStoreReviewCredential(env(credential), now));
+  // A prepared credential lives 60 days (owner 2026-12-17); the ceiling is 62.
+  assert.ok(readMobileStoreReviewCredential(env({ ...credential, validUntil: new Date(now + 60 * 86400000).toISOString() }), now));
 });
 
 test("only the intended account, app and build accept the salted code", () => {

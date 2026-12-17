@@ -38,8 +38,10 @@ test("first-run permission is coarse, deduplicated and activates only after sign
   assert.ok(!saved.includes("latitude")); assert.ok(!saved.includes("153.025"));
 });
 
-test("declining first-run consent suppresses automatic location reads and survives restart", async () => {
-  const app = fixture(); app.skip();
+test("declining the first-run OS request suppresses automatic location reads and survives restart", async () => {
+  const app = fixture();
+  app.plugin.requestPermissions = async () => ({ coarseLocation: "denied" });
+  await assert.rejects(app.accept(), /denied/);
   const restarted = fixture(app.saved); restarted.setPermission("granted");
   assert.equal(restarted.needsPrompt(), false);
   restarted.location.setIdentity("account-a"); await tick();
@@ -95,4 +97,16 @@ test("revoked OS permission and browser previews never auto-acquire location", a
   assert.deepEqual(restarted.requests, []); assert.deepEqual(restarted.reads, []);
   const web = fixture(storage(), false); web.location.setIdentity("account-a");
   assert.equal(web.needsPrompt(), false); await web.accept(); assert.deepEqual(web.requests, []);
+});
+
+test("App Review 5.1.1(iv): the pre-permission sheet only continues to the OS request", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { mobileLocationConsentCopy } = await import("../locales/mobileLocationConsent.ts");
+  for (const [language, copy] of Object.entries(mobileLocationConsentCopy)) {
+    assert.deepEqual(Object.keys(copy).sort(), ["control", "description", "proceed", "title"], language);
+    assert.doesNotMatch(copy.proceed, /allow|erlauben|autoriser|permitir|允许|允許|허용/iu, language);
+  }
+  const source = await readFile(new URL("../apps/mobile/src/NativeLocationOnboarding.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /onClose=|closeLabel=|\.skip\(/u, "no way to dismiss or postpone the OS request");
+  assert.equal(source.match(/<button\b/gu)?.length, 1, "a single Continue action");
 });

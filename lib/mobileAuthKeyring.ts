@@ -20,6 +20,10 @@ const credentialSchema = z.object({
 }).strict();
 export type MobileStoreReviewCredential = z.infer<typeof credentialSchema>;
 
+/** App Review can take weeks, so a credential lives 60 days (owner 2026-12-17); later expiries are refused. */
+export const MOBILE_STORE_REVIEW_CREDENTIAL_DAYS = 60;
+const MAX_CREDENTIAL_MS = (MOBILE_STORE_REVIEW_CREDENTIAL_DAYS + 2) * 86_400_000;
+
 /** One operator-managed, submission-scoped credential; disabled by default. */
 export function readMobileStoreReviewCredential(env: Record<string, string | undefined> = process.env, now = Date.now(), platform: "android" | "ios" = "android"): MobileStoreReviewCredential | null {
   const enabled = platform === "ios" ? env.MOBILE_STORE_REVIEW_IOS_ENABLED : env.MOBILE_STORE_REVIEW_ENABLED;
@@ -30,7 +34,7 @@ export function readMobileStoreReviewCredential(env: Record<string, string | und
     if (!parsed.success) return null;
     if (!parsed.data.email.startsWith(platform === "ios" ? "appstore-review" : "play-review")) return null;
     const expiry = Date.parse(parsed.data.validUntil);
-    if (expiry <= now || expiry > now + 31 * 86_400_000) return null;
+    if (expiry <= now || expiry > now + MAX_CREDENTIAL_MS) return null;
     return parsed.data;
   } catch { return null; }
 }
