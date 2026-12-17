@@ -6,6 +6,7 @@ import {
     CODING_ROUTER_SYNTHESIZER_SYSTEM,
     CODING_TASK_EVAL_BUDGET_SHARE,
     codingGeneratorEvidence,
+    codingReplayedRoute,
     codingTaskEvalRunnerIsolated,
     withTaskEvaluationCost,
 } from "../lib/autoCodingRouterOptimizerCore.ts";
@@ -137,4 +138,12 @@ test("the task evaluation's calls count in the cycle's cost coverage", () => {
     assert.equal(unknown.knownMicroUsd, 130, "an unknown call's worst case is spend, not known cost");
     assert.equal(unknown.started, unknown.completed);
     assert.deepEqual(withTaskEvaluationCost(coverage, []), coverage);
+});
+
+test("a replayed coding route keeps the router's reason and topic with its pick", () => {
+    assert.deepEqual(
+        codingReplayedRoute({ modelId: "model-a", reason: "Needs careful concurrency analysis.", topic: "race fix" }),
+        { value: "model-a", reason: "Needs careful concurrency analysis.", topic: "race fix" }
+    );
+    assert.deepEqual(codingReplayedRoute(null), { value: null, reason: null, topic: null });
 });
