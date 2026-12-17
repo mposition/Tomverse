@@ -7,10 +7,15 @@ been checked locally; the first hosted build is recorded below.
 ## Repository and workflow
 
 The repository-root `codemagic.yaml` defines `ios-simulator` (display name
-`Tomverse iOS Simulator`). It uses a Mac mini M2, Node 22.22.2 and Xcode 26.6,
+`Tomverse iOS Simulator`). It uses a Mac mini M2, Node 24.11.0 and Xcode 27.1,
 with a 45-minute timeout. It installs locked dependencies, generates and checks
 the iOS bundle, runs the preparation and billing-boundary tests, compiles without signing and packages
 the Simulator application. There are no automatic triggers or publishing steps.
+
+Build 1.0.21 (17), uploaded on 2026-12-17 with Xcode 26.6, received ITMS-90725:
+from April 2027 App Store Connect accepts only builds made with the iOS 27 SDK
+(Xcode 27+). All workflows therefore use Xcode 27.1. Confirm the first Xcode 27
+signed build on TestFlight before submitting it.
 
 Repository: `https://github.com/mposition/Tomverse`.
 Prepared branch: `codex/to-develop/ios-android-design-parity`, including the
@@ -376,7 +381,7 @@ References: [HTTPS callback requirements](https://developer.apple.com/documentat
 ## Local verification
 
 Machine: local Windows PC. Shell: PowerShell. Directory: repository root.
-Prerequisites: Node 22 and installed repository dependencies. No production
+Prerequisites: Node 22 (Node 24 for `cap sync`) and installed repository dependencies. No production
 credentials are required; these checks do not run a cloud build.
 
 ```powershell
@@ -423,5 +428,5 @@ after Apple approval in the same chat. The submitted version uses
 - [Adding an app and limiting GitHub repository access](https://docs.codemagic.io/getting-started/adding-apps/)
 - [Using YAML and manually selecting a branch/workflow](https://docs.codemagic.io/yaml-basic-configuration/yaml-getting-started/)
 - [Personal-account free M2 minutes](https://docs.codemagic.io/billing/pricing/)
-- [Xcode 26.6 build image](https://docs.codemagic.io/specs-macos/xcode-26-6/)
+- [Xcode 27.1 build image](https://docs.codemagic.io/specs-macos/xcode-27-1/)
 - [Unsigned iOS Simulator builds](https://docs.codemagic.io/yaml-code-signing/ios-simulator-builds/)
