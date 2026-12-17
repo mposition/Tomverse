@@ -256,9 +256,10 @@ test("CI admission's round marks the approved draft ready after its line, and on
       assert.deepEqual(await approve(card, ON), { applied: true, outcome: "approved" });
       await tx.appSetting.deleteMany({ where: { key: CI_ADMISSION_STATE_SETTING_KEY } });
       const agentDraft = { number: card.prNumber, nodeId: "PR_agent", title: "agent", base: "develop", head: card.ref,
-        headSha: HEAD, draft: true, fork: false, labels: [] };
+        headSha: HEAD, draft: true, fork: false, labels: [] as string[] };
+      // A finished draft waiting its turn carries ci:queue; without it, it is work in progress and holds nobody up.
       const lineDraft = { number: 1, nodeId: "PR_line", title: "line", base: "develop", head: "claude/to-develop/x",
-        headSha: "1".repeat(40), draft: true, fork: false, labels: [] };
+        headSha: "1".repeat(40), draft: true, fork: false, labels: ["ci:queue"] };
       const fake = (pulls: typeof agentDraft[], deploys: { branch: string; sha: string; title: string }[]) => {
         const readied: number[] = [];
         const github = {
