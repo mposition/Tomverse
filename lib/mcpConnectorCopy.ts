@@ -35,7 +35,7 @@ const ko: Copy = {
   scopes: "허용할 권한", scopesHelp: "이 연결이 접근할 수 있는 범위를 고르세요. 나중에 다시 연결해 바꿀 수 있습니다.", scopesRequired: "권한을 하나 이상 고르세요.", scopesLimit: "한 연결에 권한은 최대 64개까지 고를 수 있습니다.", grantedScopes: "허용한 권한",
   oauthHelp: "서비스로 이동해 이 연결을 인증합니다. 요청되는 권한을 확인하세요. 토큰은 서버에만 보관합니다.",
   verified: "외부 서비스에서 실제 결과를 확인했습니다", verifiedCompleted: "실행 완료를 확인", verifiedNotExecuted: "실행되지 않았음을 확인",
-  title: "플러그인", subtitle: "사용하는 도구를 Chat에 연결하고, 접근과 실행을 관리하세요.",
+  title: "플러그인", subtitle: "사용하는 도구를 채팅에 연결하고, 접근과 실행을 관리하세요.",
   all: "전체 플러그인", connected: "연결됨", approvals: "승인 대기", myConnections: "내 연결",
   search: "플러그인 검색", add: "MCP 연결 추가", connect: "연결", disconnect: "연결 해제", reconnect: "재인증",
   manage: "권한 관리", save: "권한 저장", cancel: "취소", approve: "이 작업 실행 승인", reject: "거절",
