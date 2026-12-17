@@ -45,7 +45,7 @@ prepared -> submitted -> waiting_for_review -> in_review
 ```
 
 - `prepared`: credential is created and verified but not yet exposed to the store.
-- `submitted`, `waiting_for_review`, `in_review`, and `unresolved`: the submission is active. A daily job extends `validUntil` to at least 14 days from the check time and performs the synthetic login.
+- `submitted`, `waiting_for_review`, `in_review`, and `unresolved`: the submission is active. A prepared credential is valid for 60 days (owner decision 2026-12-17), which covers a slow review without a daily extension; the server refuses an expiry more than 62 days ahead. A daily job, where provisioned, performs the synthetic login.
 - `accepted`: revoke within 24 hours after the release decision is confirmed.
 - `rejected`: revoke or rotate before resubmission. Never silently reuse the previous secret.
 - `withdrawn`: revoke within 24 hours.

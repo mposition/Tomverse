@@ -37,3 +37,11 @@ test("terminal, expired or rotated iOS credentials refuse existing sessions with
   }
   assert.equal(mobileStoreReviewSessionAllowed({ id: "ordinary", email: "member@example.com", plan: "Free" }, {}, now), true);
 });
+
+test("a review credential lives 60 days, so a slow App Review does not outlast it", () => {
+  const at = (days: number) => ({ ...environment, MOBILE_STORE_REVIEW_IOS_CREDENTIAL_JSON: JSON.stringify({ ...ios, validUntil: new Date(now + days * 86400000).toISOString() }) });
+  assert.equal(readMobileStoreReviewCredential(at(60), now, "ios")?.userId, ios.userId);
+  assert.equal(readMobileStoreReviewCredential(at(60), now + 30 * 86400000, "ios")?.userId, ios.userId);
+  assert.equal(readMobileStoreReviewCredential(at(63), now, "ios"), null);
+  assert.equal(readMobileStoreReviewCredential(at(60), now + 60 * 86400000, "ios"), null);
+});

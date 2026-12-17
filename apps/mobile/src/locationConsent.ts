@@ -71,9 +71,6 @@ export function createNativeLocationConsent(
   return {
     location,
     needsPrompt: () => native && !consent.offered,
-    skip: () => {
-      consent.offered = true; consent.unclaimedGrant = false; save();
-    },
     accept: () => {
       if (!native) return Promise.resolve();
       if (accepting) return accepting;

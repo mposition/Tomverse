@@ -16,7 +16,9 @@ store's private app-access instructions. The existing code-request screen return
 its usual success state without sending mail for this one configured address.
 
 Allowed states are `prepared`, `submitted`, `in_review` and `unresolved`.
-Malformed, expired, terminal-state and more-than-31-day credentials fail closed.
+Malformed, expired, terminal-state and more-than-62-day credentials fail closed.
+A prepared credential lives 60 days (owner decision 2026-12-17: App Review took
+about a month and a 14-day credential expired before the reviewer signed in).
 Rotate the salt and code per submission. Apply the existing daily readback and
 rolling-extension runbook before activating a real submission; this patch does
 not provision that schedule or its alert destinations.
