@@ -7,7 +7,7 @@ been checked locally; the first hosted build is recorded below.
 ## Repository and workflow
 
 The repository-root `codemagic.yaml` defines `ios-simulator` (display name
-`Tomverse iOS Simulator`). It uses a Mac mini M2, Node 22.22.2 and Xcode 26.6,
+`Tomverse iOS Simulator`). It uses a Mac mini M2, Node 24.11.0 and Xcode 26.6,
 with a 45-minute timeout. It installs locked dependencies, generates and checks
 the iOS bundle, runs the preparation and billing-boundary tests, compiles without signing and packages
 the Simulator application. There are no automatic triggers or publishing steps.
@@ -376,7 +376,7 @@ References: [HTTPS callback requirements](https://developer.apple.com/documentat
 ## Local verification
 
 Machine: local Windows PC. Shell: PowerShell. Directory: repository root.
-Prerequisites: Node 22 and installed repository dependencies. No production
+Prerequisites: Node 22 (Node 24 for `cap sync`) and installed repository dependencies. No production
 credentials are required; these checks do not run a cloud build.
 
 ```powershell

@@ -76,7 +76,7 @@ in the Mac/iPhone list below. The other UI scenarios also run in WebKit.
 ## Clean remote Mac setup
 
 Machine: the selected remote Mac. Shell: zsh. Directory: the extracted source or
-checkout root containing package.json. Prerequisites: Node 22.x, Xcode 26+ selected
+checkout root containing package.json. Prerequisites: Node 24.x (the Capacitor 9 CLI requires it), Xcode 26+ selected
 as the active developer directory, the Xcode license/first-launch setup completed
 and an installed iOS Simulator SDK. A cloud build account is not configured by
 these scripts. No Apple signing identity or production credentials are needed for

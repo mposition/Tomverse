@@ -13,7 +13,8 @@ const packageJson = JSON.parse(readFileSync(new URL("../package.json", import.me
 test("Codemagic YAML parses and uses the supported macOS build tools", () => {
   assert.deepEqual(document.errors, []);
   assert.equal(workflow.instance_type, "mac_mini_m2");
-  assert.ok(Number(workflow.environment.node.split(".")[0]) === 22);
+  // The Capacitor 9 CLI that runs `cap sync ios` requires Node 24 or later.
+  assert.ok(Number(workflow.environment.node.split(".")[0]) >= 24);
   assert.ok(Number(workflow.environment.xcode.split(".")[0]) >= 26);
   assert.ok(workflow.max_build_duration > 0 && workflow.max_build_duration <= 45);
 });
