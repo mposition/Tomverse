@@ -220,6 +220,12 @@
   .review-mobile-starters .review-starter-grid { grid-template-columns:1fr 1fr; gap:12px; }.review-mobile-starters .review-starter-grid>button { padding:20px; min-height:90px; align-items:center; flex-direction:row; gap:10px; }.review-mobile-starters .review-starter-grid strong { font-size:0.875rem; white-space:normal; }.review-mobile-starters .review-document-starter strong { font-size:0; }.review-mobile-starters .review-document-starter strong::after { content:attr(data-label); font-size:0.875rem; }.review-mobile-starters .review-starter-grid small,.review-mobile-starters .review-starter-grid svg,.review-mobile-starters .review-document-starter>span,.review-mobile-starters .review-research-starter { display:none; }
   [data-image-layout="studio"] { display:flex; padding:12px; gap:12px; }[data-image-layout="studio"] [data-testid="image-generation-timeline"] { min-height:40dvh; padding:8px; }[data-image-layout="studio"] [data-testid="image-workspace-composer"] { overflow:visible; padding:16px; }
   [data-review-appearance="studio"]:has(textarea:focus) .review-navigation { display:none; }
+  /* The mobile bar sits on --review-surface, white in light mode, where light-grey icons read as disabled. */
+  .review-navigation { --review-nav-icon-filter:brightness(0) invert(.36); }
+  .dark .review-navigation { --review-nav-icon-filter:brightness(0) invert(.78); }
+}
+@media(max-width:768px) and (prefers-color-scheme:dark) {
+  html:not(.light) .review-navigation { --review-nav-icon-filter:brightness(0) invert(.78); }
 }
 @media(prefers-reduced-motion:reduce) { .review-starter-grid>button { transition:none; }.review-starter-grid>button:hover { transform:none; } }
 
@@ -227,7 +233,8 @@
 .chat-studio-description { max-width:32rem; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:0.8125rem; color:var(--review-muted); margin-right:auto; }
 /* A long conversation title must not fold the usage label onto two lines. */
 .review-credit-button { white-space:nowrap; flex-shrink:0; }
-.review-navigation img:not(.review-nav-logo) { filter:brightness(0) invert(.78); }
+/* The desktop rail is dark, so its image icons are light; the 768px block darkens them on a light mobile bar. */
+.review-navigation img:not(.review-nav-logo) { filter:var(--review-nav-icon-filter, brightness(0) invert(.78)); }
 [data-studio-product="chat"] .review-studio-results [data-testid="chat-starter-preview"] { margin:0; justify-content:flex-start; text-align:left; color:var(--review-muted); }
 [data-studio-product="chat"] .review-studio-results [data-testid="chat-starter-gallery"]>ul { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:16px; }
 [data-studio-product="chat"] .review-studio-results [data-testid="chat-starter-card"] { width:100%; min-height:86px; padding:18px; border-radius:22px; border:1px solid var(--review-shell); background:var(--review-surface); color:var(--review-text); align-items:center; }
