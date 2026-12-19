@@ -78,6 +78,18 @@ test("every plan card states the same file attachment limits", () => {
   }
 });
 
+test("every plan card lists Google Drive, sharing and downloads in the same file tick", () => {
+  for (const locale of SEO_LOCALES) {
+    const { ticks } = pricingPageContent[locale].plans;
+    const fileTick = ticks.max.find((tick) => /50\s?Mi?[Bo]/i.test(tick));
+    assert.match(fileTick, /Google[ -]Drive/, `${locale}: Max file tick lacks Google Drive`);
+    for (const plan of ["free", "pro"]) {
+      assert.ok(ticks[plan].includes(fileTick), `${locale}: ${plan} file tick differs from Max`);
+    }
+  }
+  assert.match(pricingPageContent.en.plans.ticks.max.join(" "), /sharing and downloads/);
+});
+
 test("pricing page copy states no price, credit figure or discount of its own", () => {
   for (const locale of SEO_LOCALES) {
     const copy = pricingPageContent[locale];
