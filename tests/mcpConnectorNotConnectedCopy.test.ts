@@ -14,3 +14,8 @@ test("a plugin that was never connected reads as not connected, not as a finishe
   assert.match(footer, /card\.server \? c\.notConnected/);
   assert.doesNotMatch(footer, /c\.disconnected/);
 });
+
+test("the Korean plugins page intro says 채팅 instead of the English word Chat", () => {
+  assert.equal(mcpConnectorCopy.ko.subtitle, "사용하는 도구를 채팅에 연결하고, 접근과 실행을 관리하세요.");
+  assert.doesNotMatch(mcpConnectorCopy.ko.subtitle, /Chat/);
+});
