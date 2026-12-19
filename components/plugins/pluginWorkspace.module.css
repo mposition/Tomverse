@@ -84,3 +84,8 @@
   .shell :global(.review-navigation>button>span),.shell :global(.review-navigation>a>span) { max-width: 100%; white-space: normal; overflow-wrap: break-word; word-break: keep-all; }
   .shell :global(.review-navigation .review-product-caption) { display: none; }
 }
+
+/* The plugin shell stays white unless the user picked dark, so its mobile bar icons stay dark even when the OS is dark. */
+@media (max-width: 767px) {
+  :global(html:not(.dark)) .shell :global(.review-navigation) { --review-nav-icon-filter: brightness(0) invert(.36); }
+}
