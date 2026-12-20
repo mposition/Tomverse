@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { admitDocumentSpec } from "../lib/generatedArtifactCore.ts";
+import { z } from "zod";
+
+import { admitDocumentSpec, documentSpecSchema } from "../lib/generatedArtifactCore.ts";
 import {
   PDF_MAX_REPLACED_SHARE,
   PdfGenerationError,
@@ -98,6 +100,14 @@ test("explicit PDF number columns group numbers, preserve zero and align right e
   const original = await textOf(build({ ...spec, blocks: [{ ...spec.blocks[0], pdfNumberColumns: undefined }] }));
   assert.ok(original.includes("1250"));
   assert.ok(!original.includes("1,250"));
+});
+
+test("the table schema tells the model that pdfNumberColumns groups amounts", () => {
+  const schema = JSON.stringify(z.toJSONSchema(documentSpecSchema));
+  const match = schema.match(/"pdfNumberColumns":\{[^}]*"description":"([^"]+)"/);
+  assert.ok(match, "pdfNumberColumns has no description");
+  assert.match(match[1], /thousands separators/);
+  assert.match(match[1], /9,000,000/);
 });
 
 test("PDF number column indices are bounded, integral and unique", () => {
