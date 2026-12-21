@@ -142,7 +142,7 @@ export function PluginWorkspace() {
           </nav>
         </details>
         <div><h1>{c.title}</h1><p>{c.subtitle}</p></div>
-        <div className={styles.actions}><button type="button" className={styles.iconButton} disabled={busy || loading} onClick={() => { setError(null); void refresh().catch(() => setError(c.error)); }} aria-label={c.refresh}><RefreshCw size={18} /></button>
+        <div className={styles.actions}><button type="button" className={styles.iconButton} disabled={busy || loading} onClick={() => { setError(null); void refresh().catch(() => setError(c.error)); }} aria-label={c.refresh} title={c.refresh}><RefreshCw size={18} /></button>
           <button type="button" className={styles.primary} onClick={() => openAdd()} disabled={!inventory.enabled || signInRequired || busy}><Plus size={18} />{c.add}</button></div></header>
       <MarketingConsentSlot />
       <div className={styles.toolbar}><label className={styles.search}><Search size={18} aria-hidden="true" /><input aria-label={c.search} placeholder={c.search} value={search} onChange={e => { setSearch(e.target.value); setLimit(24); }} /></label>
