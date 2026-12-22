@@ -245,6 +245,19 @@ test("safety flow step labels and guard chips are no smaller than the node note 
   assert.match(css, /\.sf-node \.k \{[^}]*color: var\(--ink-2\)/);
 });
 
+test("safety flow connector line and arrowheads use bright ink, not the dim card border colour", () => {
+  let checked = 0;
+  root.walkRules((rule) => {
+    if (!/^\.tv-page\.tv-policy \.sf-pipe(::after)?$/.test(rule.selector)) return;
+    rule.walkDecls(/^(background|border-left|border-top)$/, (decl) => {
+      assert.doesNotMatch(decl.value, /var\(--line\)/, `${rule.selector} ${decl.prop}`);
+      if (/var\(--ink-3\)/.test(decl.value)) checked += 1;
+    });
+  });
+  // Line, desktop arrowhead and mobile arrowhead.
+  assert.equal(checked, 3);
+});
+
 test("the safety page tells where a share link's expiry date is shown, and the shared page shows it", () => {
   assert.match(policyPageContent.en.safety.share.note, /expiry date/);
   // The period itself is a deployment setting, so the copy names no number of days.

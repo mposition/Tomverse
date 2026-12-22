@@ -108,9 +108,9 @@
 @keyframes tvlg-sfSpin { to { --tvlg-angle: 360deg; } }
 .tv-page.tv-policy .sf-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 .tv-page.tv-policy .sf-chips span { padding: 5px 9px; border-radius: 100px; background: rgb(21 93 251 / .22); color: #dbe5ff; font: 600 .8125rem/1.2 var(--font-body); }
-.tv-page.tv-policy .sf-pipe { position: relative; height: 2px; margin: 0 6px; background: var(--line); border-radius: 2px; }
+.tv-page.tv-policy .sf-pipe { position: relative; height: 2px; margin: 0 6px; background: var(--ink-3); border-radius: 2px; }
 .tv-page.tv-policy .sf-pipe::before { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, #5b8dff, transparent); background-size: 50% 100%; background-repeat: no-repeat; animation: tvlg-sfFlow 2.2s linear infinite; animation-delay: var(--d, 0s); }
-.tv-page.tv-policy .sf-pipe::after { content: ""; position: absolute; right: -2px; top: -4px; border: 5px solid transparent; border-left: 7px solid var(--line); border-right: 0; }
+.tv-page.tv-policy .sf-pipe::after { content: ""; position: absolute; right: -2px; top: -4px; border: 5px solid transparent; border-left: 7px solid var(--ink-3); border-right: 0; }
 .tv-page.tv-policy .sf-pipe i { position: absolute; top: -4px; left: 0; width: 10px; height: 10px; border-radius: 50%; background: #7dd3fc; box-shadow: 0 0 14px 2px rgb(125 211 252 / .8); animation: tvlg-sfDot 2.2s cubic-bezier(.4, 0, .2, 1) infinite; animation-delay: var(--d, 0s); }
 @keyframes tvlg-sfFlow { from { background-position: -100% 0; } to { background-position: 200% 0; } }
 @keyframes tvlg-sfDot { 0% { left: 0; opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { left: calc(100% - 10px); opacity: 0; } }
@@ -197,7 +197,7 @@
   .tv-page.tv-policy .sf-flow { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .tv-page.tv-policy .sf-pipe { width: 2px; height: 40px; margin: 6px auto; }
   .tv-page.tv-policy .sf-pipe::before { background: linear-gradient(180deg, transparent, #5b8dff, transparent); background-size: 100% 50%; animation-name: tvlg-sfFlowV; }
-  .tv-page.tv-policy .sf-pipe::after { right: auto; left: -4px; top: auto; bottom: -3px; border: 5px solid transparent; border-top: 7px solid var(--line); border-bottom: 0; }
+  .tv-page.tv-policy .sf-pipe::after { right: auto; left: -4px; top: auto; bottom: -3px; border: 5px solid transparent; border-top: 7px solid var(--ink-3); border-bottom: 0; }
   .tv-page.tv-policy .sf-pipe i { left: -4px; animation-name: tvlg-sfDotV; }
   .tv-page.tv-policy .sf-node { min-height: 0; }
   .tv-page.tv-policy .sf-pillars, .tv-page.tv-policy .sf-docs, .tv-page.tv-policy .sf-try { grid-template-columns: minmax(0, 1fr); }
