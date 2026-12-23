@@ -497,7 +497,7 @@ export function PricingPage() {
           <div id={PRICING_PLANS_ANCHOR} className="plans3">
             {PLAN_IDS.map((planId, index) => renderPlanCard(planId, index as 0 | 1 | 2))}
           </div>
-          <p className="note">{copy.plans.note}</p>
+          <p className="note plans-note">{copy.plans.note}</p>
           {/* One change screen for the page, opened by whichever card offers a change: a subscriber
               has exactly one subscription to change, and two dialogs would be two focus traps. */}
           {planChangeTarget ? <PlanChangeDialog open

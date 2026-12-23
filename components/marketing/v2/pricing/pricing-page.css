@@ -93,6 +93,8 @@
 .tv-page .calc-per .muted { font-size: .875rem; }
 .tv-page .calc-break { margin-top: 8px; text-align: right; font: 500 .8125rem/1.4 var(--font-mono); color: var(--ink-3); }
 .tv-page .calc .note { margin-top: 12px; }
+/* The before-tax note under the plan cards is a payment condition, so it reads at body size and contrast. */
+.tv-page .note.plans-note { font-size: .875rem; color: var(--ink-2); line-height: 1.6; }
 .tv-page .result-rows { display: grid; gap: 10px; margin-top: 16px; }
 .tv-page .result-row { display: grid; grid-template-columns: 70px minmax(0, 1fr) minmax(96px, auto); gap: 12px; align-items: center; font-size: .875rem; }
 .tv-page .result-row .bar { height: 10px; border-radius: 10px; background: var(--panel-2); overflow: hidden; }
