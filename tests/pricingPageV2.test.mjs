@@ -346,3 +346,13 @@ test("pricing page can be paused from the page root and keeps reduced motion", (
   assert.match(css, /\.tv-page\[data-motion="paused"\]/);
   assert.match(source("PricingPage.tsx"), /prefers-reduced-motion: reduce/);
 });
+
+test("the before-tax note under the plan cards reads at body size and contrast", () => {
+  assert.match(source("PricingPage.tsx"), /<p className="note plans-note">\{copy\.plans\.note\}<\/p>/);
+  let rule = null;
+  root.walkRules((r) => { if (r.selector === ".tv-page .note.plans-note") rule = r; });
+  assert.ok(rule, "plans-note rule exists");
+  const value = (prop) => rule.nodes.find((node) => node.prop === prop)?.value;
+  assert.equal(value("font-size"), ".875rem");
+  assert.equal(value("color"), "var(--ink-2)");
+});
