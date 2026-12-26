@@ -54,6 +54,7 @@ type SupportCopy = {
   emailUpdatesLabel: string;
   emailUpdatesNote: string;
   traceInput: string;
+  requiredMarker: string;
   messageInput: string;
   messageExample: string;
   messageHelp?: string;
@@ -122,6 +123,7 @@ const copy: Record<Language, SupportCopy> = {
     "emailUpdatesLabel": "Email me status updates for this request",
     "emailUpdatesNote": "A receipt and status updates will go to this address. Uncheck to receive no status emails.",
     "traceInput": "Trace ID or reference number, optional",
+    "requiredMarker": "required",
     "messageInput": "Tell us what happened and what you expected.",
     "messageHelp": "Describe your issue in at least {min} characters.",
     "submit": "Send request",
@@ -188,6 +190,7 @@ const copy: Record<Language, SupportCopy> = {
     "emailUpdatesLabel": "이 문의의 처리 상태를 이메일로 받기",
     "emailUpdatesNote": "접수 및 처리 상태 안내가 이 주소로 발송됩니다. 원치 않으면 선택을 해제하세요.",
     "traceInput": "추적 ID 또는 참고 번호, 선택 사항",
+    "requiredMarker": "필수",
     "messageInput": "무슨 일이 있었고 어떤 결과를 기대했는지 알려주세요.",
     "messageHelp": "문의 내용을 {min}자 이상 입력해 주세요.",
     "submit": "문의 보내기",
@@ -252,6 +255,7 @@ const copy: Record<Language, SupportCopy> = {
     "emailUpdatesLabel": "通过电子邮件接收此请求的处理状态",
     "emailUpdatesNote": "受理回执和处理状态会发送到此邮箱。不需要时请取消勾选。",
     "traceInput": "追踪 ID 或参考编号，可选",
+    "requiredMarker": "必填",
     "messageInput": "请说明发生了什么，以及您期望的结果。",
     "submit": "发送请求",
     "sending": "正在发送...",
@@ -315,6 +319,7 @@ const copy: Record<Language, SupportCopy> = {
     "emailUpdatesLabel": "透過電子郵件接收此請求的處理狀態",
     "emailUpdatesNote": "受理回執和處理狀態會寄送到此信箱。不需要時請取消勾選。",
     "traceInput": "追蹤 ID 或參考編號，選填",
+    "requiredMarker": "必填",
     "messageInput": "請說明發生了什麼事，以及您期望的結果。",
     "submit": "送出請求",
     "sending": "傳送中...",
@@ -378,6 +383,7 @@ const copy: Record<Language, SupportCopy> = {
     "emailUpdatesLabel": "Recevoir le statut de cette demande par e-mail",
     "emailUpdatesNote": "L'accusé de réception et le suivi seront envoyés à cette adresse. Décochez pour ne pas recevoir d'e-mails de statut.",
     "traceInput": "Trace ID ou référence, optionnel",
+    "requiredMarker": "obligatoire",
     "messageInput": "Expliquez ce qui s'est passé et le résultat attendu.",
     "submit": "Envoyer",
     "sending": "Envoi...",
@@ -441,6 +447,7 @@ const copy: Record<Language, SupportCopy> = {
     "emailUpdatesLabel": "Statusupdates zu dieser Anfrage per E-Mail erhalten",
     "emailUpdatesNote": "Eingangsbestätigung und Statusupdates gehen an diese Adresse. Abwählen, um keine Status-E-Mails zu erhalten.",
     "traceInput": "Trace ID oder Referenz, optional",
+    "requiredMarker": "Pflichtfeld",
     "messageInput": "Beschreiben Sie, was passiert ist und was Sie erwartet haben.",
     "submit": "Anfrage senden",
     "sending": "Senden...",
@@ -504,6 +511,7 @@ const copy: Record<Language, SupportCopy> = {
     "emailUpdatesLabel": "Recibir por correo el estado de esta solicitud",
     "emailUpdatesNote": "El acuse de recibo y las actualizaciones irán a esta dirección. Desmarca para no recibir correos de estado.",
     "traceInput": "Trace ID o referencia, opcional",
+    "requiredMarker": "obligatorio",
     "messageInput": "Cuéntanos qué pasó y qué esperabas.",
     "submit": "Enviar solicitud",
     "sending": "Enviando...",
@@ -567,6 +575,7 @@ const copy: Record<Language, SupportCopy> = {
     "emailUpdatesLabel": "Receber por e-mail o estado deste pedido",
     "emailUpdatesNote": "O recibo e as atualizações de estado serão enviados para este endereço. Desmarque para não receber e-mails de estado.",
     "traceInput": "Trace ID ou referência, opcional",
+    "requiredMarker": "obrigatório",
     "messageInput": "Conte o que aconteceu e o que esperava.",
     "submit": "Enviar solicitação",
     "sending": "Enviando...",
@@ -801,6 +810,7 @@ export function SupportPageContent() {
             </label>
             <label className="mt-4 block text-sm font-bold">
               {page.emailInput}
+              <span data-testid="support-required-marker" className="ml-1.5 text-xs font-semibold text-zinc-500 dark:text-zinc-400">({page.requiredMarker})</span>
               <input
                 type="email"
                 required
@@ -837,6 +847,7 @@ export function SupportPageContent() {
             </label>
             <label className="mt-4 block text-sm font-bold">
               {page.messageInput}
+              <span data-testid="support-required-marker" className="ml-1.5 text-xs font-semibold text-zinc-500 dark:text-zinc-400">({page.requiredMarker})</span>
               <textarea
                 required
                 minLength={FEEDBACK_MESSAGE_MIN_LENGTH}
