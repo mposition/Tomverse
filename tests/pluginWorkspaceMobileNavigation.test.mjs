@@ -22,3 +22,16 @@ test("at 360px and below the bottom navigation labels wrap instead of running in
   assert.match(narrow, /review-navigation>button[^}]*font-size: \.6875rem/);
   assert.match(narrow, /review-navigation\)\s*\{[^}]*margin-inline: 8px/);
 });
+
+test("mobile first screen keeps the header and filters compact so plugin cards start above the fold", () => {
+  const compact = css.match(/@media \(max-width: 767px\) \{\n  \.main \{ padding-top: 16px; \}[\s\S]*?\n\}/)?.[0] ?? "";
+  assert.ok(compact, "a compact mobile first-screen block exists");
+  assert.match(compact, /\.mobileNavigation \{[^}]*flex-basis: auto/);
+  assert.match(compact, /\.header \.actions \{[^}]*width: auto;[^}]*margin-left: auto/);
+  assert.match(compact, /\.header>div:not\(\.actions\) \{[^}]*flex-basis: 100%/);
+  assert.match(compact, /\.toolbar \{ margin: 12px 0/);
+  assert.match(compact, /\.filter \{ flex: 1 1 0; min-width: 0/);
+  assert.match(compact, /\.disclosure \{[^}]*margin-bottom: 16px/);
+  // The compact block must follow the base mobile block so it wins the cascade.
+  assert.ok(css.indexOf(compact) > css.indexOf("@media(max-width:767px) { .shell {"));
+});

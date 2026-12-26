@@ -77,6 +77,23 @@
   .shell:lang(ko) .mobileTabs button { word-break: keep-all; overflow-wrap: normal; }
 }
 
+/* Mobile first screen: put the menu and actions on one row and tighten the title, filters and notices, so the first plugin cards are visible before scrolling at 320px. */
+@media (max-width: 767px) {
+  .main { padding-top: 16px; }
+  .header { gap: 8px 12px; align-items: center; }
+  .mobileNavigation { order: 0; flex-basis: auto; }
+  .header .actions { order: 1; width: auto; margin-left: auto; }
+  .header .primary { flex: none; }
+  .header>div:not(.actions) { order: 2; flex-basis: 100%; }
+  .header h1 { font-size: 1.375rem; margin: 0 0 4px; }
+  .header p { font-size: .8125rem; line-height: 1.5; }
+  .toolbar { margin: 12px 0; gap: 8px; }
+  .filter { flex: 1 1 0; min-width: 0; }
+  .disclosure { gap: 8px; padding: 10px 12px; margin-bottom: 16px; font-size: .8125rem; line-height: 1.5; }
+  .catalog h2 { margin-bottom: 8px; }
+  .catalogNotice { line-height: 1.5; margin-bottom: 12px; }
+}
+
 /* 320px: five bottom-navigation items share ~250px. Let their labels wrap at word boundaries and give the row less margin and padding, so neighbouring labels never touch and the selected item keeps room around its text. */
 @media (max-width: 360px) {
   .shell :global(.review-navigation) { margin-inline: 8px; gap: 2px; padding: 5px; }
