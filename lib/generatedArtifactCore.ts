@@ -472,7 +472,8 @@ const blockSchema = z.discriminatedUnion("type", [
         .min(1)
         .max(ARTIFACT_LIMITS.maxDocumentTableColumns),
       pdfNumberColumns: z.array(z.number().int().min(0))
-        .max(ARTIFACT_LIMITS.maxDocumentTableColumns).optional(),
+        .max(ARTIFACT_LIMITS.maxDocumentTableColumns).optional()
+        .describe("PDF only: zero-based indices of every amount, price or other numeric column. Their number cells are shown with thousands separators (9,000,000) and right-aligned; without this they print ungrouped (9000000). Supply those cells as numbers."),
       pdfColumnWeights: z.array(z.number().min(1).max(20))
         .min(1).max(ARTIFACT_LIMITS.maxDocumentTableColumns).optional()
         .describe("PDF only: one relative width per column, from 1 to 20. Give long descriptions more space than short labels or amounts, e.g. [1, 4, 1]. Omit for equal widths."),
