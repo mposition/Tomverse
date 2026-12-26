@@ -324,7 +324,7 @@
 }
 @media (max-width: 768px) {
   .shell { display: block; min-height: 100dvh; padding: 0 0 calc(72px + env(safe-area-inset-bottom)); }
-  .shell > :global(.review-navigation) { position: fixed; top: auto; bottom: var(--analytics-consent-bar-height, 0px); left: 0; right: 0; width: auto; height: calc(62px + env(safe-area-inset-bottom)); min-height: 0; overflow: visible; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border-radius: 0; background: #11192b; color: #a9b9d2; }
+  .shell > :global(.review-navigation) { position: fixed; top: auto; bottom: var(--analytics-consent-bar-height, 0px); left: 0; right: 0; width: auto; height: calc(62px + env(safe-area-inset-bottom)); min-height: 0; overflow: visible; padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border-radius: 0; background: #11192b; color: #a9b9d2; --review-nav-icon-filter: brightness(0) invert(.78); }
   .shell > :global(.review-navigation) :global(a), .shell > :global(.review-navigation) :global(button) { gap: 3px; font-size: .65rem; }
   .main { padding: 12px 20px 28px; }
   .toolIntro { margin-top: 6px; font-size: .8rem; }
