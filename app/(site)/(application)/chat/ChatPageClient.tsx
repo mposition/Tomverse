@@ -204,7 +204,7 @@ import { CHAT_INITIAL_SELECTION_MODE_HEADER, chatCreateRefusalCopyKey, chatDraft
 import { ImageGenerationWorkspace } from "@/components/images/ImageGenerationWorkspace";
 import { IMAGE_GROUP_MAX_MODELS_BOUNDS } from "@/lib/imageGroupLimits";
 import { planAllowsImageGeneration } from "@/lib/imageGenerationAccess";
-import { askChatImageTurn } from "@/lib/chatImageIntentClient";
+import { askChatImageTurn, pickedImageModelTurn } from "@/lib/chatImageIntentClient";
 import { IMAGE_EDIT_SOURCE_MEDIA_TYPES } from "@/lib/imageGenerationPricing";
 import type { ChatImageTurnRequest } from "@/lib/chatImageTurnCore";
 import type { ComposerImageMode } from "@/components/chat/ChatInput";
@@ -6373,12 +6373,7 @@ export function ChatPageClient({
       const imageTurnDecision = askChatImageTurn(inputValue, {
         conversationId: currentChatIdRef.current,
         ...(attachedPhoto ? { attachedPhoto: true } : {}),
-      }).then((decision): ChatImageTurnRequest => ({
-        modelIds: [model.id],
-        preset: decision?.preset ?? "standard",
-        ...(decision?.prompt ? { prompt: decision.prompt } : {}),
-        ...(decision?.edit && attachedPhoto ? { edit: true as const } : {}),
-      })).finally(() => {
+      }).then((decision) => pickedImageModelTurn(decision, model.id, attachedPhoto)).finally(() => {
         imageIntentCheckPendingRef.current = false;
       });
       return handleGlobalSubmitRef.current({

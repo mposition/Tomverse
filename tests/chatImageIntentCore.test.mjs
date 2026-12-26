@@ -16,7 +16,7 @@ import {
   parseChatImageIntentOutput,
   readChatImageDecision,
 } from "../lib/chatImageIntentCore.ts";
-import { askChatImageIntent, askChatImageTurn } from "../lib/chatImageIntentClient.ts";
+import { askChatImageIntent, askChatImageTurn, pickedImageModelTurn } from "../lib/chatImageIntentClient.ts";
 import { IMAGE_MODEL_REGISTRY } from "../lib/imageModelRegistry.ts";
 import { imageRoutingNoteSchema } from "../lib/modelCatalogCore.ts";
 import { IMAGE_ROUTING_NOTE_MAX_CHARS } from "../lib/runtimeImageProviders.ts";
@@ -274,6 +274,20 @@ test("the send reads the answer as the image turn to make, or none for text", as
     }),
     undefined
   );
+});
+
+test("a picked image model's turn keeps the routing decision id so the decision links to its group", () => {
+  const routingDecisionId = "c".repeat(25);
+  assert.deepEqual(
+    pickedImageModelTurn({ modelIds: ["quick"], preset: "draft", prompt: "a blue cat", edit: true, routingDecisionId }, "strong", true),
+    { modelIds: ["strong"], preset: "draft", prompt: "a blue cat", edit: true, routingDecisionId }
+  );
+  // No photo, no edit; no decision, the standard preset and nothing to link.
+  assert.deepEqual(
+    pickedImageModelTurn({ modelIds: [], preset: null, edit: true, routingDecisionId }, "strong", false),
+    { modelIds: ["strong"], preset: "standard", routingDecisionId }
+  );
+  assert.deepEqual(pickedImageModelTurn(undefined, "strong", true), { modelIds: ["strong"], preset: "standard" });
 });
 
 test("a follow-up's rewritten prompt is kept only when a previous image was shown", () => {

@@ -57,3 +57,23 @@ export async function askChatImageTurn(
         ...(decision.routingDecisionId ? { routingDecisionId: decision.routingDecisionId } : {}),
     };
 }
+
+/**
+ * The image turn for a model picked in Chat: the picked model answers, the
+ * image-intent call adds only its preset, follow-up prompt and edit. Its
+ * routing decision id is kept, so the decision is linked to the group and the
+ * routing report can compare the decided model with the one that generated.
+ */
+export function pickedImageModelTurn(
+    decision: ChatImageTurnRequest | undefined,
+    modelId: string,
+    attachedPhoto: boolean
+): ChatImageTurnRequest {
+    return {
+        modelIds: [modelId],
+        preset: decision?.preset ?? "standard",
+        ...(decision?.prompt ? { prompt: decision.prompt } : {}),
+        ...(decision?.edit && attachedPhoto ? { edit: true as const } : {}),
+        ...(decision?.routingDecisionId ? { routingDecisionId: decision.routingDecisionId } : {}),
+    };
+}
