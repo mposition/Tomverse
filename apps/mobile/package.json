@@ -29,7 +29,7 @@
   },
   "devDependencies": {
     "@capacitor/android": "^9.1.1",
-    "@capacitor/cli": "^9.1.1",
+    "@capacitor/cli": "^9.2.1",
     "@capacitor/ios": "^9.1.1"
   }
 }
