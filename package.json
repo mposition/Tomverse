@@ -455,7 +455,7 @@
     "@prisma/config": "^7.10.1",
     "@sentry/nextjs": "^11.29.0",
     "ai": "^7.1.8",
-    "ajv": "^8.20.0",
+    "ajv": "^8.21.0",
     "ajv-mcp": "npm:ajv@8.20.0",
     "fflate": "^0.8.4",
     "highlight.js": "^11.13.0",
